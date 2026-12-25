@@ -3,6 +3,7 @@ import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js
 import type { Slot3Id, Team, WeaponId } from '../types';
 import { WEAPONS } from '../config/weapons';
 import type { TextureLibrary } from '../engine/textures';
+import type { AssetBank } from '../engine/assetLoader';
 
 interface TuxArmRig {
   side: -1 | 1;
@@ -30,7 +31,7 @@ interface WeaponRigInstance {
   beltMesh: THREE.Object3D | null;
   triggerMesh: THREE.Object3D | null;
   hammerMesh?: THREE.Object3D | null;
-  heatMat?: THREE.MeshPhongMaterial | null;
+  heatMat?: THREE.MeshStandardMaterial | null;
   leftArm: TuxArmRig;
   rightArm: TuxArmRig;
   muzzleAnchor: THREE.Object3D;
@@ -124,13 +125,12 @@ function makeProceduralDataTexture(
       let b = 128;
 
       if (kind === 'metal') {
-        const rowNoise = Math.sin(y * 1.45 + Math.sin(y * 0.37) * 3.1) * 10;
-        const micro = Math.sin(x * 0.18 + y * 0.9) * 3;
-        const fine = (nextRand() - 0.5) * 10;
-        const v = 42 + rowNoise + micro + fine;
-        r = v * 0.94;
+        const fineGrain = Math.sin(y * 0.42 + x * 0.17) * 2.5 + Math.cos(x * 0.31 - y * 0.27) * 2.0;
+        const fine = (nextRand() - 0.5) * 6.5;
+        const v = 56 + fineGrain + fine;
+        r = v * 0.95;
         g = v * 1.0;
-        b = v * 1.1;
+        b = v * 1.08;
       } else if (kind === 'metal_bump') {
         const rowNoise = Math.sin(y * 1.45 + Math.sin(y * 0.37) * 3.1) * 34;
         const fine = (nextRand() - 0.5) * 24;
@@ -266,7 +266,7 @@ export class WeaponViewModel {
   private isReloading = false;
   private lightsEnabled = true;
 
-  private teamCuffMat!: THREE.MeshBasicMaterial;
+  private teamCuffMat!: THREE.MeshStandardMaterial;
   private disposableGeos: THREE.BufferGeometry[] = [];
   private disposableMats: THREE.Material[] = [];
   private disposableTexs: THREE.Texture[] = [];
@@ -279,7 +279,7 @@ export class WeaponViewModel {
   private tmpLookMat = new THREE.Matrix4();
   private readonly upVec = new THREE.Vector3(0, 1, 0);
 
-  constructor(textures: TextureLibrary) {
+  constructor(textures: TextureLibrary, assets?: AssetBank) {
     this.root.add(this.weaponHolder);
 
     const flashMat = new THREE.SpriteMaterial({
@@ -288,6 +288,7 @@ export class WeaponViewModel {
       transparent: true,
       depthWrite: false,
       depthTest: true,
+      toneMapped: false,
     });
     this.disposableMats.push(flashMat);
 
@@ -295,10 +296,10 @@ export class WeaponViewModel {
     this.muzzleSprite.visible = false;
     this.weaponHolder.add(this.muzzleSprite);
 
-    this.muzzleLight = new THREE.PointLight(0xffb454, 0, 7.5);
+    this.muzzleLight = new THREE.PointLight(0xffb454, 0, 8.5);
     this.weaponHolder.add(this.muzzleLight);
 
-    this.buildAllWeapons(textures);
+    this.buildAllWeapons(textures, assets);
     this.setWeapon('ak_tux', true);
   }
 
@@ -309,7 +310,9 @@ export class WeaponViewModel {
 
   setTeam(team: Team): void {
     if (this.teamCuffMat) {
-      this.teamCuffMat.color.setHex(team === 'blue' ? 0x38bdf8 : 0xff4757);
+      const hex = team === 'blue' ? 0x38bdf8 : 0xff4757;
+      this.teamCuffMat.color.setHex(hex);
+      this.teamCuffMat.emissive.setHex(hex);
     }
   }
 
@@ -357,131 +360,208 @@ export class WeaponViewModel {
     return t;
   }
 
-  private buildAllWeapons(textures: TextureLibrary): void {
-    const metalTex = this.addTex(makeProceduralDataTexture('metal', 128));
+  private buildAllWeapons(textures: TextureLibrary, assets?: AssetBank): void {
+    const metalTex = this.addTex(makeProceduralDataTexture('metal', 256));
     const polymerTex = this.addTex(makeProceduralDataTexture('polymer', 128));
     const bakeliteTex = this.addTex(makeProceduralDataTexture('bakelite', 128));
     const gloveTex = this.addTex(makeProceduralDataTexture('glove', 128));
     const featherTex = this.addTex(makeProceduralDataTexture('feather', 128));
 
-    // Authentic firearm finishes (128px baked micro-relief + crisp Phong specular without 3-tap bumpMap!)
+    const armorNor = textures.pbr?.armor_steel?.nor ?? null;
+    const woodNor = textures.pbr?.wood_planks?.nor ?? null;
+    const fabricNor = textures.pbr?.tactical_fabric?.nor ?? null;
+
+    // Physically-based firearm finishes with Poly Haven micro-relief & HDRI specular reflections!
     const gunDark = this.addMat(
-      new THREE.MeshPhongMaterial({
-        color: 0xbcc6d4,
+      new THREE.MeshStandardMaterial({
+        color: 0x768292,
         map: metalTex,
-        specular: 0x6a7f96,
-        shininess: 62,
+        normalMap: armorNor,
+        normalScale: new THREE.Vector2(0.18, 0.18),
+        roughness: 0.32,
+        metalness: 0.84,
+        envMapIntensity: 1.25,
       })
     );
     const gunMid = this.addMat(
-      new THREE.MeshPhongMaterial({
-        color: 0xe6edf5,
+      new THREE.MeshStandardMaterial({
+        color: 0xaab6c6,
         map: metalTex,
-        specular: 0xa7bed6,
-        shininess: 84,
+        normalMap: armorNor,
+        normalScale: new THREE.Vector2(0.16, 0.16),
+        roughness: 0.26,
+        metalness: 0.88,
+        envMapIntensity: 1.35,
       })
     );
     const gunSteel = this.addMat(
-      new THREE.MeshPhongMaterial({
-        color: 0x8998aa,
-        specular: 0xeef5ff,
-        shininess: 118,
+      new THREE.MeshStandardMaterial({
+        color: 0x9aa8b8,
+        normalMap: armorNor,
+        normalScale: new THREE.Vector2(0.18, 0.18),
+        roughness: 0.22,
+        metalness: 0.92,
+        envMapIntensity: 1.45,
       })
     );
     const gunChrome = this.addMat(
-      new THREE.MeshPhongMaterial({ color: 0xb8c6d6, specular: 0xffffff, shininess: 140 })
+      new THREE.MeshStandardMaterial({
+        color: 0xcbd7e4,
+        roughness: 0.14,
+        metalness: 0.96,
+        envMapIntensity: 1.65,
+      })
     );
     const gunPolymer = this.addMat(
-      new THREE.MeshPhongMaterial({
+      new THREE.MeshStandardMaterial({
         color: 0xd4dde8,
         map: polymerTex,
-        specular: 0x3b4858,
-        shininess: 24,
+        roughness: 0.68,
+        metalness: 0.08,
+        envMapIntensity: 0.9,
       })
     );
     const gunRubber = this.addMat(
-      new THREE.MeshPhongMaterial({
-        color: 0x151a22,
-        specular: 0x2c3645,
-        shininess: 16,
+      new THREE.MeshStandardMaterial({
+        color: 0x161b23,
+        roughness: 0.86,
+        metalness: 0.04,
       })
     );
     const gunWood = this.addMat(
-      new THREE.MeshPhongMaterial({
+      new THREE.MeshStandardMaterial({
         map: textures.gunWood,
-        specular: 0x754b2c,
-        shininess: 32,
+        normalMap: woodNor,
+        normalScale: new THREE.Vector2(0.45, 0.45),
+        roughness: 0.54,
+        metalness: 0.04,
+        envMapIntensity: 0.85,
       })
     );
     const gunBakelite = this.addMat(
-      new THREE.MeshPhongMaterial({ color: 0xffffff, map: bakeliteTex, specular: 0xd99b6c, shininess: 48 })
+      new THREE.MeshStandardMaterial({
+        color: 0xffffff,
+        map: bakeliteTex,
+        roughness: 0.36,
+        metalness: 0.08,
+        envMapIntensity: 1.0,
+      })
     );
     const gunArctic = this.addMat(
-      new THREE.MeshPhongMaterial({ color: 0xe3ecf5, specular: 0xffffff, shininess: 50 })
+      new THREE.MeshStandardMaterial({
+        color: 0xe3ecf5,
+        roughness: 0.38,
+        metalness: 0.16,
+        envMapIntensity: 1.0,
+      })
     );
     const gunOlive = this.addMat(
-      new THREE.MeshPhongMaterial({
+      new THREE.MeshStandardMaterial({
         color: 0x3f5441,
-        specular: 0x678069,
-        shininess: 36,
+        normalMap: armorNor,
+        normalScale: new THREE.Vector2(0.24, 0.24),
+        roughness: 0.58,
+        metalness: 0.22,
+        envMapIntensity: 0.95,
       })
     );
     const gunTan = this.addMat(
-      new THREE.MeshPhongMaterial({
+      new THREE.MeshStandardMaterial({
         color: 0xc2a878,
-        specular: 0xf2e3c4,
-        shininess: 28,
+        roughness: 0.64,
+        metalness: 0.12,
+        envMapIntensity: 0.9,
       })
     );
     const smokeMagMat = this.addMat(
-      new THREE.MeshPhongMaterial({
+      new THREE.MeshStandardMaterial({
         color: 0x27303b,
-        specular: 0x94a3b8,
-        shininess: 90,
+        roughness: 0.2,
+        metalness: 0.12,
         transparent: true,
         opacity: 0.68,
+        envMapIntensity: 1.2,
       })
     );
     const brassMat = this.addMat(
-      new THREE.MeshPhongMaterial({ color: 0xe3b644, specular: 0xfff2ba, shininess: 102 })
+      new THREE.MeshStandardMaterial({
+        color: 0xe3b644,
+        roughness: 0.2,
+        metalness: 0.92,
+        envMapIntensity: 1.45,
+      })
     );
     const copperMat = this.addMat(
-      new THREE.MeshPhongMaterial({ color: 0xc8743a, specular: 0xffc699, shininess: 92 })
+      new THREE.MeshStandardMaterial({
+        color: 0xc8743a,
+        roughness: 0.24,
+        metalness: 0.9,
+        envMapIntensity: 1.4,
+      })
     );
     const shellRedMat = this.addMat(
-      new THREE.MeshPhongMaterial({ color: 0xc42828, specular: 0xff8080, shininess: 46 })
+      new THREE.MeshStandardMaterial({ color: 0xc42828, roughness: 0.42, metalness: 0.08 })
     );
 
-    // Tux operator glossy black penguin forearms & detailed tactical Cordura/carbon gloves
+    // Tux operator glossy jet-black penguin forearms & tactile Cordura/carbon gloves
     const featherBlack = this.addMat(
-      new THREE.MeshPhongMaterial({ color: 0xffffff, map: featherTex, specular: 0x66778a, shininess: 58 })
+      new THREE.MeshStandardMaterial({
+        color: 0x38414e,
+        map: featherTex,
+        roughness: 0.48,
+        metalness: 0.04,
+        envMapIntensity: 0.55,
+      })
     );
     const gloveMat = this.addMat(
-      new THREE.MeshPhongMaterial({
-        color: 0xffffff,
+      new THREE.MeshStandardMaterial({
+        color: 0x9aa8ba,
         map: gloveTex,
-        specular: 0x526680,
-        shininess: 30,
+        normalMap: fabricNor,
+        normalScale: new THREE.Vector2(0.45, 0.45),
+        roughness: 0.82,
+        metalness: 0.04,
+        envMapIntensity: 0.65,
       })
     );
     const glovePalmMat = this.addMat(
-      new THREE.MeshPhongMaterial({
+      new THREE.MeshStandardMaterial({
         color: 0x1a222d,
         map: polymerTex,
-        specular: 0x3b4859,
-        shininess: 22,
+        normalMap: fabricNor,
+        normalScale: new THREE.Vector2(0.45, 0.45),
+        roughness: 0.84,
+        metalness: 0.04,
       })
     );
     const carbonArmorMat = this.addMat(
-      new THREE.MeshPhongMaterial({ color: 0x131922, specular: 0x8299b4, shininess: 94 })
+      new THREE.MeshStandardMaterial({
+        color: 0x151b24,
+        roughness: 0.28,
+        metalness: 0.42,
+        envMapIntensity: 1.3,
+      })
     );
-    const cuffBlue = this.addMat(new THREE.MeshBasicMaterial({ color: 0x38bdf8 }));
+    const cuffBlue = this.addMat(
+      new THREE.MeshStandardMaterial({
+        color: 0x38bdf8,
+        emissive: new THREE.Color(0x0ea5e9),
+        emissiveIntensity: 0.85,
+        roughness: 0.28,
+        metalness: 0.1,
+      })
+    );
     this.teamCuffMat = cuffBlue;
     const watchGlassMat = this.addMat(
-      new THREE.MeshPhongMaterial({ color: 0x0b1622, specular: 0x93c5fd, shininess: 140 })
+      new THREE.MeshStandardMaterial({
+        color: 0x0b1622,
+        roughness: 0.06,
+        metalness: 0.25,
+        envMapIntensity: 1.7,
+      })
     );
 
-    // Optical glass & glowing holographic reticle layers
+    // Optical glass & luminous HDR holographic reticle layers
     const opticTintBlue = this.addMat(
       new THREE.MeshBasicMaterial({
         color: 0x1e88e5,
@@ -499,7 +579,12 @@ export class WeaponViewModel {
       })
     );
     const scopeLensMat = this.addMat(
-      new THREE.MeshPhongMaterial({ color: 0x0e2948, specular: 0x7dd3fc, shininess: 150 })
+      new THREE.MeshStandardMaterial({
+        color: 0x0e2948,
+        roughness: 0.06,
+        metalness: 0.3,
+        envMapIntensity: 1.85,
+      })
     );
 
     const reticleHoloMat = this.addMat(
@@ -509,6 +594,7 @@ export class WeaponViewModel {
         blending: THREE.AdditiveBlending,
         depthWrite: false,
         side: THREE.DoubleSide,
+        toneMapped: false,
       })
     );
     const reticleReflexMat = this.addMat(
@@ -518,6 +604,7 @@ export class WeaponViewModel {
         blending: THREE.AdditiveBlending,
         depthWrite: false,
         side: THREE.DoubleSide,
+        toneMapped: false,
       })
     );
     const reticleLmgMat = this.addMat(
@@ -527,13 +614,42 @@ export class WeaponViewModel {
         blending: THREE.AdditiveBlending,
         depthWrite: false,
         side: THREE.DoubleSide,
+        toneMapped: false,
       })
     );
 
-    const glowCyan = this.addMat(new THREE.MeshBasicMaterial({ color: 0x38f2ff }));
-    const glowRed = this.addMat(new THREE.MeshBasicMaterial({ color: 0xff3b47 }));
-    const glowAmber = this.addMat(new THREE.MeshBasicMaterial({ color: 0xffc126 }));
-    const glowGreen = this.addMat(new THREE.MeshBasicMaterial({ color: 0x34f5a8 }));
+    const glowCyan = this.addMat(
+      new THREE.MeshStandardMaterial({
+        color: 0x38f2ff,
+        emissive: new THREE.Color(0x38f2ff),
+        emissiveIntensity: 1.75,
+        roughness: 0.15,
+      })
+    );
+    const glowRed = this.addMat(
+      new THREE.MeshStandardMaterial({
+        color: 0xff3b47,
+        emissive: new THREE.Color(0xff3b47),
+        emissiveIntensity: 1.75,
+        roughness: 0.15,
+      })
+    );
+    const glowAmber = this.addMat(
+      new THREE.MeshStandardMaterial({
+        color: 0xffc126,
+        emissive: new THREE.Color(0xffc126),
+        emissiveIntensity: 1.65,
+        roughness: 0.15,
+      })
+    );
+    const glowGreen = this.addMat(
+      new THREE.MeshStandardMaterial({
+        color: 0x34f5a8,
+        emissive: new THREE.Color(0x34f5a8),
+        emissiveIntensity: 1.75,
+        roughness: 0.15,
+      })
+    );
 
     const box = (w: number, h: number, d: number, mat: THREE.Material, x = 0, y = 0, z = 0) => {
       const m = new THREE.Mesh(this.addGeo(new THREE.BoxGeometry(w, h, d)), mat);
@@ -1654,7 +1770,14 @@ export class WeaponViewModel {
 
       // Heavy Fluted Quick-Change Barrel (thermal-glowing steel on long bursts!), Gas Regulator Block & Birdcage Flash Hider
       const m249HeatMat = this.addMat(
-        new THREE.MeshPhongMaterial({ color: 0x8998aa, specular: 0xeaf2fc, shininess: 112, emissive: new THREE.Color(0x000000) })
+        new THREE.MeshStandardMaterial({
+          color: 0x8998aa,
+          roughness: 0.26,
+          metalness: 0.9,
+          emissive: new THREE.Color(0x000000),
+          emissiveIntensity: 2.2,
+          envMapIntensity: 1.4,
+        })
       );
       g.add(cyl(0.019, 0.023, 0.52, m249HeatMat, 0, 0.022, -0.5));
       g.add(box(0.016, 0.026, 0.042, gunSteel, -0.048, 0.036, -0.18)); // quick-change barrel lock lever
@@ -1772,7 +1895,14 @@ export class WeaponViewModel {
       g.add(feedCover);
 
       const pkmHeatMat = this.addMat(
-        new THREE.MeshPhongMaterial({ color: 0x8998aa, specular: 0xeaf2fc, shininess: 112, emissive: new THREE.Color(0x000000) })
+        new THREE.MeshStandardMaterial({
+          color: 0x8998aa,
+          roughness: 0.26,
+          metalness: 0.9,
+          emissive: new THREE.Color(0x000000),
+          emissiveIntensity: 2.2,
+          envMapIntensity: 1.4,
+        })
       );
       g.add(cyl(0.021, 0.026, 0.62, pkmHeatMat, 0, 0.026, -0.52));
       g.add(cyl(0.018, 0.018, 0.34, gunDark, 0, -0.022, -0.39));
@@ -2326,48 +2456,59 @@ export class WeaponViewModel {
     const c4WrapTex = this.addTex(makeProceduralDataTexture('c4wrap', 128));
 
     const carbonPlateMat = this.addMat(
-      new THREE.MeshPhongMaterial({
+      new THREE.MeshStandardMaterial({
         color: 0xd8e2ee,
         map: carbonTex,
-        specular: 0x9ab4d2,
-        shininess: 92,
+        roughness: 0.28,
+        metalness: 0.42,
+        envMapIntensity: 1.3,
       })
     );
     const c4BrickMat = this.addMat(
-      new THREE.MeshPhongMaterial({
+      new THREE.MeshStandardMaterial({
         color: 0xffffff,
         map: c4WrapTex,
-        specular: 0x8d7b5e,
-        shininess: 24,
+        roughness: 0.78,
+        metalness: 0.04,
       })
     );
-    const hazardMat = this.addMat(new THREE.MeshLambertMaterial({ map: textures.hazardStripe }));
+    const hazardMat = this.addMat(
+      new THREE.MeshStandardMaterial({ map: textures.hazardStripe, roughness: 0.62, metalness: 0.14 })
+    );
     const medicWhite = this.addMat(
-      new THREE.MeshPhongMaterial({ color: 0xf4f8fc, specular: 0xffffff, shininess: 74 })
+      new THREE.MeshStandardMaterial({ color: 0xf4f8fc, roughness: 0.36, metalness: 0.08, envMapIntensity: 1.0 })
     );
     const medicTrimMat = this.addMat(
-      new THREE.MeshPhongMaterial({ color: 0xcbd8e6, specular: 0xffffff, shininess: 82 })
+      new THREE.MeshStandardMaterial({ color: 0xcbd8e6, roughness: 0.28, metalness: 0.42, envMapIntensity: 1.15 })
     );
-    const medicRed = this.addMat(new THREE.MeshBasicMaterial({ color: 0xef233c }));
+    const medicRed = this.addMat(
+      new THREE.MeshStandardMaterial({
+        color: 0xef233c,
+        emissive: new THREE.Color(0xef233c),
+        emissiveIntensity: 0.85,
+        roughness: 0.3,
+      })
+    );
     const biogelMat = this.addMat(
-      new THREE.MeshPhongMaterial({
+      new THREE.MeshStandardMaterial({
         color: 0x10b981,
-        emissive: 0x059669,
-        emissiveIntensity: 0.55,
-        specular: 0xa7f3d0,
-        shininess: 140,
+        emissive: new THREE.Color(0x10b981),
+        emissiveIntensity: 1.35,
+        roughness: 0.12,
+        metalness: 0.08,
         transparent: true,
         opacity: 0.86,
       })
     );
     const shieldGlassMat = this.addMat(
-      new THREE.MeshPhongMaterial({
+      new THREE.MeshStandardMaterial({
         color: 0x4ca6eb,
-        specular: 0xf0f9ff,
-        shininess: 155,
+        roughness: 0.06,
+        metalness: 0.22,
         transparent: true,
         opacity: 0.24,
         depthWrite: false,
+        envMapIntensity: 1.75,
       })
     );
     const shieldCrackMat = this.addMat(
@@ -2377,16 +2518,29 @@ export class WeaponViewModel {
         opacity: 0.85,
         blending: THREE.AdditiveBlending,
         depthWrite: false,
+        toneMapped: false,
       })
     );
     const bladeEdgeMat = this.addMat(
-      new THREE.MeshBasicMaterial({ color: 0xd8b4fe })
+      new THREE.MeshStandardMaterial({
+        color: 0xd8b4fe,
+        emissive: new THREE.Color(0xc084fc),
+        emissiveIntensity: 1.85,
+        roughness: 0.15,
+        metalness: 0.5,
+      })
     );
     const bladeSatinMat = this.addMat(
-      new THREE.MeshPhongMaterial({ color: 0xdbe6f2, map: metalTex, specular: 0xffffff, shininess: 145 })
+      new THREE.MeshStandardMaterial({
+        color: 0xdbe6f2,
+        map: metalTex,
+        roughness: 0.16,
+        metalness: 0.94,
+        envMapIntensity: 1.6,
+      })
     );
     const wireOrangeMat = this.addMat(
-      new THREE.MeshPhongMaterial({ color: 0xf97316, specular: 0xffedd5, shininess: 40 })
+      new THREE.MeshStandardMaterial({ color: 0xf97316, roughness: 0.52, metalness: 0.08 })
     );
 
     // -------------------------------------------------------------------------
@@ -2852,38 +3006,52 @@ export class WeaponViewModel {
       rightPart.rotation.set(0.3, -0.26, 0.22);
 
       // Ergonomic paracord-wrapped grip with diagonal cord ribs + pommel karambit ring + cyan lanyard bead
-      rightPart.add(box(0.021, 0.03, 0.112, gunRubber, 0, 0, 0.044));
-      for (let r = 0; r < 5; r++) {
-        const rib = box(0.024, 0.032, 0.009, carbonPlateMat, 0, 0, 0.004 + r * 0.02);
-        rib.rotation.x = 0.22;
-        rightPart.add(rib);
+      // Right hand: CC0 Polygonal Combat Knife when loaded, else sculpted procedural Tanto!
+      const glbKnife = assets?.createFittedGroup('combat_knife', 0.042, 0.34, 0.042, {
+        castShadow: false,
+        receiveShadow: false,
+        uniformScale: true,
+        envMapIntensity: 1.45,
+      });
+      if (glbKnife) {
+        // Align blade forward along -Z with edge downward
+        glbKnife.rotation.set(-Math.PI / 2, 0, 0);
+        glbKnife.position.set(0, 0, 0.11);
+        rightPart.add(glbKnife);
+      } else {
+        rightPart.add(box(0.021, 0.03, 0.112, gunRubber, 0, 0, 0.044));
+        for (let r = 0; r < 5; r++) {
+          const rib = box(0.024, 0.032, 0.009, carbonPlateMat, 0, 0, 0.004 + r * 0.02);
+          rib.rotation.x = 0.22;
+          rightPart.add(rib);
+        }
+        const pommelRing = new THREE.Mesh(
+          this.addGeo(new THREE.TorusGeometry(0.017, 0.0045, 8, 14)),
+          gunSteel
+        );
+        pommelRing.rotation.y = Math.PI / 2;
+        pommelRing.position.set(0, -0.002, 0.112);
+        rightPart.add(pommelRing);
+        rightPart.add(cyl(0.006, 0.006, 0.012, glowCyan, 0, -0.016, 0.125, Math.PI / 2, 8));
+
+        // Machined titanium double crossguard + thumb-ramp jimping
+        rightPart.add(box(0.036, 0.048, 0.014, gunSteel, 0, 0.002, -0.014));
+        rightPart.add(box(0.014, 0.01, 0.028, gunMid, 0, 0.02, -0.032));
+
+        // Multi-layered Tanto Blade: carbon spine + recessed fuller groove + satin primary bevel + luminous violet mono-edge
+        rightPart.add(box(0.0085, 0.02, 0.2, carbonPlateMat, 0, 0.012, -0.118));
+        rightPart.add(box(0.0098, 0.0055, 0.145, gunRubber, 0, 0.01, -0.115)); // blood-groove fuller
+        rightPart.add(box(0.0062, 0.015, 0.196, bladeSatinMat, 0, -0.004, -0.118));
+        rightPart.add(box(0.0036, 0.0055, 0.194, bladeEdgeMat, 0, -0.013, -0.118));
+        // Geometric faceted Tanto tip
+        const tipSpine = box(0.0075, 0.018, 0.056, carbonPlateMat, 0, 0.009, -0.236);
+        tipSpine.rotation.x = 0.36;
+        const tipEdge = box(0.0042, 0.011, 0.058, bladeSatinMat, 0, -0.002, -0.236);
+        tipEdge.rotation.x = 0.44;
+        const tipGlow = box(0.003, 0.004, 0.056, bladeEdgeMat, 0, -0.006, -0.238);
+        tipGlow.rotation.x = 0.44;
+        rightPart.add(tipSpine, tipEdge, tipGlow);
       }
-      const pommelRing = new THREE.Mesh(
-        this.addGeo(new THREE.TorusGeometry(0.017, 0.0045, 8, 14)),
-        gunSteel
-      );
-      pommelRing.rotation.y = Math.PI / 2;
-      pommelRing.position.set(0, -0.002, 0.112);
-      rightPart.add(pommelRing);
-      rightPart.add(cyl(0.006, 0.006, 0.012, glowCyan, 0, -0.016, 0.125, Math.PI / 2, 8));
-
-      // Machined titanium double crossguard + thumb-ramp jimping
-      rightPart.add(box(0.036, 0.048, 0.014, gunSteel, 0, 0.002, -0.014));
-      rightPart.add(box(0.014, 0.01, 0.028, gunMid, 0, 0.02, -0.032));
-
-      // Multi-layered Tanto Blade: carbon spine + recessed fuller groove + satin primary bevel + luminous violet mono-edge
-      rightPart.add(box(0.0085, 0.02, 0.2, carbonPlateMat, 0, 0.012, -0.118));
-      rightPart.add(box(0.0098, 0.0055, 0.145, gunRubber, 0, 0.01, -0.115)); // blood-groove fuller
-      rightPart.add(box(0.0062, 0.015, 0.196, bladeSatinMat, 0, -0.004, -0.118));
-      rightPart.add(box(0.0036, 0.0055, 0.194, bladeEdgeMat, 0, -0.013, -0.118));
-      // Geometric faceted Tanto tip
-      const tipSpine = box(0.0075, 0.018, 0.056, carbonPlateMat, 0, 0.009, -0.236);
-      tipSpine.rotation.x = 0.36;
-      const tipEdge = box(0.0042, 0.011, 0.058, bladeSatinMat, 0, -0.002, -0.236);
-      tipEdge.rotation.x = 0.44;
-      const tipGlow = box(0.003, 0.004, 0.056, bladeEdgeMat, 0, -0.006, -0.238);
-      tipGlow.rotation.x = 0.44;
-      rightPart.add(tipSpine, tipEdge, tipGlow);
       g.add(rightPart);
 
       // Left hand: Balanced aerodynamic Kunai Throwing Knife

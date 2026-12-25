@@ -3,6 +3,7 @@ import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js
 import type { ClassId, Team, WeaponId } from '../types';
 import { CLASSES } from '../config/weapons';
 import type { TextureLibrary } from '../engine/textures';
+import type { AssetBank, ModelAssetId } from '../engine/assetLoader';
 
 interface CachedMergedPart {
   geo: THREE.BufferGeometry;
@@ -14,10 +15,11 @@ export interface TuxAssetCache {
   geos: Record<string, THREE.BufferGeometry>;
   mats: Record<string, THREE.Material>;
   muzzleSpriteMat: THREE.SpriteMaterial;
-  vertexPhongMat: THREE.MeshPhongMaterial;
+  vertexPhongMat: THREE.MeshStandardMaterial;
   vertexBasicMat: THREE.MeshBasicMaterial;
   mergedParts: Map<string, CachedMergedPart[]>;
   weaponMuzzles: Map<WeaponId, number>;
+  assets?: AssetBank;
   dispose: () => void;
 }
 
@@ -270,7 +272,7 @@ function createContactShadowFallbackTex(): THREE.DataTexture {
   return tex;
 }
 
-export function createTuxAssetCache(textures: TextureLibrary): TuxAssetCache {
+export function createTuxAssetCache(textures: TextureLibrary, assets?: AssetBank): TuxAssetCache {
   // Iconic classic 3D Tux seamless pear/teardrop torso (24 radial segments for silky curves!)
   const torsoProfile = [
     new THREE.Vector2(0.0, 0.0),
@@ -525,12 +527,13 @@ export function createTuxAssetCache(textures: TextureLibrary): TuxAssetCache {
     depthWrite: false,
   });
 
-  // Shared vertex-colored materials so each articulated Tux body segment collapses into 1–2 draw calls!
-  const vertexPhongMat = new THREE.MeshPhongMaterial({
+  // Shared PBR vertex-colored material so each articulated Tux body segment collapses into 1–2 draw calls!
+  const vertexPhongMat = new THREE.MeshStandardMaterial({
     color: 0xffffff,
     vertexColors: true,
-    specular: 0x5c6a7a,
-    shininess: 46,
+    roughness: 0.44,
+    metalness: 0.06,
+    envMapIntensity: 0.92,
   });
   const vertexBasicMat = new THREE.MeshBasicMaterial({
     color: 0xffffff,
@@ -539,80 +542,177 @@ export function createTuxAssetCache(textures: TextureLibrary): TuxAssetCache {
   const mergedParts = new Map<string, CachedMergedPart[]>();
   const weaponMuzzles = new Map<WeaponId, number>();
 
-  // Satin-glossy 3D Tux plumage & warm golden-orange beak/feet matching the reference image!
+  const fabricPbr = textures.pbr?.tactical_fabric;
+  const armorPbr = textures.pbr?.armor_steel;
+  const woodPbr = textures.pbr?.wood_planks;
+
+  // Physically-based 3D Tux plumage, glossy eyes/beak, tactical fabrics & metallic firearms!
   const mats: Record<string, THREE.Material> = {
-    featherBlack: new THREE.MeshPhongMaterial({
-      color: 0x1c2028,
-      specular: 0x627082,
-      shininess: 54,
+    featherBlack: new THREE.MeshStandardMaterial({
+      color: 0x1a1f28,
+      roughness: 0.36,
+      metalness: 0.06,
+      envMapIntensity: 1.0,
     }),
-    bellyWhite: new THREE.MeshPhongMaterial({
-      color: 0xf6f9fd,
-      specular: 0xdce6f0,
-      shininess: 26,
+    bellyWhite: new THREE.MeshStandardMaterial({
+      color: 0xe0e6ee,
+      roughness: 0.74,
+      metalness: 0.01,
+      envMapIntensity: 0.62,
     }),
     contactShadowMat: new THREE.MeshBasicMaterial({
       map: textures.contactShadow ?? ownContactShadowTex!,
       transparent: true,
-      opacity: 0.64,
+      opacity: 0.62,
       depthWrite: false,
       polygonOffset: true,
       polygonOffsetFactor: -1,
     }),
-    eyeSocket: new THREE.MeshPhongMaterial({ color: 0x0b0e14, specular: 0x202733, shininess: 30 }),
-    eyeWhite: new THREE.MeshPhongMaterial({ color: 0xfcfdff, specular: 0xffffff, shininess: 85 }),
-    eyeIrisBlue: new THREE.MeshPhongMaterial({ color: 0x162944, specular: 0x60a5fa, shininess: 110 }),
-    eyeIrisRed: new THREE.MeshPhongMaterial({ color: 0x3b1218, specular: 0xf87171, shininess: 110 }),
-    eyePupil: new THREE.MeshPhongMaterial({ color: 0x0a0d12, specular: 0x94a3b8, shininess: 120 }),
+    eyeSocket: new THREE.MeshStandardMaterial({ color: 0x0b0e14, roughness: 0.55, metalness: 0.04 }),
+    eyeWhite: new THREE.MeshStandardMaterial({ color: 0xfcfdff, roughness: 0.16, metalness: 0.02 }),
+    eyeIrisBlue: new THREE.MeshStandardMaterial({ color: 0x1a355c, roughness: 0.12, metalness: 0.08 }),
+    eyeIrisRed: new THREE.MeshStandardMaterial({ color: 0x4a1620, roughness: 0.12, metalness: 0.08 }),
+    eyePupil: new THREE.MeshStandardMaterial({ color: 0x080b10, roughness: 0.08, metalness: 0.1 }),
     eyeGlint: new THREE.MeshBasicMaterial({ color: 0xffffff }),
-    beakOrange: new THREE.MeshPhongMaterial({
+    beakOrange: new THREE.MeshStandardMaterial({
       color: 0xf6a62c,
-      specular: 0xffe4ad,
-      shininess: 52,
+      roughness: 0.32,
+      metalness: 0.04,
+      envMapIntensity: 0.95,
     }),
-    beakLowerOrange: new THREE.MeshPhongMaterial({
+    beakLowerOrange: new THREE.MeshStandardMaterial({
       color: 0xe38f1c,
-      specular: 0xffd28c,
-      shininess: 36,
+      roughness: 0.38,
+      metalness: 0.04,
     }),
-    beakNostril: new THREE.MeshLambertMaterial({ color: 0xb0610b }),
-    footOrange: new THREE.MeshPhongMaterial({
+    beakNostril: new THREE.MeshStandardMaterial({ color: 0x995208, roughness: 0.72, metalness: 0.0 }),
+    footOrange: new THREE.MeshStandardMaterial({
       color: 0xf4a129,
-      specular: 0xffe0a3,
-      shininess: 40,
+      roughness: 0.42,
+      metalness: 0.03,
     }),
-    vestBlue: new THREE.MeshPhongMaterial({ map: textures.vestBlue, specular: 0x3b526b, shininess: 18 }),
-    vestRed: new THREE.MeshPhongMaterial({ map: textures.vestRed, specular: 0x6b3b44, shininess: 18 }),
-    gearDark: new THREE.MeshPhongMaterial({ color: 0x1f2733, specular: 0x455366, shininess: 26 }),
-    gearMid: new THREE.MeshPhongMaterial({ color: 0x384556, specular: 0x677990, shininess: 34 }),
-    gloveMat: new THREE.MeshPhongMaterial({ color: 0x243040, specular: 0x52657d, shininess: 30 }),
-    helmetBlue: new THREE.MeshPhongMaterial({ color: 0x1f4970, specular: 0x6692bd, shininess: 42 }),
-    helmetRed: new THREE.MeshPhongMaterial({ color: 0x73202a, specular: 0xbc626d, shininess: 42 }),
-    visorBlue: new THREE.MeshBasicMaterial({ color: 0x38bdf8 }),
-    visorRed: new THREE.MeshBasicMaterial({ color: 0xff4757 }),
-    visorGlass: new THREE.MeshPhongMaterial({
-      color: 0x162b40,
-      specular: 0x93c5fd,
-      shininess: 120,
+    vestBlue: new THREE.MeshStandardMaterial({
+      map: textures.vestBlue,
+      normalMap: fabricPbr?.nor ?? null,
+      normalScale: new THREE.Vector2(0.65, 0.65),
+      roughness: 0.82,
+      metalness: 0.05,
+      envMapIntensity: 0.78,
+    }),
+    vestRed: new THREE.MeshStandardMaterial({
+      map: textures.vestRed,
+      normalMap: fabricPbr?.nor ?? null,
+      normalScale: new THREE.Vector2(0.65, 0.65),
+      roughness: 0.82,
+      metalness: 0.05,
+      envMapIntensity: 0.78,
+    }),
+    gearDark: new THREE.MeshStandardMaterial({ color: 0x202834, roughness: 0.68, metalness: 0.14 }),
+    gearMid: new THREE.MeshStandardMaterial({ color: 0x3b485a, roughness: 0.54, metalness: 0.28 }),
+    gloveMat: new THREE.MeshStandardMaterial({ color: 0x243040, roughness: 0.74, metalness: 0.08 }),
+    helmetBlue: new THREE.MeshStandardMaterial({
+      color: 0x1e4c78,
+      normalMap: armorPbr?.nor ?? null,
+      normalScale: new THREE.Vector2(0.35, 0.35),
+      roughness: 0.48,
+      metalness: 0.22,
+      envMapIntensity: 0.95,
+    }),
+    helmetRed: new THREE.MeshStandardMaterial({
+      color: 0x7c222c,
+      normalMap: armorPbr?.nor ?? null,
+      normalScale: new THREE.Vector2(0.35, 0.35),
+      roughness: 0.48,
+      metalness: 0.22,
+      envMapIntensity: 0.95,
+    }),
+    visorBlue: new THREE.MeshStandardMaterial({
+      color: 0x38bdf8,
+      emissive: new THREE.Color(0x38bdf8),
+      emissiveIntensity: 2.05,
+      roughness: 0.2,
+      metalness: 0.1,
+    }),
+    visorRed: new THREE.MeshStandardMaterial({
+      color: 0xff4757,
+      emissive: new THREE.Color(0xff4757),
+      emissiveIntensity: 2.05,
+      roughness: 0.2,
+      metalness: 0.1,
+    }),
+    visorGlass: new THREE.MeshStandardMaterial({
+      color: 0x142c44,
+      roughness: 0.08,
+      metalness: 0.25,
       transparent: true,
-      opacity: 0.78,
+      opacity: 0.74,
+      envMapIntensity: 1.6,
     }),
-    nvgGlow: new THREE.MeshBasicMaterial({ color: 0x34f5a8 }),
-    medicWhite: new THREE.MeshPhongMaterial({ color: 0xf4f8fc, specular: 0xffffff, shininess: 48 }),
-    medicRed: new THREE.MeshBasicMaterial({ color: 0xef233c }),
-    engineerHazard: new THREE.MeshLambertMaterial({ map: textures.hazardStripe }),
-    goggleAmber: new THREE.MeshPhongMaterial({ color: 0xf59e0b, specular: 0xffe49e, shininess: 110 }),
-    reconCamo: new THREE.MeshLambertMaterial({ color: 0x3f4f44, side: THREE.DoubleSide }),
-    gunMetal: new THREE.MeshPhongMaterial({ color: 0x242c36, specular: 0x738599, shininess: 68 }),
-    gunSteel: new THREE.MeshPhongMaterial({ color: 0x596675, specular: 0xcbd5e1, shininess: 88 }),
-    gunAccent: new THREE.MeshLambertMaterial({ color: 0x3f4956 }),
-    gunWood: new THREE.MeshPhongMaterial({ map: textures.gunWood, specular: 0x5c3c24, shininess: 24 }),
-    gunBakelite: new THREE.MeshPhongMaterial({ color: 0x9c4623, specular: 0xd98a5b, shininess: 38 }),
-    gunOlive: new THREE.MeshPhongMaterial({ color: 0x3e523f, specular: 0x677f68, shininess: 30 }),
-    gunTan: new THREE.MeshPhongMaterial({ color: 0xc2a878, specular: 0xf2e3c4, shininess: 26 }),
-    gunArctic: new THREE.MeshPhongMaterial({ color: 0xe2ebf3, specular: 0xffffff, shininess: 46 }),
-    gunBrass: new THREE.MeshPhongMaterial({ color: 0xe0b446, specular: 0xfff0b3, shininess: 92 }),
-    gunRedShell: new THREE.MeshPhongMaterial({ color: 0xc22b2b, specular: 0xff8c8c, shininess: 36 }),
+    nvgGlow: new THREE.MeshStandardMaterial({
+      color: 0x34f5a8,
+      emissive: new THREE.Color(0x34f5a8),
+      emissiveIntensity: 2.25,
+      roughness: 0.18,
+      metalness: 0.05,
+    }),
+    medicWhite: new THREE.MeshStandardMaterial({ color: 0xf4f8fc, roughness: 0.44, metalness: 0.04 }),
+    medicRed: new THREE.MeshStandardMaterial({
+      color: 0xef233c,
+      emissive: new THREE.Color(0xd91c34),
+      emissiveIntensity: 0.65,
+      roughness: 0.38,
+      metalness: 0.05,
+    }),
+    engineerHazard: new THREE.MeshStandardMaterial({
+      map: textures.hazardStripe,
+      roughness: 0.68,
+      metalness: 0.12,
+    }),
+    goggleAmber: new THREE.MeshStandardMaterial({
+      color: 0xf59e0b,
+      emissive: new THREE.Color(0xd97706),
+      emissiveIntensity: 0.55,
+      roughness: 0.12,
+      metalness: 0.35,
+      envMapIntensity: 1.5,
+    }),
+    reconCamo: new THREE.MeshStandardMaterial({
+      color: 0x3d4f43,
+      roughness: 0.88,
+      metalness: 0.02,
+      side: THREE.DoubleSide,
+    }),
+    gunMetal: new THREE.MeshStandardMaterial({
+      color: 0x262f3b,
+      roughness: 0.34,
+      metalness: 0.82,
+      envMapIntensity: 1.25,
+    }),
+    gunSteel: new THREE.MeshStandardMaterial({
+      color: 0x627080,
+      roughness: 0.24,
+      metalness: 0.88,
+      envMapIntensity: 1.35,
+    }),
+    gunAccent: new THREE.MeshStandardMaterial({ color: 0x3d4754, roughness: 0.55, metalness: 0.35 }),
+    gunWood: new THREE.MeshStandardMaterial({
+      map: textures.gunWood,
+      normalMap: woodPbr?.nor ?? null,
+      normalScale: new THREE.Vector2(0.45, 0.45),
+      roughness: 0.58,
+      metalness: 0.04,
+    }),
+    gunBakelite: new THREE.MeshStandardMaterial({ color: 0x9c4623, roughness: 0.38, metalness: 0.06 }),
+    gunOlive: new THREE.MeshStandardMaterial({ color: 0x3e523f, roughness: 0.64, metalness: 0.12 }),
+    gunTan: new THREE.MeshStandardMaterial({ color: 0xc2a878, roughness: 0.68, metalness: 0.08 }),
+    gunArctic: new THREE.MeshStandardMaterial({ color: 0xe2ebf3, roughness: 0.35, metalness: 0.18 }),
+    gunBrass: new THREE.MeshStandardMaterial({
+      color: 0xe0b446,
+      roughness: 0.22,
+      metalness: 0.9,
+      envMapIntensity: 1.35,
+    }),
+    gunRedShell: new THREE.MeshStandardMaterial({ color: 0xc22b2b, roughness: 0.42, metalness: 0.08 }),
     muzzleSprite: muzzleSpriteMat,
   };
 
@@ -624,6 +724,7 @@ export function createTuxAssetCache(textures: TextureLibrary): TuxAssetCache {
     vertexBasicMat,
     mergedParts,
     weaponMuzzles,
+    assets,
     dispose: () => {
       if (ownContactShadowTex) ownContactShadowTex.dispose();
       vertexPhongMat.dispose();
@@ -637,6 +738,57 @@ export function createTuxAssetCache(textures: TextureLibrary): TuxAssetCache {
       for (const m of Object.values(mats)) m.dispose();
     },
   };
+}
+
+function attachCachedGearGlb(
+  cache: TuxAssetCache,
+  modelId: ModelAssetId,
+  parent: THREE.Group,
+  targetW: number,
+  targetH: number,
+  targetD: number,
+  pos: [number, number, number],
+  rot: [number, number, number],
+  castShadow: boolean,
+  shadowMeshes: THREE.Mesh[],
+  tintHex?: number
+): boolean {
+  const loaded = cache.assets?.getModel(modelId);
+  if (!loaded || loaded.parts.length === 0) return false;
+
+  const holder = new THREE.Group();
+  holder.position.set(pos[0], pos[1], pos[2]);
+  holder.rotation.set(rot[0], rot[1], rot[2]);
+
+  const sx = targetW / Math.max(0.001, loaded.dims.x);
+  const sy = targetH / Math.max(0.001, loaded.dims.y);
+  const sz = targetD / Math.max(0.001, loaded.dims.z);
+  holder.scale.set(sx, sy, sz);
+
+  for (let pi = 0; pi < loaded.parts.length; pi++) {
+    const part = loaded.parts[pi];
+    let mat: THREE.Material = part.material;
+    if (tintHex !== undefined) {
+      const mKey = `glbGear:${modelId}:${pi}:${tintHex}`;
+      let cached = cache.mats[mKey];
+      if (!cached) {
+        const cloned = part.material.clone();
+        cloned.color.multiply(new THREE.Color(tintHex));
+        cloned.envMapIntensity = 0.92;
+        cache.mats[mKey] = cloned;
+        cached = cloned;
+      }
+      mat = cached;
+    }
+    const mesh = new THREE.Mesh(part.geometry, mat);
+    mesh.castShadow = castShadow;
+    mesh.receiveShadow = false;
+    if (castShadow) shadowMeshes.push(mesh);
+    holder.add(mesh);
+  }
+
+  parent.add(holder);
+  return true;
 }
 
 /**
@@ -695,8 +847,10 @@ function bakeAndAttachCachedGroup(
     for (let i = 0; i < tmp.children.length; i++) {
       const child = tmp.children[i] as THREE.Mesh;
       if (!child.isMesh) continue;
-      const mat = child.material as THREE.MeshPhongMaterial & THREE.MeshBasicMaterial;
-      const isSpecial = Boolean(mat.map) || mat.transparent || mat.side !== THREE.FrontSide;
+      const mat = child.material as THREE.MeshStandardMaterial & THREE.MeshBasicMaterial;
+      const isEmissive = typeof mat.emissiveIntensity === 'number' && mat.emissiveIntensity > 0 && mat.emissive && (mat.emissive.r > 0 || mat.emissive.g > 0 || mat.emissive.b > 0);
+      const isMetallic = typeof mat.metalness === 'number' && mat.metalness >= 0.55;
+      const isSpecial = Boolean(mat.map) || mat.transparent || mat.side !== THREE.FrontSide || isEmissive || isMetallic;
       if (isSpecial) {
         let bucket = specialBuckets.get(mat);
         if (!bucket) {
@@ -1311,8 +1465,13 @@ export function createTuxSoldierRig(
   const teamAccentMat = isBlue ? mats.visorBlue : mats.visorRed;
   const helmetMat = isBlue ? mats.helmetBlue : mats.helmetRed;
 
+  const hasGlbBackpack = Boolean(cache.assets?.getModel('tactical_backpack'));
+  const hasGlbHelmet = Boolean(cache.assets?.getModel('combat_helmet'));
+  const hasGlbCap = Boolean(cache.assets?.getModel('baseball_cap'));
+  const hasGlbGoggles = Boolean(cache.assets?.getModel('ski_goggles'));
+
   // --- ICONIC TEARDROP TUX TORSO, WHITE BELLY, TAIL & MODULAR TACTICAL RIG (BATCHED & CACHED!) ---
-  bakeAndAttachCachedGroup(cache, `body:${team}:${classId}`, bodyPivot, castShadow, shadowMeshes, (bTmp) => {
+  bakeAndAttachCachedGroup(cache, `body:${team}:${classId}:${hasGlbBackpack ? 1 : 0}`, bodyPivot, castShadow, shadowMeshes, (bTmp) => {
     bTmp.add(mk(geos.torsoGeo, mats.featherBlack));
 
     const belly = mk(geos.bellyGeo, mats.bellyWhite, false);
@@ -1379,30 +1538,32 @@ export function createTuxSoldierRig(
     holster.rotation.y = -0.22;
     bTmp.add(holster);
 
-    const packMat =
-      classSpec.helmetStyle === 'medic'
-        ? mats.medicWhite
-        : classSpec.helmetStyle === 'cap'
-          ? mats.engineerHazard
-          : classSpec.helmetStyle === 'heavy'
-            ? mats.gunOlive
-            : vestMat;
-    const backpack = mk(geos.backpackGeo, packMat, false);
-    backpack.position.set(0, 0.56, -0.37);
-    bTmp.add(backpack);
+    if (!hasGlbBackpack) {
+      const packMat =
+        classSpec.helmetStyle === 'medic'
+          ? mats.medicWhite
+          : classSpec.helmetStyle === 'cap'
+            ? mats.engineerHazard
+            : classSpec.helmetStyle === 'heavy'
+              ? mats.gunOlive
+              : vestMat;
+      const backpack = mk(geos.backpackGeo, packMat, false);
+      backpack.position.set(0, 0.56, -0.37);
+      bTmp.add(backpack);
 
-    const packTrim = mk(geos.packTrimGeo, mats.gearDark, false);
-    packTrim.position.set(0, 0.74, -0.37);
-    bTmp.add(packTrim);
+      const packTrim = mk(geos.packTrimGeo, mats.gearDark, false);
+      packTrim.position.set(0, 0.74, -0.37);
+      bTmp.add(packTrim);
 
-    for (const sx of [-0.1, 0.1]) {
-      const ps = mk(geos.packStrapGeo, mats.gearDark, false);
-      ps.position.set(sx, 0.56, -0.37);
-      bTmp.add(ps);
+      for (const sx of [-0.1, 0.1]) {
+        const ps = mk(geos.packStrapGeo, mats.gearDark, false);
+        ps.position.set(sx, 0.56, -0.37);
+        bTmp.add(ps);
+      }
+      const packRoll = mk(geos.packRollGeo, mats.gunOlive, false);
+      packRoll.position.set(0, 0.32, -0.44);
+      bTmp.add(packRoll);
     }
-    const packRoll = mk(geos.packRollGeo, mats.gunOlive, false);
-    packRoll.position.set(0, 0.32, -0.44);
-    bTmp.add(packRoll);
 
     const radio = mk(geos.radioGeo, mats.gearDark, false);
     radio.position.set(-0.15, 0.68, -0.44);
@@ -1415,7 +1576,7 @@ export function createTuxSoldierRig(
 
     const iffBar = mk(geos.visorGeo, teamAccentMat, false);
     iffBar.scale.set(0.76, 0.44, 0.32);
-    iffBar.position.set(0, 0.68, -0.475);
+    iffBar.position.set(0, 0.78, -0.485);
     bTmp.add(iffBar);
 
     if (classSpec.helmetStyle === 'tactical') {
@@ -1428,13 +1589,13 @@ export function createTuxSoldierRig(
     } else if (classSpec.helmetStyle === 'medic') {
       const cv = mk(geos.crossVGeo, mats.medicRed, false);
       cv.scale.set(1.4, 1.4, 1.0);
-      cv.position.set(0, 0.52, -0.472);
+      cv.position.set(0, 0.56, -0.52);
       const ch = mk(geos.crossHGeo, mats.medicRed, false);
       ch.scale.set(1.4, 1.4, 1.0);
-      ch.position.set(0, 0.52, -0.472);
+      ch.position.set(0, 0.56, -0.52);
       const medBeacon = mk(geos.visorGeo, mats.nvgGlow, false);
       medBeacon.scale.set(0.55, 0.3, 0.25);
-      medBeacon.position.set(0, 0.78, -0.475);
+      medBeacon.position.set(0, 0.82, -0.485);
       bTmp.add(cv, ch, medBeacon);
     } else if (classSpec.helmetStyle === 'heavy') {
       for (const side of [-1, 1]) {
@@ -1444,7 +1605,7 @@ export function createTuxSoldierRig(
       }
       const beltStrap = mk(geos.wBeltGeo, mats.gunBrass, false);
       beltStrap.scale.set(2.4, 1.1, 1.1);
-      beltStrap.position.set(0, 0.54, -0.475);
+      beltStrap.position.set(0, 0.54, -0.51);
       beltStrap.rotation.z = 0.38;
       bTmp.add(beltStrap);
     } else if (classSpec.helmetStyle === 'recon') {
@@ -1458,12 +1619,35 @@ export function createTuxSoldierRig(
     }
   });
 
+  if (hasGlbBackpack) {
+    const packTint =
+      classSpec.helmetStyle === 'medic'
+        ? 0xeaf2fa
+        : isBlue
+          ? 0x7cb0db
+          : 0xd98088;
+    attachCachedGearGlb(
+      cache,
+      'tactical_backpack',
+      bodyPivot,
+      0.4,
+      0.48,
+      0.24,
+      [0, 0.34, -0.41],
+      [0, Math.PI, 0],
+      castShadow,
+      shadowMeshes,
+      packTint
+    );
+  }
+
   // --- ICONIC TEARDROP TUX HEAD, CLOSE-SET OVAL EYES & PILLOWY SMILING BEAK (BATCHED & CACHED!) ---
   const headGroup = new THREE.Group();
   headGroup.position.set(0, 1.0, 0.015);
   bodyPivot.add(headGroup);
 
-  bakeAndAttachCachedGroup(cache, `head:${team}:${classId}`, headGroup, castShadow, shadowMeshes, (hTmp) => {
+  const headGlbFlags = `${hasGlbHelmet ? 1 : 0}${hasGlbCap ? 1 : 0}${hasGlbGoggles ? 1 : 0}`;
+  bakeAndAttachCachedGroup(cache, `head:${team}:${classId}:${headGlbFlags}`, headGroup, castShadow, shadowMeshes, (hTmp) => {
     hTmp.add(mk(geos.headGeo, mats.featherBlack));
 
     const irisMat = isBlue ? mats.eyeIrisBlue : mats.eyeIrisRed;
@@ -1510,38 +1694,41 @@ export function createTuxSoldierRig(
     }
 
     if (classSpec.helmetStyle === 'tactical' || classSpec.helmetStyle === 'heavy') {
-      const dome = mk(geos.helmetDomeGeo, helmetMat);
-      dome.position.set(0, 0.27, -0.01);
-      const brim = mk(geos.helmetBrimGeo, helmetMat, false);
-      brim.position.set(0, 0.285, -0.01);
+      if (!hasGlbHelmet) {
+        const dome = mk(geos.helmetDomeGeo, helmetMat);
+        dome.position.set(0, 0.27, -0.01);
+        const brim = mk(geos.helmetBrimGeo, helmetMat, false);
+        brim.position.set(0, 0.285, -0.01);
+        hTmp.add(dome, brim);
+        for (const side of [-1, 1]) {
+          const rail = mk(geos.helmetRailGeo, mats.gearDark, false);
+          rail.position.set(side * 0.258, 0.305, 0.0);
+          hTmp.add(rail);
+        }
+      }
       const visor = mk(geos.visorGeo, teamAccentMat, false);
-      visor.position.set(0, 0.352, 0.195);
+      visor.scale.set(0.62, 0.24, 0.22);
+      visor.position.set(0, 0.335, 0.225);
       const hBat = mk(geos.helmetBatteryGeo, mats.gearDark, false);
       hBat.position.set(0, 0.31, -0.285);
       const hStrobe = mk(geos.eyeGlintGeo, mats.nvgGlow, false);
       hStrobe.scale.set(1.3, 1.0, 1.3);
-      hStrobe.position.set(0, 0.485, -0.05);
+      hStrobe.position.set(0, 0.525, -0.05);
       const chin = mk(geos.chinStrapGeo, mats.gearDark, false);
       chin.position.set(0, 0.22, 0.01);
       chin.rotation.x = Math.PI * 0.72;
-      hTmp.add(dome, brim, visor, hBat, hStrobe, chin);
-
-      for (const side of [-1, 1]) {
-        const rail = mk(geos.helmetRailGeo, mats.gearDark, false);
-        rail.position.set(side * 0.258, 0.305, 0.0);
-        hTmp.add(rail);
-      }
+      hTmp.add(visor, hBat, hStrobe, chin);
 
       if (classSpec.helmetStyle === 'tactical') {
         const mount = mk(geos.nvgMountGeo, mats.gearDark, false);
-        mount.position.set(0, 0.455, 0.175);
+        mount.position.set(0, 0.455, 0.19);
         hTmp.add(mount);
         for (const side of [-1, 1]) {
           const tube = mk(geos.nvgTubeGeo, mats.gearMid, false);
-          tube.position.set(side * 0.045, 0.482, 0.215);
+          tube.position.set(side * 0.045, 0.482, 0.23);
           tube.rotation.x = -0.35;
           const lens = mk(geos.eyeGlintGeo, mats.nvgGlow, false);
-          lens.position.set(side * 0.045, 0.497, 0.262);
+          lens.position.set(side * 0.045, 0.497, 0.278);
           hTmp.add(tube, lens);
         }
       } else {
@@ -1550,26 +1737,34 @@ export function createTuxSoldierRig(
         hTmp.add(shield);
       }
     } else if (classSpec.helmetStyle === 'medic') {
-      const dome = mk(geos.helmetDomeGeo, helmetMat);
-      dome.position.set(0, 0.27, -0.01);
+      if (!hasGlbHelmet) {
+        const dome = mk(geos.helmetDomeGeo, helmetMat);
+        dome.position.set(0, 0.27, -0.01);
+        hTmp.add(dome);
+      }
       const band = mk(geos.medicBandGeo, mats.medicWhite, false);
-      band.position.set(0, 0.312, -0.01);
+      band.position.set(0, 0.32, -0.01);
       const crossV = mk(geos.crossVGeo, mats.medicRed, false);
-      crossV.position.set(0, 0.355, 0.258);
+      crossV.position.set(0, 0.365, 0.268);
       const crossH = mk(geos.crossHGeo, mats.medicRed, false);
-      crossH.position.set(0, 0.355, 0.258);
-      hTmp.add(dome, band, crossV, crossH);
+      crossH.position.set(0, 0.365, 0.268);
+      hTmp.add(band, crossV, crossH);
     } else if (classSpec.helmetStyle === 'cap') {
-      const dome = mk(geos.helmetDomeGeo, helmetMat);
-      dome.scale.set(0.92, 0.8, 0.94);
-      dome.position.set(0, 0.295, -0.01);
-      const capPeak = mk(geos.capBrimGeo, helmetMat, false);
-      capPeak.position.set(0, 0.335, 0.23);
-      for (const side of [-1, 1]) {
-        const gog = mk(geos.goggleLensGeo, mats.goggleAmber, false);
-        gog.position.set(side * 0.072, 0.382, 0.215);
-        gog.rotation.y = side * 0.22;
-        hTmp.add(gog);
+      if (!hasGlbCap) {
+        const dome = mk(geos.helmetDomeGeo, helmetMat);
+        dome.scale.set(0.92, 0.8, 0.94);
+        dome.position.set(0, 0.295, -0.01);
+        const capPeak = mk(geos.capBrimGeo, helmetMat, false);
+        capPeak.position.set(0, 0.335, 0.23);
+        hTmp.add(dome, capPeak);
+      }
+      if (!hasGlbGoggles) {
+        for (const side of [-1, 1]) {
+          const gog = mk(geos.goggleLensGeo, mats.goggleAmber, false);
+          gog.position.set(side * 0.072, 0.382, 0.215);
+          gog.rotation.y = side * 0.22;
+          hTmp.add(gog);
+        }
       }
       const lEar = mk(geos.earcupGeo, teamAccentMat, false);
       lEar.position.set(-0.242, 0.24, 0.0);
@@ -1578,18 +1773,104 @@ export function createTuxSoldierRig(
       const mic = mk(geos.micArmGeo, mats.gearDark, false);
       mic.position.set(-0.195, 0.175, 0.12);
       mic.rotation.y = 0.54;
-      hTmp.add(dome, capPeak, lEar, rEar, mic);
+      hTmp.add(lEar, rEar, mic);
     } else {
-      const hood = mk(geos.reconHoodGeo, helmetMat);
-      hood.position.set(0, 0.44, -0.015);
+      if (!hasGlbHelmet) {
+        const hood = mk(geos.reconHoodGeo, helmetMat);
+        hood.position.set(0, 0.44, -0.015);
+        hTmp.add(hood);
+      }
       const monocle = mk(geos.monocleGeo, teamAccentMat, false);
       monocle.position.set(0.075, 0.245, 0.265);
       const band = mk(geos.visorGeo, teamAccentMat, false);
-      band.scale.set(0.82, 0.4, 0.38);
-      band.position.set(0, 0.355, 0.165);
-      hTmp.add(hood, monocle, band);
+      band.scale.set(0.64, 0.22, 0.26);
+      band.position.set(0, 0.335, 0.215);
+      hTmp.add(monocle, band);
     }
   });
+
+  // Attach sculpted CC0 polygonal tactical headgear cleanly over Tux's teardrop crown!
+  const teamHelmetTint = isBlue ? 0x5ea2de : 0xd95f6b;
+  if (
+    hasGlbHelmet &&
+    (classSpec.helmetStyle === 'tactical' || classSpec.helmetStyle === 'heavy' || classSpec.helmetStyle === 'medic')
+  ) {
+    attachCachedGearGlb(
+      cache,
+      'combat_helmet',
+      headGroup,
+      0.56,
+      0.34,
+      0.60,
+      [0, 0.22, -0.015],
+      [0, 0, 0],
+      castShadow,
+      shadowMeshes,
+      classSpec.helmetStyle === 'medic' ? 0xf2f7fc : teamHelmetTint
+    );
+  } else if (classSpec.helmetStyle === 'cap') {
+    if (hasGlbCap) {
+      attachCachedGearGlb(
+        cache,
+        'baseball_cap',
+        headGroup,
+        0.52,
+        0.24,
+        0.65,
+        [0, 0.295, 0.06],
+        [0, 0, 0],
+        castShadow,
+        shadowMeshes,
+        teamHelmetTint
+      );
+    }
+    if (hasGlbGoggles) {
+      attachCachedGearGlb(
+        cache,
+        'ski_goggles',
+        headGroup,
+        0.34,
+        0.13,
+        0.16,
+        [0, 0.345, 0.205],
+        [-0.18, 0, 0],
+        false,
+        shadowMeshes,
+        0xffc864
+      );
+    }
+  } else if (classSpec.helmetStyle === 'recon') {
+    if (hasGlbHelmet) {
+      attachCachedGearGlb(
+        cache,
+        'combat_helmet',
+        headGroup,
+        0.54,
+        0.31,
+        0.58,
+        [0, 0.23, -0.015],
+        [0, 0, 0],
+        castShadow,
+        shadowMeshes,
+        isBlue ? 0x507d94 : 0x8f4c52
+      );
+    }
+    if (hasGlbGoggles) {
+      attachCachedGearGlb(
+        cache,
+        'ski_goggles',
+        headGroup,
+        0.35,
+        0.13,
+        0.16,
+        [0, 0.34, 0.215],
+        [-0.16, 0, 0],
+        false,
+        shadowMeshes,
+        isBlue ? 0x7dd3fc : 0xfca5a5
+      );
+    }
+  }
 
   // --- ARTICULATED TWO-SEGMENT TUX FLIPPERS (BATCHED & CACHED!) ---
   const buildFlipper = (side: -1 | 1) => {

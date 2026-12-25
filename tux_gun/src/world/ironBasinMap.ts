@@ -10,6 +10,8 @@ import {
   isOnIronRoad,
 } from '../engine/terrain';
 import type { TextureLibrary } from '../engine/textures';
+import type { AssetBank } from '../engine/assetLoader';
+import { createWorldPbrMaterials, InstancedPropCollector } from './pbrWorldMaterials';
 import {
   buildCraggyBoulderGeo,
   buildGroundClutterGeo,
@@ -45,16 +47,24 @@ export const IRON_CAPTURE_POINT_DEFS: CapturePointDef[] = [
  * 4. 12 playable military vehicle spawns (MBTs, IFVs, Recon Buggies) + 4 glowing Armor Repair Pads.
  * 5. Strictly batched static geometry + instanced desert cypress & canyon boulders for weak-PC 60 FPS!
  */
-export function buildIronBasinMap(textures: TextureLibrary, shadowsEnabled: boolean): BuiltMap {
+export function buildIronBasinMap(
+  textures: TextureLibrary,
+  shadowsEnabled: boolean,
+  assets?: AssetBank
+): BuiltMap {
   const root = new THREE.Group();
   const collision = new CollisionWorld(IRON_BASIN_TERRAIN);
   const batcher = new StaticGeometryBatcher();
+  const props = new InstancedPropCollector(assets);
   const minimapRects: MinimapRect[] = [];
   const barrels: ExplosiveBarrel[] = [];
   const flagVisuals: FlagVisual[] = [];
   const repairPads: RepairPadDef[] = [];
   const disposableGeos: THREE.BufferGeometry[] = [];
   const disposableMats: THREE.Material[] = [];
+  const extraDisposers: Array<() => void> = [];
+  const extraShadowCasters: THREE.Object3D[] = [];
+  const pbr = assets?.pbr ?? textures.pbr;
 
   // 1. Warm Desert Sky Dome + Terraced Sandstone Mesa Ring
   const skyGroup = buildDesertSkyAndMesas();
@@ -68,35 +78,23 @@ export function buildIronBasinMap(textures: TextureLibrary, shadowsEnabled: bool
     }
   });
 
-  // 2. 400x400m Desert Steppe & Wadi Canyon Terrain (1 draw call!)
-  const terrainMesh = buildIronTerrainMesh(textures.desertGround, 128);
+  // 2. 400x400m Multi-Layer PBR Desert Steppe & Wadi Canyon Terrain (1 draw call!)
+  const terrainMesh = buildIronTerrainMesh(textures.desertGround, 168, pbr);
   terrainMesh.receiveShadow = shadowsEnabled;
   root.add(terrainMesh);
   disposableGeos.push(terrainMesh.geometry);
   disposableMats.push(terrainMesh.material as THREE.Material);
 
-  // Ultra-fast Lambert for matte architectural surfaces + clean bump-free Phong sheen on metals/glass!
-  const mats: Record<MatBucketKey, THREE.Material> = {
-    concrete: new THREE.MeshLambertMaterial({ map: textures.concrete, color: 0xe8dcc8 }),
-    concreteDark: new THREE.MeshLambertMaterial({ map: textures.concreteDark, color: 0xc2b8a8 }),
-    hangarMetal: new THREE.MeshLambertMaterial({ map: textures.hangarMetal, color: 0xb2b8bc }),
-    containerBlue: new THREE.MeshLambertMaterial({ map: textures.containerBlue }),
-    containerRed: new THREE.MeshLambertMaterial({ map: textures.containerRed }),
-    containerOlive: new THREE.MeshLambertMaterial({ map: textures.containerOlive }),
-    containerHazard: new THREE.MeshLambertMaterial({ map: textures.containerHazard }),
-    woodCrate: new THREE.MeshLambertMaterial({ map: textures.woodCrate }),
-    sandbag: new THREE.MeshLambertMaterial({ map: textures.sandbag, color: 0xe6d4b2 }),
-    armorPlate: new THREE.MeshPhongMaterial({ map: textures.armorPlate, color: 0x9aa4ac, specular: 0x67727c, shininess: 44 }),
-    asphalt: new THREE.MeshLambertMaterial({ map: textures.asphalt, color: 0xb0aba2 }),
-    steelDark: new THREE.MeshPhongMaterial({ color: 0x3b4048, specular: 0x737e8c, shininess: 50 }),
-    accentBlue: new THREE.MeshLambertMaterial({ color: 0x0ea5e9 }),
-    accentRed: new THREE.MeshLambertMaterial({ color: 0xdc2626 }),
-    snowRoof: new THREE.MeshLambertMaterial({ color: 0xd6bfa0 }),
-    hazardStripe: new THREE.MeshLambertMaterial({ map: textures.hazardStripe }),
-    glassTint: new THREE.MeshPhongMaterial({ color: 0x16324f, specular: 0xfde68a, shininess: 110 }),
-    lampGlow: new THREE.MeshBasicMaterial({ color: 0xffe8a6 }),
-  };
+  // Full Poly Haven PBR MeshStandardMaterials!
+  const mats: Record<MatBucketKey, THREE.Material> = createWorldPbrMaterials(textures, 'desert', pbr);
   disposableMats.push(...Object.values(mats));
+
+  const containerTintMap: Partial<Record<MatBucketKey, number>> = {
+    containerBlue: 0x6ea8e0,
+    containerRed: 0xe05858,
+    containerOlive: 0x7ea27c,
+    containerHazard: 0xf0ad42,
+  };
 
   const addSolid = (
     mat: MatBucketKey,
@@ -110,7 +108,25 @@ export function buildIronBasinMap(textures: TextureLibrary, shadowsEnabled: bool
     mapColor?: string
   ) => {
     const cy = bottomY + sy * 0.5;
-    batcher.addBox(mat, cx, cy, cz, sx, sy, sz);
+    let placedGlb = false;
+
+    if (
+      mat in containerTintMap &&
+      Math.min(sx, sz) >= 2.2 &&
+      Math.max(sx, sz) >= 5.5 &&
+      sy >= 2.4 &&
+      props.has('shipping_container')
+    ) {
+      placedGlb = props.addFitted('shipping_container', cx, bottomY, cz, sx, sy, sz, 0, containerTintMap[mat]);
+    } else if (mat === 'sandbag' && props.has('sandbag_wall')) {
+      placedGlb = props.addTiledRow('sandbag_wall', cx, bottomY, cz, sx, sy, sz, 2.35, 0xe8d8be);
+    } else if (mat === 'woodCrate' && props.has('military_crate')) {
+      placedGlb = props.addFitted('military_crate', cx, bottomY, cz, sx, sy, sz, 0);
+    }
+
+    if (!placedGlb) {
+      batcher.addBox(mat, cx, cy, cz, sx, sy, sz);
+    }
     collision.addBox(cx, cy, cz, sx, sy, sz, surface);
     if (mapColor) {
       minimapRects.push({ x: cx, z: cz, w: sx, d: sz, color: mapColor });
@@ -132,11 +148,17 @@ export function buildIronBasinMap(textures: TextureLibrary, shadowsEnabled: bool
     collision.addRamp(minX, maxX, minZ, maxZ, lowY, highY, dir, surface);
   };
 
-  // Concrete Hull-Down Tank Berm (1.42m high: hides tank lower hull while turret shoots cleanly over!)
+  // Concrete Hull-Down Tank Berm (CC0 photogrammetry Jersey barriers tiled across tank firing position!)
   const addHullDownBerm = (cx: number, cz: number, sx: number, sz: number) => {
     const y = getIronTerrainHeight(cx, cz);
-    addSolid('concrete', cx, y - 0.3, cz, sx, 1.72, sz, 'concrete', '#948673');
-    batcher.addBox('hazardStripe', cx, y + 1.28, cz, sx + 0.05, 0.2, sz + 0.05);
+    if (props.has('jersey_barrier')) {
+      props.addTiledRow('jersey_barrier', cx, y - 0.25, cz, sx, 1.68, sz, 3.2, 0xe8dcc8);
+      collision.addBox(cx, y - 0.3 + 0.86, cz, sx, 1.72, sz, 'concrete');
+      minimapRects.push({ x: cx, z: cz, w: sx, d: sz, color: '#948673' });
+    } else {
+      addSolid('concrete', cx, y - 0.3, cz, sx, 1.72, sz, 'concrete', '#948673');
+      batcher.addBox('hazardStripe', cx, y + 1.28, cz, sx + 0.05, 0.2, sz + 0.05);
+    }
   };
 
   // Anti-Tank Dragon's Teeth row (blocks vehicles, infantry can weave or vault between gaps!)
@@ -160,23 +182,44 @@ export function buildIronBasinMap(textures: TextureLibrary, shadowsEnabled: bool
     addSolid('woodCrate', x, y, z, 1.9, 1.5, 1.9, 'wood');
     addSolid('woodCrate', x + 2.0, y, z + 0.3, 1.5, 1.25, 1.5, 'wood');
     addSolid('woodCrate', x + 0.2, y + 1.5, z - 0.1, 1.25, 1.1, 1.25, 'wood');
+    if (props.has('ammo_box')) {
+      props.addFitted('ammo_box', x - 1.1, y, z + 0.7, 0.4, 0.46, 0.76, 0.3);
+    }
+    if (props.has('jerry_can')) {
+      props.addFitted('jerry_can', x + 1.5, y, z - 0.9, 0.34, 0.58, 0.48, -0.4);
+    }
   };
 
   const addFloodlightMast = (x: number, z: number, facingRad = 0) => {
     const y = getIronTerrainHeight(x, z);
-    batcher.addCylinder('steelDark', x, y + 4.4, z, 0.15, 0.24, 8.8, 7);
-    addSolid('concreteDark', x, y, z, 0.9, 0.75, 0.9, 'concrete');
+    collision.addBox(x, y + 0.375, z, 0.9, 0.75, 0.9, 'concrete');
     collision.addCylinder(x, y + 0.75, y + 8.8, z, 0.2, 'metal');
-    const armX = x + Math.sin(facingRad) * 0.9;
-    const armZ = z + Math.cos(facingRad) * 0.9;
-    batcher.addBox('steelDark', armX, y + 8.7, armZ, 0.48, 0.22, 1.8, facingRad);
-    batcher.addBox('lampGlow', x + Math.sin(facingRad) * 1.4, y + 8.52, z + Math.cos(facingRad) * 1.4, 0.85, 0.16, 0.42, facingRad);
+    const isHqPad = Math.abs(z) > 118;
+    if (isHqPad && props.has('light_tower')) {
+      props.addFitted('light_tower', x, y, z, 1.85, 5.2, 2.35, facingRad, undefined, true);
+      batcher.addBox('lampGlow', x + Math.sin(facingRad) * 0.2, y + 4.95, z + Math.cos(facingRad) * 0.2, 0.82, 0.2, 0.28, facingRad);
+    } else if (props.has('street_lamp')) {
+      props.addFitted('street_lamp', x, y, z, 4.4, 8.6, 1.1, facingRad + Math.PI * 0.5, 0x9aa4ac, true);
+      batcher.addBox('lampGlow', x + Math.sin(facingRad) * 1.4, y + 8.2, z + Math.cos(facingRad) * 1.4, 0.78, 0.16, 0.36, facingRad);
+    } else {
+      batcher.addCylinder('steelDark', x, y + 4.4, z, 0.15, 0.24, 8.8, 7);
+      batcher.addBox('concreteDark', x, y + 0.375, z, 0.9, 0.75, 0.9);
+      const armX = x + Math.sin(facingRad) * 0.9;
+      const armZ = z + Math.cos(facingRad) * 0.9;
+      batcher.addBox('steelDark', armX, y + 8.7, armZ, 0.48, 0.22, 1.8, facingRad);
+      batcher.addBox('lampGlow', x + Math.sin(facingRad) * 1.4, y + 8.52, z + Math.cos(facingRad) * 1.4, 0.85, 0.16, 0.42, facingRad);
+    }
   };
 
-  // Repair Pad helper (visual decal + glowing perimeter + repair zone!)
+  // Repair Pad helper (visual PBR decal + glowing perimeter + repair zone!)
   const repairPadGeo = new THREE.PlaneGeometry(11.5, 11.5);
   repairPadGeo.rotateX(-Math.PI / 2);
-  const repairPadMat = new THREE.MeshLambertMaterial({ map: textures.repairPad });
+  const repairPadMat = new THREE.MeshStandardMaterial({
+    map: textures.repairPad,
+    roughness: 0.78,
+    metalness: 0.08,
+    envMapIntensity: 0.75,
+  });
   disposableGeos.push(repairPadGeo);
   disposableMats.push(repairPadMat);
 
@@ -196,11 +239,13 @@ export function buildIronBasinMap(textures: TextureLibrary, shadowsEnabled: bool
     repairPads.push({ id, x, y, z, radius: 7.5, owner, flagId });
   };
 
-  // Explosive Fuel Barrels (shared geometry/material)
+  // Explosive Fuel Barrels (upgraded to ribbed PBR oil_drum_red GLB!)
+  const drumAsset = assets?.getModel('oil_drum_red');
+  const useDrumGlb = Boolean(drumAsset && drumAsset.parts.length > 0);
   const barrelGeo = new THREE.CylinderGeometry(0.45, 0.45, 1.28, 12);
-  const barrelMat = new THREE.MeshLambertMaterial({ color: 0xdc2626 });
+  const barrelMat = new THREE.MeshStandardMaterial({ color: 0xdc2626, roughness: 0.48, metalness: 0.45 });
   const barrelStripeGeo = new THREE.CylinderGeometry(0.465, 0.465, 0.24, 12);
-  const barrelStripeMat = new THREE.MeshLambertMaterial({ color: 0xfacc15 });
+  const barrelStripeMat = new THREE.MeshStandardMaterial({ color: 0xfacc15, roughness: 0.55, metalness: 0.15 });
   disposableGeos.push(barrelGeo, barrelStripeGeo);
   disposableMats.push(barrelMat, barrelStripeMat);
 
@@ -209,10 +254,22 @@ export function buildIronBasinMap(textures: TextureLibrary, shadowsEnabled: bool
     const y = overrideY ?? getIronTerrainHeight(x, z);
     const id = nextBarrelId++;
     const tag = `barrel:${id}`;
-    const mesh = new THREE.Mesh(barrelGeo, barrelMat);
-    const stripe = new THREE.Mesh(barrelStripeGeo, barrelStripeMat);
-    mesh.add(stripe);
-    mesh.position.set(x, y + 0.64, z);
+    let mesh: THREE.Mesh;
+    if (useDrumGlb && drumAsset) {
+      const p = drumAsset.parts[0];
+      mesh = new THREE.Mesh(p.geometry, p.material);
+      const sx = 0.9 / Math.max(0.001, drumAsset.dims.x);
+      const sy = 1.28 / Math.max(0.001, drumAsset.dims.y);
+      const sz = 0.9 / Math.max(0.001, drumAsset.dims.z);
+      mesh.scale.set(sx, sy, sz);
+      mesh.position.set(x, y, z);
+      mesh.rotation.y = id * 1.15;
+    } else {
+      mesh = new THREE.Mesh(barrelGeo, barrelMat);
+      const stripe = new THREE.Mesh(barrelStripeGeo, barrelStripeMat);
+      mesh.add(stripe);
+      mesh.position.set(x, y + 0.64, z);
+    }
     mesh.castShadow = shadowsEnabled;
     mesh.receiveShadow = true;
     root.add(mesh);
@@ -517,12 +574,12 @@ export function buildIronBasinMap(textures: TextureLibrary, shadowsEnabled: bool
   addExplosiveBarrel(eX - 7, eZ + 11, eY);
   addFloodlightMast(eX - 19, eZ - 14, 0.8);
 
-  // Rotating Artillery Fire-Control Radar Dish atop Bunker E!
+  // Rotating Artillery Fire-Control Radar Dish atop Bunker E (CC0 satellite-dish-antenna GLB!)
   const radarDish = new THREE.Group();
   radarDish.position.set(eX + 14, eY + 5.7, eZ - 7);
-  const mastMat = new THREE.MeshLambertMaterial({ color: 0x3b424c });
-  const dishMat = new THREE.MeshLambertMaterial({ color: 0xe6dcc8, side: THREE.DoubleSide });
-  const accentMat = new THREE.MeshLambertMaterial({ color: 0xf59e0b });
+  const mastMat = new THREE.MeshStandardMaterial({ color: 0x3b424c, roughness: 0.45, metalness: 0.72 });
+  const dishMat = new THREE.MeshStandardMaterial({ color: 0xe6dcc8, roughness: 0.48, metalness: 0.3, side: THREE.DoubleSide });
+  const accentMat = new THREE.MeshStandardMaterial({ color: 0xf59e0b, roughness: 0.4, metalness: 0.35 });
   disposableMats.push(mastMat, dishMat, accentMat);
   const pedGeo = new THREE.CylinderGeometry(0.45, 0.72, 2.1, 10);
   const dishGeo = new THREE.LatheGeometry(
@@ -538,24 +595,43 @@ export function buildIronBasinMap(textures: TextureLibrary, shadowsEnabled: bool
   disposableGeos.push(pedGeo, dishGeo, feedGeo);
   const pedMesh = new THREE.Mesh(pedGeo, mastMat);
   pedMesh.position.y = -0.55;
-  const dishMesh = new THREE.Mesh(dishGeo, dishMat);
-  dishMesh.rotation.x = Math.PI * 0.36;
-  dishMesh.position.set(0, 0.7, 0.2);
-  const feedMesh = new THREE.Mesh(feedGeo, accentMat);
-  feedMesh.rotation.x = Math.PI * 0.36;
-  feedMesh.position.set(0, 1.25, 1.0);
-  radarDish.add(pedMesh, dishMesh, feedMesh);
+  const ironRadarGlb = assets?.createFittedGroup('radar_dish', 4.8, 4.8, 3.6, {
+    castShadow: shadowsEnabled,
+    receiveShadow: true,
+    uniformScale: true,
+    colorTint: 0xe6d8c0,
+  });
+  if (ironRadarGlb) {
+    ironRadarGlb.position.set(0, -0.3, 0);
+    radarDish.add(pedMesh, ironRadarGlb);
+    ironRadarGlb.traverse((o) => {
+      if ((o as THREE.Mesh).isMesh) extraShadowCasters.push(o);
+    });
+  } else {
+    const dishMesh = new THREE.Mesh(dishGeo, dishMat);
+    dishMesh.rotation.x = Math.PI * 0.36;
+    dishMesh.position.set(0, 0.7, 0.2);
+    const feedMesh = new THREE.Mesh(feedGeo, accentMat);
+    feedMesh.rotation.x = Math.PI * 0.36;
+    feedMesh.position.set(0, 1.25, 1.0);
+    radarDish.add(pedMesh, dishMesh, feedMesh);
+  }
   root.add(radarDish);
   collision.addCylinder(eX + 14, eY + 4.2, eY + 6.2, eZ - 7, 0.65, 'metal');
 
-  // Tall Radio Tower + Blinking Aviation Beacon near Sector E
+  // Tall Radio Tower + Blinking Aviation Beacon near Sector E (HDR emissive bloom!)
   const towerX = eX + 20;
   const towerZ = eZ - 15;
   addSolid('steelDark', towerX, eY, towerZ, 1.8, 19.0, 1.8, 'metal', '#475569');
   batcher.addBox('accentRed', towerX, eY + 15.8, towerZ, 2.0, 2.4, 2.0);
   batcher.addBox('snowRoof', towerX, eY + 11.4, towerZ, 2.0, 2.4, 2.0);
-  const beaconGeo = new THREE.SphereGeometry(0.5, 8, 8);
-  const beaconMat = new THREE.MeshBasicMaterial({ color: 0xff3322 });
+  const beaconGeo = new THREE.SphereGeometry(0.5, 10, 8);
+  const beaconMat = new THREE.MeshStandardMaterial({
+    color: 0xff4526,
+    emissive: new THREE.Color(0xff3318),
+    emissiveIntensity: 3.2,
+    roughness: 0.2,
+  });
   const beaconLight = new THREE.Mesh(beaconGeo, beaconMat);
   beaconLight.position.set(towerX, eY + 19.5, towerZ);
   root.add(beaconLight);
@@ -677,116 +753,150 @@ export function buildIronBasinMap(textures: TextureLibrary, shadowsEnabled: bool
     collision.addEllipsoid(x, y + sy * 0.32, z, sx * 0.88, sy * 0.88, sz * 0.88, 'rock');
   }
 
-  // Sculpted Arid Mediterranean Cypress / Steppe Pine (3 instanced meshes total with organic bough droop & AO!)
-  const trunkGeo = new THREE.CylinderGeometry(0.18, 0.38, 3.25, 7);
-  trunkGeo.translate(0, 1.6, 0);
-  const crownLowGeo = buildSculptedConiferTierGeo(2.2, 4.3, 4.05, 8, 41, false);
-  const crownTopGeo = buildSculptedConiferTierGeo(1.52, 3.55, 6.25, 7, 53, false);
-  const trunkMat = new THREE.MeshLambertMaterial({ color: 0x5d422e });
-  const foliageMat = new THREE.MeshLambertMaterial({ color: 0xffffff, vertexColors: true });
-  disposableGeos.push(trunkGeo, crownLowGeo, crownTopGeo);
-  disposableMats.push(trunkMat, foliageMat);
-
-  const treeCount = treePositions.length;
-  const instTrunk = new THREE.InstancedMesh(trunkGeo, trunkMat, treeCount);
-  const instCrownLow = new THREE.InstancedMesh(crownLowGeo, foliageMat, treeCount);
-  const instCrownTop = new THREE.InstancedMesh(crownTopGeo, foliageMat, treeCount);
-  instTrunk.castShadow = shadowsEnabled;
-  instCrownLow.castShadow = shadowsEnabled;
-  instCrownLow.receiveShadow = true;
-  instCrownTop.castShadow = shadowsEnabled;
-
   const dummy = new THREE.Object3D();
-  const aridPalette = [
-    new THREE.Color(0x4a5e32),
-    new THREE.Color(0x5d6e39),
-    new THREE.Color(0x3f532c),
-    new THREE.Color(0x6b743e),
-  ];
-  for (let i = 0; i < treeCount; i++) {
-    const t = treePositions[i];
-    dummy.position.set(t.x, t.y - 0.15, t.z);
-    dummy.rotation.set(0, t.rot, 0);
-    dummy.scale.setScalar(t.scale);
-    dummy.updateMatrix();
-    instTrunk.setMatrixAt(i, dummy.matrix);
-    instCrownLow.setMatrixAt(i, dummy.matrix);
-    instCrownTop.setMatrixAt(i, dummy.matrix);
-    const tint = aridPalette[i % aridPalette.length];
-    instCrownLow.setColorAt(i, tint);
-    instCrownTop.setColorAt(i, tint.clone().multiplyScalar(1.16));
-  }
-  instTrunk.instanceMatrix.needsUpdate = true;
-  instCrownLow.instanceMatrix.needsUpdate = true;
-  instCrownTop.instanceMatrix.needsUpdate = true;
-  if (instCrownLow.instanceColor) instCrownLow.instanceColor.needsUpdate = true;
-  if (instCrownTop.instanceColor) instCrownTop.instanceColor.needsUpdate = true;
-  root.add(instTrunk, instCrownLow, instCrownTop);
+  const useDesertNatureGlbs = props.has('desert_cypress') && props.has('desert_boulder');
+  let instTrunk: THREE.InstancedMesh | null = null;
+  let instCrownLow: THREE.InstancedMesh | null = null;
+  let instCrownTop: THREE.InstancedMesh | null = null;
+  let instRocks: THREE.InstancedMesh | null = null;
+  let instClutter: THREE.InstancedMesh | null = null;
 
-  // Sculpted Stratified Sandstone Canyon Boulders (1 instanced mesh!)
-  const rockGeo = buildCraggyBoulderGeo('sandstone');
-  const rockMat = new THREE.MeshLambertMaterial({ color: 0xffffff, vertexColors: true, flatShading: true });
-  disposableGeos.push(rockGeo);
-  disposableMats.push(rockMat);
-  const instRocks = new THREE.InstancedMesh(rockGeo, rockMat, rockPositions.length);
-  instRocks.castShadow = shadowsEnabled;
-  instRocks.receiveShadow = true;
-  const rockPalette = [new THREE.Color(0xf2e4d5), new THREE.Color(0xfff0dc), new THREE.Color(0xdfcbb6)];
-  for (let i = 0; i < rockPositions.length; i++) {
-    const r = rockPositions[i];
-    dummy.position.set(r.x, r.y + r.sy * 0.28, r.z);
-    dummy.rotation.set(0.08, r.rot, 0.06);
-    dummy.scale.set(r.sx, r.sy, r.sz);
-    dummy.updateMatrix();
-    instRocks.setMatrixAt(i, dummy.matrix);
-    instRocks.setColorAt(i, rockPalette[i % rockPalette.length]);
-  }
-  instRocks.instanceMatrix.needsUpdate = true;
-  if (instRocks.instanceColor) instRocks.instanceColor.needsUpdate = true;
-  root.add(instRocks);
+  if (useDesertNatureGlbs) {
+    // 1. Real CC0 Arid Mediterranean Cypress Trees with GPU wind sway (1 instanced draw call!)
+    const cypressTints = [0x9eb078, 0xb2be84, 0x8ea06e, 0xc2c48a];
+    for (let i = 0; i < treePositions.length; i++) {
+      const t = treePositions[i];
+      const h = (8.4 + (i % 4) * 0.6) * t.scale;
+      const w = 3.1 * t.scale;
+      props.addFitted('desert_cypress', t.x, t.y - 0.25, t.z, w, h, w, t.rot, cypressTints[i % cypressTints.length]);
+    }
+    // 2. Poly Haven Photogrammetry Sandstone Canyon Boulders (1 instanced draw call!)
+    const sandstoneTints = [0xe8d4be, 0xdcc4aa, 0xf2dfc8];
+    for (let i = 0; i < rockPositions.length; i++) {
+      const r = rockPositions[i];
+      props.addFitted('desert_boulder', r.x, r.y - 0.4, r.z, r.sx * 2.15, r.sy * 1.95, r.sz * 2.15, r.rot, sandstoneTints[i % sandstoneTints.length]);
+    }
+    // 3. Instanced Arid Steppe Grass / Sagebrush Clutter (spatially chunked!)
+    const aridScrubTints = [0xa89b62, 0x918a58, 0xb89a66];
+    for (let attempt = 0; attempt < 130; attempt++) {
+      const x = (rand() * 2 - 1) * (IRON_PLAYABLE_BOUND - 10);
+      const z = (rand() * 2 - 1) * (IRON_PLAYABLE_BOUND - 10);
+      if (!isClearOfZones(x, z, 0.2)) continue;
+      const y = getIronTerrainHeight(x, z);
+      const s = 0.8 + rand() * 0.95;
+      props.addFitted('grass_clump', x, y - 0.1, z, s * 1.35, s * 0.9, s * 1.35, rand() * Math.PI * 2, aridScrubTints[attempt % aridScrubTints.length]);
+    }
+  } else {
+    const trunkGeo = new THREE.CylinderGeometry(0.18, 0.38, 3.25, 7);
+    trunkGeo.translate(0, 1.6, 0);
+    const crownLowGeo = buildSculptedConiferTierGeo(2.2, 4.3, 4.05, 8, 41, false);
+    const crownTopGeo = buildSculptedConiferTierGeo(1.52, 3.55, 6.25, 7, 53, false);
+    const trunkMat = new THREE.MeshStandardMaterial({ color: 0x5d422e, roughness: 0.92 });
+    const foliageMat = new THREE.MeshStandardMaterial({ color: 0xffffff, vertexColors: true, roughness: 0.85 });
+    disposableGeos.push(trunkGeo, crownLowGeo, crownTopGeo);
+    disposableMats.push(trunkMat, foliageMat);
 
-  // Single-draw-call instanced arid desert sagebrush & canyon scree clutter (non-blocking visual depth!)
-  const clutterGeo = buildGroundClutterGeo();
-  const clutterMat = new THREE.MeshLambertMaterial({ color: 0xffffff, flatShading: true });
-  disposableGeos.push(clutterGeo);
-  disposableMats.push(clutterMat);
-  const clutterSpots: Array<{ x: number; y: number; z: number; s: number; rot: number; col: number }> = [];
-  const clutterColors = [0x6e7444, 0x7e7648, 0x9b6e4b, 0x8a6443];
-  for (let attempt = 0; attempt < 460 && clutterSpots.length < 160; attempt++) {
-    const x = (rand() * 2 - 1) * (IRON_PLAYABLE_BOUND - 10);
-    const z = (rand() * 2 - 1) * (IRON_PLAYABLE_BOUND - 10);
-    if (!isClearOfZones(x, z, 0.2)) continue;
-    const y = getIronTerrainHeight(x, z);
-    clutterSpots.push({
-      x,
-      y,
-      z,
-      s: 0.7 + rand() * 1.15,
-      rot: rand() * Math.PI * 2,
-      col: clutterColors[attempt % clutterColors.length],
-    });
+    const treeCount = treePositions.length;
+    instTrunk = new THREE.InstancedMesh(trunkGeo, trunkMat, treeCount);
+    instCrownLow = new THREE.InstancedMesh(crownLowGeo, foliageMat, treeCount);
+    instCrownTop = new THREE.InstancedMesh(crownTopGeo, foliageMat, treeCount);
+    instTrunk.castShadow = shadowsEnabled;
+    instCrownLow.castShadow = shadowsEnabled;
+    instCrownLow.receiveShadow = true;
+    instCrownTop.castShadow = shadowsEnabled;
+
+    const aridPalette = [
+      new THREE.Color(0x4a5e32),
+      new THREE.Color(0x5d6e39),
+      new THREE.Color(0x3f532c),
+      new THREE.Color(0x6b743e),
+    ];
+    for (let i = 0; i < treeCount; i++) {
+      const t = treePositions[i];
+      dummy.position.set(t.x, t.y - 0.15, t.z);
+      dummy.rotation.set(0, t.rot, 0);
+      dummy.scale.setScalar(t.scale);
+      dummy.updateMatrix();
+      instTrunk.setMatrixAt(i, dummy.matrix);
+      instCrownLow.setMatrixAt(i, dummy.matrix);
+      instCrownTop.setMatrixAt(i, dummy.matrix);
+      const tint = aridPalette[i % aridPalette.length];
+      instCrownLow.setColorAt(i, tint);
+      instCrownTop.setColorAt(i, tint.clone().multiplyScalar(1.16));
+    }
+    instTrunk.instanceMatrix.needsUpdate = true;
+    instCrownLow.instanceMatrix.needsUpdate = true;
+    instCrownTop.instanceMatrix.needsUpdate = true;
+    if (instCrownLow.instanceColor) instCrownLow.instanceColor.needsUpdate = true;
+    if (instCrownTop.instanceColor) instCrownTop.instanceColor.needsUpdate = true;
+    root.add(instTrunk, instCrownLow, instCrownTop);
+
+    const rockGeo = buildCraggyBoulderGeo('sandstone');
+    const rockMat = new THREE.MeshStandardMaterial({ color: 0xffffff, vertexColors: true, flatShading: true, roughness: 0.92 });
+    disposableGeos.push(rockGeo);
+    disposableMats.push(rockMat);
+    instRocks = new THREE.InstancedMesh(rockGeo, rockMat, rockPositions.length);
+    instRocks.castShadow = shadowsEnabled;
+    instRocks.receiveShadow = true;
+    const rockPalette = [new THREE.Color(0xf2e4d5), new THREE.Color(0xfff0dc), new THREE.Color(0xdfcbb6)];
+    for (let i = 0; i < rockPositions.length; i++) {
+      const r = rockPositions[i];
+      dummy.position.set(r.x, r.y + r.sy * 0.28, r.z);
+      dummy.rotation.set(0.08, r.rot, 0.06);
+      dummy.scale.set(r.sx, r.sy, r.sz);
+      dummy.updateMatrix();
+      instRocks.setMatrixAt(i, dummy.matrix);
+      instRocks.setColorAt(i, rockPalette[i % rockPalette.length]);
+    }
+    instRocks.instanceMatrix.needsUpdate = true;
+    if (instRocks.instanceColor) instRocks.instanceColor.needsUpdate = true;
+    root.add(instRocks);
+
+    const clutterGeo = buildGroundClutterGeo();
+    const clutterMat = new THREE.MeshStandardMaterial({ color: 0xffffff, flatShading: true, roughness: 0.92 });
+    disposableGeos.push(clutterGeo);
+    disposableMats.push(clutterMat);
+    const clutterSpots: Array<{ x: number; y: number; z: number; s: number; rot: number; col: number }> = [];
+    const clutterColors = [0x6e7444, 0x7e7648, 0x9b6e4b, 0x8a6443];
+    for (let attempt = 0; attempt < 460 && clutterSpots.length < 160; attempt++) {
+      const x = (rand() * 2 - 1) * (IRON_PLAYABLE_BOUND - 10);
+      const z = (rand() * 2 - 1) * (IRON_PLAYABLE_BOUND - 10);
+      if (!isClearOfZones(x, z, 0.2)) continue;
+      const y = getIronTerrainHeight(x, z);
+      clutterSpots.push({
+        x,
+        y,
+        z,
+        s: 0.7 + rand() * 1.15,
+        rot: rand() * Math.PI * 2,
+        col: clutterColors[attempt % clutterColors.length],
+      });
+    }
+    instClutter = new THREE.InstancedMesh(clutterGeo, clutterMat, clutterSpots.length);
+    instClutter.receiveShadow = true;
+    const cTmp = new THREE.Color();
+    for (let i = 0; i < clutterSpots.length; i++) {
+      const cl = clutterSpots[i];
+      dummy.position.set(cl.x, cl.y - 0.06, cl.z);
+      dummy.rotation.set(0, cl.rot, 0);
+      dummy.scale.set(cl.s * 1.15, cl.s * 0.75, cl.s * 1.15);
+      dummy.updateMatrix();
+      instClutter.setMatrixAt(i, dummy.matrix);
+      instClutter.setColorAt(i, cTmp.setHex(cl.col));
+    }
+    instClutter.instanceMatrix.needsUpdate = true;
+    if (instClutter.instanceColor) instClutter.instanceColor.needsUpdate = true;
+    root.add(instClutter);
   }
-  const instClutter = new THREE.InstancedMesh(clutterGeo, clutterMat, clutterSpots.length);
-  instClutter.receiveShadow = true;
-  const cTmp = new THREE.Color();
-  for (let i = 0; i < clutterSpots.length; i++) {
-    const cl = clutterSpots[i];
-    dummy.position.set(cl.x, cl.y - 0.06, cl.z);
-    dummy.rotation.set(0, cl.rot, 0);
-    dummy.scale.set(cl.s * 1.15, cl.s * 0.75, cl.s * 1.15);
-    dummy.updateMatrix();
-    instClutter.setMatrixAt(i, dummy.matrix);
-    instClutter.setColorAt(i, cTmp.setHex(cl.col));
-  }
-  instClutter.instanceMatrix.needsUpdate = true;
-  if (instClutter.instanceColor) instClutter.instanceColor.needsUpdate = true;
-  root.add(instClutter);
+
+  // Flush all batched GPU-instanced CC0 polygonal props!
+  props.flush(root, shadowsEnabled, extraShadowCasters, extraDisposers);
 
   // =========================================================================
   // CAPTURE POINT FLAGPOLES (A - E)
   // =========================================================================
-  const poleGeo = new THREE.CylinderGeometry(0.13, 0.16, 13.0, 8);
-  const poleMat = new THREE.MeshLambertMaterial({ color: 0xd6d3d1 });
+  const poleGeo = new THREE.CylinderGeometry(0.13, 0.16, 13.0, 10);
+  const poleMat = new THREE.MeshStandardMaterial({ color: 0xd6d3d1, roughness: 0.36, metalness: 0.76 });
   const ringGeo = new THREE.RingGeometry(2.2, 2.75, 24);
   ringGeo.rotateX(-Math.PI / 2);
   disposableGeos.push(poleGeo, ringGeo);
@@ -795,7 +905,6 @@ export function buildIronBasinMap(textures: TextureLibrary, shadowsEnabled: bool
   const capturePoints: CapturePointDef[] = IRON_CAPTURE_POINT_DEFS.map((d) => ({ ...d }));
   const flagPoles: THREE.Mesh[] = [];
   for (const cp of capturePoints) {
-    // Flag C stands on the Iron Viaduct edge deck (y = bridgeDeckY), others stand flush on terrain!
     const y = cp.id === 'iron_c' ? bridgeDeckY : getIronTerrainHeight(cp.x, cp.z);
     const pole = new THREE.Mesh(poleGeo, poleMat);
     pole.position.set(cp.x, y + 6.5, cp.z);
@@ -804,12 +913,14 @@ export function buildIronBasinMap(textures: TextureLibrary, shadowsEnabled: bool
     flagPoles.push(pole);
     collision.addCylinder(cp.x, y, y + 13.0, cp.z, 0.16, 'metal');
 
-    const fGeo = new THREE.PlaneGeometry(3.8, 2.1, 6, 1);
+    const fGeo = new THREE.PlaneGeometry(3.8, 2.1, 8, 2);
     fGeo.translate(1.9, 0, 0);
     disposableGeos.push(fGeo);
-    const flagMat = new THREE.MeshLambertMaterial({
+    const flagMat = new THREE.MeshStandardMaterial({
       map: textures.flagEmblem,
       color: cp.initialOwner === 'blue' ? 0x22b8ff : cp.initialOwner === 'red' ? 0xff4757 : 0xf1f5f9,
+      roughness: 0.78,
+      metalness: 0.04,
       side: THREE.DoubleSide,
     });
     const flagMesh = new THREE.Mesh(fGeo, flagMat);
@@ -1091,20 +1202,22 @@ export function buildIronBasinMap(textures: TextureLibrary, shadowsEnabled: bool
   const setShadowsEnabled = (enabled: boolean) => {
     terrainMesh.receiveShadow = enabled;
     for (const m of shadowCasterMeshes) m.castShadow = enabled;
+    for (const o of extraShadowCasters) o.castShadow = enabled;
     for (const b of barrels) b.mesh.castShadow = enabled;
     for (const pole of flagPoles) pole.castShadow = enabled;
-    instTrunk.castShadow = enabled;
-    instCrownLow.castShadow = enabled;
-    instCrownTop.castShadow = enabled;
-    instRocks.castShadow = enabled;
+    if (instTrunk) instTrunk.castShadow = enabled;
+    if (instCrownLow) instCrownLow.castShadow = enabled;
+    if (instCrownTop) instCrownTop.castShadow = enabled;
+    if (instRocks) instRocks.castShadow = enabled;
   };
 
   const dispose = () => {
-    instTrunk.dispose();
-    instCrownLow.dispose();
-    instCrownTop.dispose();
-    instRocks.dispose();
-    instClutter.dispose();
+    instTrunk?.dispose();
+    instCrownLow?.dispose();
+    instCrownTop?.dispose();
+    instRocks?.dispose();
+    instClutter?.dispose();
+    for (const fn of extraDisposers) fn();
     for (const g of disposableGeos) g.dispose();
     for (const m of disposableMats) m.dispose();
   };
@@ -1114,13 +1227,13 @@ export function buildIronBasinMap(textures: TextureLibrary, shadowsEnabled: bool
     terrain: IRON_BASIN_TERRAIN,
     atmosphere: {
       bgColor: 0xe3cba6,
-      fogColor: 0xe6cfa9,
-      fogDensityMult: 0.62, // clearer long-range sightlines for armored tank duels!
-      sunColor: 0xffe8c2,
-      sunIntensity: 1.52,
+      fogColor: 0xe5cca6,
+      fogDensityMult: 0.56, // clearer long-range sightlines for armored tank duels!
+      sunColor: 0xffe6bc,
+      sunIntensity: 2.55,
       hemiSky: 0xdbeafe,
       hemiGround: 0x8f6b47,
-      hemiIntensity: 0.96,
+      hemiIntensity: 0.72,
       weatherKind: 'dust',
       menuOrbitRadius: 118,
       menuOrbitHeight: 50,

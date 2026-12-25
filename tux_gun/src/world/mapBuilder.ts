@@ -18,6 +18,8 @@ import {
   type TerrainProvider,
 } from '../engine/terrain';
 import type { TextureLibrary } from '../engine/textures';
+import type { AssetBank } from '../engine/assetLoader';
+import { createWorldPbrMaterials, InstancedPropCollector } from './pbrWorldMaterials';
 import { buildIronBasinMap } from './ironBasinMap';
 
 export interface NavNode {
@@ -420,17 +422,25 @@ export class StaticGeometryBatcher {
   }
 }
 
-export function buildTuxOutpostMap(textures: TextureLibrary, shadowsEnabled: boolean): BuiltMap {
+export function buildTuxOutpostMap(
+  textures: TextureLibrary,
+  shadowsEnabled: boolean,
+  assets?: AssetBank
+): BuiltMap {
   const root = new THREE.Group();
   const collision = new CollisionWorld();
   const batcher = new StaticGeometryBatcher();
+  const props = new InstancedPropCollector(assets);
   const minimapRects: MinimapRect[] = [];
   const barrels: ExplosiveBarrel[] = [];
   const flagVisuals: FlagVisual[] = [];
   const disposableGeos: THREE.BufferGeometry[] = [];
   const disposableMats: THREE.Material[] = [];
+  const extraDisposers: Array<() => void> = [];
+  const extraShadowCasters: THREE.Object3D[] = [];
+  const pbr = assets?.pbr ?? textures.pbr;
 
-  // 1. Sky dome + mountain ring + alpine terrain
+  // 1. Sky dome + mountain massif + multi-layer PBR alpine terrain
   const skyGroup = buildSkyAndMountains();
   root.add(skyGroup);
   skyGroup.traverse((obj) => {
@@ -442,36 +452,24 @@ export function buildTuxOutpostMap(textures: TextureLibrary, shadowsEnabled: boo
     }
   });
 
-  const terrainMesh = buildTerrainMesh(textures.snowGround, 112);
+  const terrainMesh = buildTerrainMesh(textures.snowGround, 148, pbr);
   terrainMesh.receiveShadow = shadowsEnabled;
   root.add(terrainMesh);
   disposableGeos.push(terrainMesh.geometry);
   disposableMats.push(terrainMesh.material as THREE.Material);
 
-  // Ultra-fast Lambert for matte architectural surfaces + clean bump-free Phong sheen on metals/glass!
-  const mats: Record<MatBucketKey, THREE.Material> = {
-    concrete: new THREE.MeshLambertMaterial({ map: textures.concrete }),
-    concreteDark: new THREE.MeshLambertMaterial({ map: textures.concreteDark }),
-    hangarMetal: new THREE.MeshLambertMaterial({ map: textures.hangarMetal }),
-    containerBlue: new THREE.MeshLambertMaterial({ map: textures.containerBlue }),
-    containerRed: new THREE.MeshLambertMaterial({ map: textures.containerRed }),
-    containerOlive: new THREE.MeshLambertMaterial({ map: textures.containerOlive }),
-    containerHazard: new THREE.MeshLambertMaterial({ map: textures.containerHazard }),
-    woodCrate: new THREE.MeshLambertMaterial({ map: textures.woodCrate }),
-    sandbag: new THREE.MeshLambertMaterial({ map: textures.sandbag }),
-    armorPlate: new THREE.MeshPhongMaterial({ map: textures.armorPlate, specular: 0x5c6d80, shininess: 44 }),
-    asphalt: new THREE.MeshLambertMaterial({ map: textures.asphalt }),
-    steelDark: new THREE.MeshPhongMaterial({ color: 0x333c48, specular: 0x6f8096, shininess: 52 }),
-    accentBlue: new THREE.MeshLambertMaterial({ color: 0x0ea5e9 }),
-    accentRed: new THREE.MeshLambertMaterial({ color: 0xdc2626 }),
-    snowRoof: new THREE.MeshLambertMaterial({ color: 0xeaf2fa }),
-    hazardStripe: new THREE.MeshLambertMaterial({ map: textures.hazardStripe }),
-    glassTint: new THREE.MeshPhongMaterial({ color: 0x16324f, specular: 0x93c5fd, shininess: 120 }),
-    lampGlow: new THREE.MeshBasicMaterial({ color: 0xffefc2 }),
-  };
+  // Full Poly Haven PBR MeshStandardMaterials with Albedo + NormalGL + ARM maps!
+  const mats: Record<MatBucketKey, THREE.Material> = createWorldPbrMaterials(textures, 'alpine', pbr);
   disposableMats.push(...Object.values(mats));
 
-  // Helper to place solid box with visual + collision + optional minimap footprint
+  const containerTintMap: Partial<Record<MatBucketKey, number>> = {
+    containerBlue: 0x6ea8e0,
+    containerRed: 0xe05858,
+    containerOlive: 0x7ea27c,
+    containerHazard: 0xf0ad42,
+  };
+
+  // Helper to place solid box with visual (upgrading solid containers/sandbags/crates to CC0 GLB instances!) + exact collision + minimap
   const addSolid = (
     mat: MatBucketKey,
     cx: number,
@@ -484,7 +482,25 @@ export function buildTuxOutpostMap(textures: TextureLibrary, shadowsEnabled: boo
     mapColor?: string
   ) => {
     const cy = bottomY + sy * 0.5;
-    batcher.addBox(mat, cx, cy, cz, sx, sy, sz);
+    let placedGlb = false;
+
+    if (
+      mat in containerTintMap &&
+      Math.min(sx, sz) >= 2.2 &&
+      Math.max(sx, sz) >= 5.5 &&
+      sy >= 2.4 &&
+      props.has('shipping_container')
+    ) {
+      placedGlb = props.addFitted('shipping_container', cx, bottomY, cz, sx, sy, sz, 0, containerTintMap[mat]);
+    } else if (mat === 'sandbag' && props.has('sandbag_wall')) {
+      placedGlb = props.addTiledRow('sandbag_wall', cx, bottomY, cz, sx, sy, sz, 2.35, 0xe8dfd0);
+    } else if (mat === 'woodCrate' && props.has('military_crate')) {
+      placedGlb = props.addFitted('military_crate', cx, bottomY, cz, sx, sy, sz, 0);
+    }
+
+    if (!placedGlb) {
+      batcher.addBox(mat, cx, cy, cz, sx, sy, sz);
+    }
     collision.addBox(cx, cy, cz, sx, sy, sz, surface);
     if (mapColor) {
       minimapRects.push({ x: cx, z: cz, w: sx, d: sz, color: mapColor });
@@ -517,26 +533,44 @@ export function buildTuxOutpostMap(textures: TextureLibrary, shadowsEnabled: boo
     addSolid('woodCrate', x, y, z, 1.8, 1.5, 1.8, 'wood');
     addSolid('woodCrate', x + 1.9, y, z + 0.35, 1.5, 1.2, 1.5, 'wood');
     addSolid('woodCrate', x + 0.2, y + 1.5, z - 0.1, 1.2, 1.1, 1.2, 'wood');
+    // Military storytelling clutter: Poly Haven 7.62mm ammo box & fuel jerrycan nestled beside crates!
+    if (props.has('ammo_box')) {
+      props.addFitted('ammo_box', x - 1.05, y, z + 0.65, 0.38, 0.44, 0.72, 0.45);
+    }
+    if (props.has('jerry_can')) {
+      props.addFitted('jerry_can', x + 1.45, y, z - 0.85, 0.32, 0.56, 0.45, -0.35);
+    }
   };
 
-  // Batched tactical outpost floodlight tower (pole + concrete base + exact cylinder/box hitboxes!)
+  // Tactical outpost floodlight mast (clean CC0 street_lamp poles in yards; realistic 4.9m mobile light_tower at HQs!)
   const addLampPost = (x: number, z: number, facingRad = 0) => {
     const y = getTerrainHeight(x, z);
-    batcher.addCylinder('steelDark', x, y + 3.4, z, 0.12, 0.18, 6.8, 7);
-    batcher.addBox('concreteDark', x, y + 0.32, z, 0.72, 0.64, 0.72);
     collision.addBox(x, y + 0.32, z, 0.72, 0.64, 0.72, 'concrete');
     collision.addCylinder(x, y + 0.64, y + 6.8, z, 0.16, 'metal');
-    const armX = x + Math.sin(facingRad) * 0.75;
-    const armZ = z + Math.cos(facingRad) * 0.75;
-    batcher.addBox('steelDark', armX, y + 6.72, armZ, 0.34, 0.18, 1.6, facingRad);
-    batcher.addBox('lampGlow', x + Math.sin(facingRad) * 1.25, y + 6.58, z + Math.cos(facingRad) * 1.25, 0.56, 0.12, 0.34, facingRad);
+    const isHqPad = Math.abs(z) > 72;
+    if (isHqPad && props.has('light_tower')) {
+      props.addFitted('light_tower', x, y, z, 1.75, 4.9, 2.25, facingRad, undefined, true);
+      batcher.addBox('lampGlow', x + Math.sin(facingRad) * 0.2, y + 4.65, z + Math.cos(facingRad) * 0.2, 0.75, 0.18, 0.24, facingRad);
+    } else if (props.has('street_lamp')) {
+      props.addFitted('street_lamp', x, y, z, 3.6, 6.9, 0.9, facingRad + Math.PI * 0.5, 0x8ea0b2, true);
+      batcher.addBox('lampGlow', x + Math.sin(facingRad) * 1.15, y + 6.55, z + Math.cos(facingRad) * 1.15, 0.52, 0.14, 0.3, facingRad);
+    } else {
+      batcher.addCylinder('steelDark', x, y + 3.4, z, 0.12, 0.18, 6.8, 7);
+      batcher.addBox('concreteDark', x, y + 0.32, z, 0.72, 0.64, 0.72);
+      const armX = x + Math.sin(facingRad) * 0.75;
+      const armZ = z + Math.cos(facingRad) * 0.75;
+      batcher.addBox('steelDark', armX, y + 6.72, armZ, 0.34, 0.18, 1.6, facingRad);
+      batcher.addBox('lampGlow', x + Math.sin(facingRad) * 1.25, y + 6.58, z + Math.cos(facingRad) * 1.25, 0.56, 0.12, 0.34, facingRad);
+    }
   };
 
-  // Shared barrel geometry/material
+  // Shared barrel geometry/material (upgraded to ribbed PBR oil_drum_red GLB when loaded!)
+  const drumAsset = assets?.getModel('oil_drum_red');
+  const useDrumGlb = Boolean(drumAsset && drumAsset.parts.length > 0);
   const barrelGeo = new THREE.CylinderGeometry(0.42, 0.42, 1.22, 12);
-  const barrelMat = new THREE.MeshLambertMaterial({ color: 0xdc2626 });
+  const barrelMat = new THREE.MeshStandardMaterial({ color: 0xdc2626, roughness: 0.48, metalness: 0.45 });
   const barrelStripeGeo = new THREE.CylinderGeometry(0.435, 0.435, 0.22, 12);
-  const barrelStripeMat = new THREE.MeshLambertMaterial({ color: 0xfacc15 });
+  const barrelStripeMat = new THREE.MeshStandardMaterial({ color: 0xfacc15, roughness: 0.55, metalness: 0.15 });
   disposableGeos.push(barrelGeo, barrelStripeGeo);
   disposableMats.push(barrelMat, barrelStripeMat);
 
@@ -545,10 +579,22 @@ export function buildTuxOutpostMap(textures: TextureLibrary, shadowsEnabled: boo
     const y = overrideY ?? getTerrainHeight(x, z);
     const id = nextBarrelId++;
     const tag = `barrel:${id}`;
-    const mesh = new THREE.Mesh(barrelGeo, barrelMat);
-    const stripe = new THREE.Mesh(barrelStripeGeo, barrelStripeMat);
-    mesh.add(stripe);
-    mesh.position.set(x, y + 0.61, z);
+    let mesh: THREE.Mesh;
+    if (useDrumGlb && drumAsset) {
+      const p = drumAsset.parts[0];
+      mesh = new THREE.Mesh(p.geometry, p.material);
+      const sx = 0.86 / Math.max(0.001, drumAsset.dims.x);
+      const sy = 1.24 / Math.max(0.001, drumAsset.dims.y);
+      const sz = 0.86 / Math.max(0.001, drumAsset.dims.z);
+      mesh.scale.set(sx, sy, sz);
+      mesh.position.set(x, y, z);
+      mesh.rotation.y = id * 1.37;
+    } else {
+      mesh = new THREE.Mesh(barrelGeo, barrelMat);
+      const stripe = new THREE.Mesh(barrelStripeGeo, barrelStripeMat);
+      mesh.add(stripe);
+      mesh.position.set(x, y + 0.61, z);
+    }
     mesh.castShadow = shadowsEnabled;
     mesh.receiveShadow = true;
     root.add(mesh);
@@ -573,10 +619,10 @@ export function buildTuxOutpostMap(textures: TextureLibrary, shadowsEnabled: boo
   // Concrete base apron
   batcher.addBox('asphalt', 0, hqBlueY + 0.03, 96, 36, 0.12, 26);
 
-  // Helipad decal plane
+  // Helipad decal plane (PBR concrete-tarmac matte sheen)
   const helipadMesh = new THREE.Mesh(
     new THREE.PlaneGeometry(13, 13),
-    new THREE.MeshLambertMaterial({ map: textures.helipad })
+    new THREE.MeshStandardMaterial({ map: textures.helipad, roughness: 0.82, metalness: 0.06, envMapIntensity: 0.72 })
   );
   helipadMesh.rotation.x = -Math.PI / 2;
   helipadMesh.position.set(-10, hqBlueY + 0.12, 97);
@@ -585,44 +631,63 @@ export function buildTuxOutpostMap(textures: TextureLibrary, shadowsEnabled: boo
   disposableGeos.push(helipadMesh.geometry);
   disposableMats.push(helipadMesh.material as THREE.Material);
 
-  // Parked Tactical Rescue Helicopter on Blue Helipad (full multi-part hitboxes for cabin, nose, turbines, tail boom & fin!)
+  // Parked Tactical Rescue Helicopter on Blue Helipad (CC0 military-transport-helicopter GLB + full multi-part hitboxes!)
   const heliX = -10;
   const heliZ = 97;
-  addSolid('armorPlate', heliX, hqBlueY + 0.6, heliZ, 2.8, 2.1, 6.2, 'metal', '#335c81');
-  batcher.addBox('accentBlue', heliX, hqBlueY + 1.35, heliZ - 3.3, 2.45, 1.1, 1.4); // sloped nose
+  collision.addBox(heliX, hqBlueY + 1.65, heliZ, 2.8, 2.1, 6.2, 'metal');
+  minimapRects.push({ x: heliX, z: heliZ, w: 2.8, d: 6.2, color: '#335c81' });
   collision.addBox(heliX, hqBlueY + 1.35, heliZ - 3.3, 2.45, 1.1, 1.4, 'metal');
-  batcher.addBox('glassTint', heliX, hqBlueY + 2.05, heliZ - 2.65, 2.35, 0.9, 1.6, 0, 0.35); // tinted canopy windshield
   collision.addBox(heliX, hqBlueY + 2.0, heliZ - 2.65, 2.35, 0.9, 1.45, 'metal');
-  batcher.addCylinder('steelDark', heliX - 0.75, hqBlueY + 2.75, heliZ - 0.5, 0.34, 0.38, 2.2, 8, Math.PI / 2); // L turbine
-  batcher.addCylinder('steelDark', heliX + 0.75, hqBlueY + 2.75, heliZ - 0.5, 0.34, 0.38, 2.2, 8, Math.PI / 2); // R turbine
   collision.addBox(heliX, hqBlueY + 2.75, heliZ - 0.5, 2.15, 0.72, 2.2, 'metal');
-  batcher.addBox('armorPlate', heliX, hqBlueY + 1.85, heliZ + 5.2, 0.85, 0.95, 4.7); // tail boom
   collision.addBox(heliX, hqBlueY + 1.85, heliZ + 5.2, 0.85, 0.95, 4.7, 'metal');
-  batcher.addBox('accentBlue', heliX, hqBlueY + 2.65, heliZ + 7.3, 0.26, 2.2, 1.35); // vertical tail fin
   collision.addBox(heliX, hqBlueY + 2.65, heliZ + 7.3, 0.26, 2.2, 1.35, 'metal');
-  // Tail rotor hub & crossed blades + twin side cabin door frames + turbine exhaust ports + rescue winch!
-  batcher.addBox('steelDark', heliX + 0.24, hqBlueY + 3.15, heliZ + 7.35, 0.14, 1.45, 0.14);
-  batcher.addBox('steelDark', heliX + 0.24, hqBlueY + 3.15, heliZ + 7.35, 0.14, 0.14, 1.45);
-  batcher.addBox('glassTint', heliX - 1.42, hqBlueY + 1.85, heliZ - 0.5, 0.08, 0.85, 2.1);
-  batcher.addBox('glassTint', heliX + 1.42, hqBlueY + 1.85, heliZ - 0.5, 0.08, 0.85, 2.1);
-  batcher.addBox('hazardStripe', heliX + 1.48, hqBlueY + 2.48, heliZ - 0.8, 0.28, 0.22, 0.55); // side rescue hoist
-  batcher.addCylinder('steelDark', heliX - 0.75, hqBlueY + 2.75, heliZ + 0.78, 0.24, 0.3, 0.45, 8, Math.PI / 2);
-  batcher.addCylinder('steelDark', heliX + 0.75, hqBlueY + 2.75, heliZ + 0.78, 0.24, 0.3, 0.45, 8, Math.PI / 2);
-  batcher.addBox('armorPlate', heliX, hqBlueY + 1.95, heliZ + 6.4, 2.6, 0.14, 0.65); // tail stabilizer
   collision.addBox(heliX, hqBlueY + 1.95, heliZ + 6.4, 2.6, 0.16, 0.65, 'metal');
-  batcher.addBox('lampGlow', heliX, hqBlueY + 1.1, heliZ - 4.02, 0.65, 0.24, 0.1); // landing light
-  batcher.addBox('steelDark', heliX - 1.5, hqBlueY + 0.22, heliZ, 0.22, 0.22, 5.6); // left skid
-  batcher.addBox('steelDark', heliX + 1.5, hqBlueY + 0.22, heliZ, 0.22, 0.22, 5.6); // right skid
-  batcher.addBox('steelDark', heliX - 1.15, hqBlueY + 0.55, heliZ - 1.4, 0.18, 0.75, 0.18, 0, 0, 0.35);
-  batcher.addBox('steelDark', heliX + 1.15, hqBlueY + 0.55, heliZ - 1.4, 0.18, 0.75, 0.18, 0, 0, -0.35);
-  batcher.addBox('steelDark', heliX - 1.15, hqBlueY + 0.55, heliZ + 1.4, 0.18, 0.75, 0.18, 0, 0, 0.35);
-  batcher.addBox('steelDark', heliX + 1.15, hqBlueY + 0.55, heliZ + 1.4, 0.18, 0.75, 0.18, 0, 0, -0.35);
+
+  const heliGlb = assets?.createFittedGroup('helicopter', 11.4, 4.4, 12.6, {
+    castShadow: shadowsEnabled,
+    receiveShadow: true,
+    uniformScale: true,
+    rotY: Math.PI,
+    colorTint: 0x9ec0d8,
+    envMapIntensity: 1.05,
+  });
+  if (heliGlb) {
+    heliGlb.position.set(heliX, hqBlueY + 0.08, heliZ + 0.6);
+    root.add(heliGlb);
+    heliGlb.traverse((o) => {
+      if ((o as THREE.Mesh).isMesh) extraShadowCasters.push(o);
+    });
+    batcher.addBox('lampGlow', heliX, hqBlueY + 1.05, heliZ - 3.9, 0.52, 0.2, 0.12);
+  } else {
+    batcher.addBox('armorPlate', heliX, hqBlueY + 1.65, heliZ, 2.8, 2.1, 6.2);
+    batcher.addBox('accentBlue', heliX, hqBlueY + 1.35, heliZ - 3.3, 2.45, 1.1, 1.4);
+    batcher.addBox('glassTint', heliX, hqBlueY + 2.05, heliZ - 2.65, 2.35, 0.9, 1.6, 0, 0.35);
+    batcher.addCylinder('steelDark', heliX - 0.75, hqBlueY + 2.75, heliZ - 0.5, 0.34, 0.38, 2.2, 8, Math.PI / 2);
+    batcher.addCylinder('steelDark', heliX + 0.75, hqBlueY + 2.75, heliZ - 0.5, 0.34, 0.38, 2.2, 8, Math.PI / 2);
+    batcher.addBox('armorPlate', heliX, hqBlueY + 1.85, heliZ + 5.2, 0.85, 0.95, 4.7);
+    batcher.addBox('accentBlue', heliX, hqBlueY + 2.65, heliZ + 7.3, 0.26, 2.2, 1.35);
+    batcher.addBox('steelDark', heliX + 0.24, hqBlueY + 3.15, heliZ + 7.35, 0.14, 1.45, 0.14);
+    batcher.addBox('steelDark', heliX + 0.24, hqBlueY + 3.15, heliZ + 7.35, 0.14, 0.14, 1.45);
+    batcher.addBox('glassTint', heliX - 1.42, hqBlueY + 1.85, heliZ - 0.5, 0.08, 0.85, 2.1);
+    batcher.addBox('glassTint', heliX + 1.42, hqBlueY + 1.85, heliZ - 0.5, 0.08, 0.85, 2.1);
+    batcher.addBox('hazardStripe', heliX + 1.48, hqBlueY + 2.48, heliZ - 0.8, 0.28, 0.22, 0.55);
+    batcher.addCylinder('steelDark', heliX - 0.75, hqBlueY + 2.75, heliZ + 0.78, 0.24, 0.3, 0.45, 8, Math.PI / 2);
+    batcher.addCylinder('steelDark', heliX + 0.75, hqBlueY + 2.75, heliZ + 0.78, 0.24, 0.3, 0.45, 8, Math.PI / 2);
+    batcher.addBox('armorPlate', heliX, hqBlueY + 1.95, heliZ + 6.4, 2.6, 0.14, 0.65);
+    batcher.addBox('lampGlow', heliX, hqBlueY + 1.1, heliZ - 4.02, 0.65, 0.24, 0.1);
+    batcher.addBox('steelDark', heliX - 1.5, hqBlueY + 0.22, heliZ, 0.22, 0.22, 5.6);
+    batcher.addBox('steelDark', heliX + 1.5, hqBlueY + 0.22, heliZ, 0.22, 0.22, 5.6);
+    batcher.addBox('steelDark', heliX - 1.15, hqBlueY + 0.55, heliZ - 1.4, 0.18, 0.75, 0.18, 0, 0, 0.35);
+    batcher.addBox('steelDark', heliX + 1.15, hqBlueY + 0.55, heliZ - 1.4, 0.18, 0.75, 0.18, 0, 0, -0.35);
+    batcher.addBox('steelDark', heliX - 1.15, hqBlueY + 0.55, heliZ + 1.4, 0.18, 0.75, 0.18, 0, 0, 0.35);
+    batcher.addBox('steelDark', heliX + 1.15, hqBlueY + 0.55, heliZ + 1.4, 0.18, 0.75, 0.18, 0, 0, -0.35);
+  }
 
   const heliRotor = new THREE.Group();
-  heliRotor.position.set(heliX, hqBlueY + 3.05, heliZ);
-  const bladeGeo = new THREE.BoxGeometry(10.8, 0.08, 0.36);
-  const hubGeo = new THREE.CylinderGeometry(0.42, 0.5, 0.35, 10);
-  const bladeMat = new THREE.MeshLambertMaterial({ color: 0x1e293b });
+  heliRotor.position.set(heliX, hqBlueY + (heliGlb ? 4.35 : 3.05), heliZ + (heliGlb ? -0.4 : 0));
+  const bladeGeo = new THREE.BoxGeometry(10.8, 0.06, 0.32);
+  const hubGeo = new THREE.CylinderGeometry(0.36, 0.44, 0.3, 10);
+  const bladeMat = new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.45, metalness: 0.65 });
   const b1 = new THREE.Mesh(bladeGeo, bladeMat);
   const b2 = new THREE.Mesh(bladeGeo, bladeMat);
   const hub = new THREE.Mesh(hubGeo, bladeMat);
@@ -653,16 +718,32 @@ export function buildTuxOutpostMap(textures: TextureLibrary, shadowsEnabled: boo
   addSolid('accentRed', 12, hqRedY + 2.5, -82.9, 11.8, 0.35, 1.3, 'concrete');
   addSolid('containerRed', -12, hqRedY, -96, 3.2, 3.1, 8.2, 'metal', '#8c2d2d');
   addSolid('containerOlive', 12, hqRedY, -98, 7.6, 3.1, 3.2, 'metal', '#3c5540');
-  // Parked Red Armored Transport Truck (detailed cab, windshield, wheels & matched colliders!)
-  addSolid('armorPlate', 9, hqRedY + 0.55, -90, 3.1, 2.4, 7.2, 'metal', '#475569');
-  batcher.addBox('glassTint', 9, hqRedY + 2.25, -86.65, 2.6, 0.72, 0.45);
+  // Parked Red Armored Transport Truck (CC0 army-cargo-truck GLB + matched colliders!)
+  collision.addBox(9, hqRedY + 1.75, -90, 3.1, 2.4, 7.2, 'metal');
   collision.addBox(9, hqRedY + 2.25, -86.65, 2.6, 0.72, 0.5, 'metal');
-  batcher.addBox('accentRed', 9, hqRedY + 1.72, -86.35, 2.9, 0.32, 0.25);
-  batcher.addBox('lampGlow', 7.9, hqRedY + 1.25, -86.32, 0.48, 0.24, 0.12);
-  batcher.addBox('lampGlow', 10.1, hqRedY + 1.25, -86.32, 0.48, 0.24, 0.12);
-  for (const wz of [-92.2, -90.0, -87.6]) {
-    batcher.addCylinder('steelDark', 7.35, hqRedY + 0.58, wz, 0.58, 0.58, 0.46, 10, 0, 0, Math.PI / 2);
-    batcher.addCylinder('steelDark', 10.65, hqRedY + 0.58, wz, 0.58, 0.58, 0.46, 10, 0, 0, Math.PI / 2);
+  minimapRects.push({ x: 9, z: -90, w: 3.1, d: 7.2, color: '#475569' });
+  const truckGlb = assets?.createFittedGroup('cargo_truck', 3.2, 3.3, 7.5, {
+    castShadow: shadowsEnabled,
+    receiveShadow: true,
+    rotY: 0,
+    colorTint: 0xc2b4aa,
+  });
+  if (truckGlb) {
+    truckGlb.position.set(9, hqRedY + 0.05, -90);
+    root.add(truckGlb);
+    truckGlb.traverse((o) => {
+      if ((o as THREE.Mesh).isMesh) extraShadowCasters.push(o);
+    });
+  } else {
+    batcher.addBox('armorPlate', 9, hqRedY + 1.75, -90, 3.1, 2.4, 7.2);
+    batcher.addBox('glassTint', 9, hqRedY + 2.25, -86.65, 2.6, 0.72, 0.45);
+    batcher.addBox('accentRed', 9, hqRedY + 1.72, -86.35, 2.9, 0.32, 0.25);
+    batcher.addBox('lampGlow', 7.9, hqRedY + 1.25, -86.32, 0.48, 0.24, 0.12);
+    batcher.addBox('lampGlow', 10.1, hqRedY + 1.25, -86.32, 0.48, 0.24, 0.12);
+    for (const wz of [-92.2, -90.0, -87.6]) {
+      batcher.addCylinder('steelDark', 7.35, hqRedY + 0.58, wz, 0.58, 0.58, 0.46, 10, 0, 0, Math.PI / 2);
+      batcher.addCylinder('steelDark', 10.65, hqRedY + 0.58, wz, 0.58, 0.58, 0.46, 10, 0, 0, Math.PI / 2);
+    }
   }
   addLampPost(-15, 86, 0.4);
   addLampPost(15, 86, -0.4);
@@ -727,10 +808,15 @@ export function buildTuxOutpostMap(textures: TextureLibrary, shadowsEnabled: boo
     batcher.addBox('steelDark', bx, cY + floorH - 0.16, rz, bW - 1.2, 0.32, 0.38); // interior ceiling I-beam
   }
   batcher.addBox('lampGlow', bx, cY + floorH - 0.08, bz, 2.8, 0.08, 0.45); // interior tactical overhead strip light
-  // Linux mainframe server rack along interior corner
-  addSolid('steelDark', bx - 6.6, cY, bz - 6.4, 1.1, 2.6, 1.6, 'metal');
-  batcher.addBox('accentBlue', bx - 6.02, cY + 1.85, bz - 6.4, 0.06, 0.32, 1.1);
-  batcher.addBox('lampGlow', bx - 6.02, cY + 1.25, bz - 6.4, 0.06, 0.12, 0.85);
+  // Linux mainframe server rack along interior corner (CC0 data-center-server-rack GLB!)
+  collision.addBox(bx - 6.6, cY + 1.3, bz - 6.4, 1.1, 2.6, 1.6, 'metal');
+  if (props.has('server_rack')) {
+    props.addFitted('server_rack', bx - 6.6, cY, bz - 6.4, 1.1, 2.6, 1.4, Math.PI * 0.5);
+  } else {
+    batcher.addBox('steelDark', bx - 6.6, cY + 1.3, bz - 6.4, 1.1, 2.6, 1.6);
+    batcher.addBox('accentBlue', bx - 6.02, cY + 1.85, bz - 6.4, 0.06, 0.32, 1.1);
+    batcher.addBox('lampGlow', bx - 6.02, cY + 1.25, bz - 6.4, 0.06, 0.12, 0.85);
+  }
 
   // Second-story walkable Roof Deck (solid slab y = cY + floorH to +0.45)
   addSolid('concreteDark', bx, cY + floorH, bz, bW + 0.4, 0.45, bD + 0.4, 'concrete');
@@ -862,12 +948,12 @@ export function buildTuxOutpostMap(textures: TextureLibrary, shadowsEnabled: boo
   addSolid('concrete', bX + 5.5, bY, bZ - 4.5, 6.8, 3.8, 6.8, 'concrete', '#94a3b8');
   addSolid('concreteDark', bX + 5.5, bY + 3.8, bZ - 4.5, 7.2, 0.45, 7.2, 'concrete');
 
-  // Rotating 3D Parabolic Radar Dish on top of Radar Bunker!
+  // Rotating 3D Parabolic Radar Dish on top of Radar Bunker (CC0 satellite-dish-antenna GLB!)
   const radarDish = new THREE.Group();
   radarDish.position.set(bX + 5.5, bY + 5.8, bZ - 4.5);
-  const mastMat = new THREE.MeshLambertMaterial({ color: 0x334155 });
-  const dishMat = new THREE.MeshLambertMaterial({ color: 0xe2e8f0, side: THREE.DoubleSide });
-  const accentMat = new THREE.MeshLambertMaterial({ color: 0x0ea5e9 });
+  const mastMat = new THREE.MeshStandardMaterial({ color: 0x334155, roughness: 0.45, metalness: 0.7 });
+  const dishMat = new THREE.MeshStandardMaterial({ color: 0xe2e8f0, roughness: 0.42, metalness: 0.35, side: THREE.DoubleSide });
+  const accentMat = new THREE.MeshStandardMaterial({ color: 0x0ea5e9, roughness: 0.35, metalness: 0.4 });
   disposableMats.push(mastMat, dishMat, accentMat);
 
   const pedGeo = new THREE.CylinderGeometry(0.45, 0.7, 2.2, 10);
@@ -885,13 +971,26 @@ export function buildTuxOutpostMap(textures: TextureLibrary, shadowsEnabled: boo
 
   const pedMesh = new THREE.Mesh(pedGeo, mastMat);
   pedMesh.position.y = -0.6;
-  const dishMesh = new THREE.Mesh(dishGeo, dishMat);
-  dishMesh.rotation.x = Math.PI * 0.36;
-  dishMesh.position.set(0, 0.7, 0.2);
-  const feedMesh = new THREE.Mesh(feedGeo, accentMat);
-  feedMesh.rotation.x = Math.PI * 0.36;
-  feedMesh.position.set(0, 1.25, 1.0);
-  radarDish.add(pedMesh, dishMesh, feedMesh);
+  const radarGlb = assets?.createFittedGroup('radar_dish', 4.6, 4.6, 3.4, {
+    castShadow: shadowsEnabled,
+    receiveShadow: true,
+    uniformScale: true,
+  });
+  if (radarGlb) {
+    radarGlb.position.set(0, -0.35, 0);
+    radarDish.add(pedMesh, radarGlb);
+    radarGlb.traverse((o) => {
+      if ((o as THREE.Mesh).isMesh) extraShadowCasters.push(o);
+    });
+  } else {
+    const dishMesh = new THREE.Mesh(dishGeo, dishMat);
+    dishMesh.rotation.x = Math.PI * 0.36;
+    dishMesh.position.set(0, 0.7, 0.2);
+    const feedMesh = new THREE.Mesh(feedGeo, accentMat);
+    feedMesh.rotation.x = Math.PI * 0.36;
+    feedMesh.position.set(0, 1.25, 1.0);
+    radarDish.add(pedMesh, dishMesh, feedMesh);
+  }
   root.add(radarDish);
   // Accurate pedestal cylinder + radar dish dome hitboxes!
   collision.addCylinder(bX + 5.5, bY + 4.2, bY + 6.3, bZ - 4.5, 0.62, 'metal');
@@ -904,17 +1003,26 @@ export function buildTuxOutpostMap(textures: TextureLibrary, shadowsEnabled: boo
   batcher.addBox('accentRed', towerX, bY + 13.5, towerZ, 2.0, 2.2, 2.0);
   batcher.addBox('snowRoof', towerX, bY + 9.5, towerZ, 2.0, 2.2, 2.0);
   batcher.addBox('accentRed', towerX, bY + 5.5, towerZ, 2.0, 1.8, 2.0);
-  // Microwave relay drums & upper maintenance collar ring
   batcher.addCylinder('snowRoof', towerX + 1.25, bY + 11.4, towerZ, 0.62, 0.62, 0.42, 10, 0, 0, Math.PI / 2);
   batcher.addCylinder('snowRoof', towerX, bY + 12.6, towerZ + 1.25, 0.56, 0.56, 0.38, 10, Math.PI / 2, 0, 0);
   batcher.addBox('steelDark', towerX, bY + 15.2, towerZ, 2.65, 0.18, 2.65);
-  // Concrete tower footing plinth & backup diesel generator unit beside Radar Bunker
   batcher.addBox('concreteDark', towerX, bY + 0.4, towerZ, 2.9, 0.8, 2.9);
-  addSolid('armorPlate', bX + 9.6, bY, bZ - 4.5, 1.6, 1.6, 3.2, 'metal');
-  batcher.addCylinder('steelDark', bX + 9.6, bY + 2.2, bZ - 3.6, 0.14, 0.16, 1.4, 8);
-  batcher.addBox('hazardStripe', bX + 8.78, bY + 1.2, bZ - 4.5, 0.08, 0.25, 2.6);
-  const beaconGeo = new THREE.SphereGeometry(0.45, 8, 8);
-  const beaconMat = new THREE.MeshBasicMaterial({ color: 0xff2222 });
+  // Backup diesel generator unit beside Radar Bunker (CC0 portable-generator GLB!)
+  collision.addBox(bX + 9.6, bY + 0.8, bZ - 4.5, 1.6, 1.6, 3.2, 'metal');
+  if (props.has('generator')) {
+    props.addFitted('generator', bX + 9.6, bY, bZ - 4.5, 1.7, 1.7, 2.5, Math.PI * 0.5);
+  } else {
+    batcher.addBox('armorPlate', bX + 9.6, bY + 0.8, bZ - 4.5, 1.6, 1.6, 3.2);
+    batcher.addCylinder('steelDark', bX + 9.6, bY + 2.2, bZ - 3.6, 0.14, 0.16, 1.4, 8);
+    batcher.addBox('hazardStripe', bX + 8.78, bY + 1.2, bZ - 4.5, 0.08, 0.25, 2.6);
+  }
+  const beaconGeo = new THREE.SphereGeometry(0.45, 10, 8);
+  const beaconMat = new THREE.MeshStandardMaterial({
+    color: 0xff3b3b,
+    emissive: new THREE.Color(0xff2222),
+    emissiveIntensity: 3.2,
+    roughness: 0.2,
+  });
   const beaconLight = new THREE.Mesh(beaconGeo, beaconMat);
   beaconLight.position.set(towerX, bY + 17.0, towerZ);
   root.add(beaconLight);
@@ -996,23 +1104,39 @@ export function buildTuxOutpostMap(textures: TextureLibrary, shadowsEnabled: boo
   addSolid('concrete', ghX + 2.8, eY, ghZ, 0.55, 3.2, 5.2, 'concrete');
   addSolid('concreteDark', ghX, eY + 3.2, ghZ, 6.6, 0.4, 5.8, 'concrete');
 
-  // Armored Tactical Snow-APC parked at Checkpoint E (full hitboxes: hull, sloped glacis, armored turret & autocannon!)
+  // Armored Tactical Snow-APC parked at Checkpoint E (CC0 armored-personnel-carrier GLB + full hitboxes!)
   const apcX = eX + 6.5;
   const apcZ = eZ + 4.8;
-  addSolid('armorPlate', apcX, eY + 0.58, apcZ, 3.1, 1.95, 6.8, 'metal', '#3e4c59');
-  batcher.addBox('armorPlate', apcX, eY + 1.52, apcZ - 3.65, 2.85, 1.15, 0.9, 0, -0.55); // sloped armor glacis
+  collision.addBox(apcX, eY + 1.55, apcZ, 3.1, 1.95, 6.8, 'metal');
+  minimapRects.push({ x: apcX, z: apcZ, w: 3.1, d: 6.8, color: '#3e4c59' });
   collision.addBox(apcX, eY + 1.52, apcZ - 3.65, 2.85, 1.05, 0.9, 'metal');
-  batcher.addBox('glassTint', apcX, eY + 2.08, apcZ - 2.95, 2.1, 0.34, 0.25); // armored driver vision slit
-  batcher.addBox('steelDark', apcX, eY + 2.72, apcZ - 0.3, 1.75, 0.82, 2.1); // turret
   collision.addBox(apcX, eY + 2.72, apcZ - 0.3, 1.75, 0.82, 2.1, 'metal');
-  batcher.addCylinder('steelDark', apcX, eY + 2.82, apcZ - 2.55, 0.11, 0.13, 2.8, 8, Math.PI / 2); // autocannon barrel
   collision.addBox(apcX, eY + 2.82, apcZ - 2.55, 0.26, 0.26, 2.8, 'metal');
-  batcher.addBox('lampGlow', apcX - 1.0, eY + 1.55, apcZ - 3.92, 0.42, 0.22, 0.12);
-  batcher.addBox('lampGlow', apcX + 1.0, eY + 1.55, apcZ - 3.92, 0.42, 0.22, 0.12);
-  batcher.addBox('accentRed', apcX, eY + 2.1, apcZ + 3.42, 2.6, 0.25, 0.18);
-  for (const wz of [-2.1, 0.0, 2.1]) {
-    batcher.addCylinder('steelDark', apcX - 1.62, eY + 0.56, apcZ + wz, 0.56, 0.56, 0.44, 10, 0, 0, Math.PI / 2);
-    batcher.addCylinder('steelDark', apcX + 1.62, eY + 0.56, apcZ + wz, 0.56, 0.56, 0.44, 10, 0, 0, Math.PI / 2);
+  const apcGlb = assets?.createFittedGroup('apc_vehicle', 3.25, 2.9, 7.2, {
+    castShadow: shadowsEnabled,
+    receiveShadow: true,
+    rotY: Math.PI,
+    colorTint: 0xb2bec8,
+  });
+  if (apcGlb) {
+    apcGlb.position.set(apcX, eY + 0.04, apcZ);
+    root.add(apcGlb);
+    apcGlb.traverse((o) => {
+      if ((o as THREE.Mesh).isMesh) extraShadowCasters.push(o);
+    });
+  } else {
+    batcher.addBox('armorPlate', apcX, eY + 1.55, apcZ, 3.1, 1.95, 6.8);
+    batcher.addBox('armorPlate', apcX, eY + 1.52, apcZ - 3.65, 2.85, 1.15, 0.9, 0, -0.55);
+    batcher.addBox('glassTint', apcX, eY + 2.08, apcZ - 2.95, 2.1, 0.34, 0.25);
+    batcher.addBox('steelDark', apcX, eY + 2.72, apcZ - 0.3, 1.75, 0.82, 2.1);
+    batcher.addCylinder('steelDark', apcX, eY + 2.82, apcZ - 2.55, 0.11, 0.13, 2.8, 8, Math.PI / 2);
+    batcher.addBox('lampGlow', apcX - 1.0, eY + 1.55, apcZ - 3.92, 0.42, 0.22, 0.12);
+    batcher.addBox('lampGlow', apcX + 1.0, eY + 1.55, apcZ - 3.92, 0.42, 0.22, 0.12);
+    batcher.addBox('accentRed', apcX, eY + 2.1, apcZ + 3.42, 2.6, 0.25, 0.18);
+    for (const wz of [-2.1, 0.0, 2.1]) {
+      batcher.addCylinder('steelDark', apcX - 1.62, eY + 0.56, apcZ + wz, 0.56, 0.56, 0.44, 10, 0, 0, Math.PI / 2);
+      batcher.addCylinder('steelDark', apcX + 1.62, eY + 0.56, apcZ + wz, 0.56, 0.56, 0.44, 10, 0, 0, Math.PI / 2);
+    }
   }
   addLampPost(eX - 12.5, eZ + 9.5, 0.6);
   addLampPost(dX + 15.0, dZ + 11.0, -2.1);
@@ -1051,8 +1175,13 @@ export function buildTuxOutpostMap(textures: TextureLibrary, shadowsEnabled: boo
   ];
   for (const [rx, rz, sx, sz] of roadBarriers) {
     const ry = getTerrainHeight(rx, rz);
-    addSolid('concrete', rx, ry - 0.15, rz, sx, 1.25, sz, 'concrete');
-    batcher.addBox('hazardStripe', rx, ry + 0.96, rz, sx + 0.04, 0.22, sz + 0.04);
+    if (props.has('jersey_barrier')) {
+      props.addFitted('jersey_barrier', rx, ry - 0.12, rz, sx, 1.28, sz, 0);
+      collision.addBox(rx, ry - 0.15 + 0.625, rz, sx, 1.25, sz, 'concrete');
+    } else {
+      addSolid('concrete', rx, ry - 0.15, rz, sx, 1.25, sz, 'concrete');
+      batcher.addBox('hazardStripe', rx, ry + 0.96, rz, sx + 0.04, 0.22, sz + 0.04);
+    }
   }
 
   // Extra roadside supply crates & barrels on flanks
@@ -1141,119 +1270,156 @@ export function buildTuxOutpostMap(textures: TextureLibrary, shadowsEnabled: boo
     collision.addEllipsoid(x, y + sy * 0.3, z, sx * 0.88, sy * 0.88, sz * 0.88, 'rock');
   }
 
-  // Build 4 instanced meshes for lush sculpted 3-tier alpine pines with organic bough droop & vertex AO!
-  const trunkGeo = new THREE.CylinderGeometry(0.2, 0.4, 3.1, 7);
-  trunkGeo.translate(0, 1.5, 0);
-  const foliageLowerGeo = buildSculptedConiferTierGeo(2.55, 3.9, 3.65, 8, 11, false);
-  const foliageMidGeo = buildSculptedConiferTierGeo(2.02, 3.45, 5.25, 8, 23, false);
-  const foliageTopGeo = buildSculptedConiferTierGeo(1.42, 2.95, 6.85, 7, 37, true);
-
-  const trunkMat = new THREE.MeshLambertMaterial({ color: 0x543a2a });
-  const foliageMat = new THREE.MeshLambertMaterial({ color: 0xffffff, vertexColors: true });
-  const foliageSnowMat = new THREE.MeshLambertMaterial({ color: 0xf2f8fd, vertexColors: true });
-  disposableGeos.push(trunkGeo, foliageLowerGeo, foliageMidGeo, foliageTopGeo);
-  disposableMats.push(trunkMat, foliageMat, foliageSnowMat);
-
-  const treeCount = treePositions.length;
-  const instTrunk = new THREE.InstancedMesh(trunkGeo, trunkMat, treeCount);
-  const instFoliage = new THREE.InstancedMesh(foliageLowerGeo, foliageMat, treeCount);
-  const instFoliageMid = new THREE.InstancedMesh(foliageMidGeo, foliageMat, treeCount);
-  const instSnowTop = new THREE.InstancedMesh(foliageTopGeo, foliageSnowMat, treeCount);
-  instTrunk.castShadow = shadowsEnabled;
-  instFoliage.castShadow = shadowsEnabled;
-  instFoliage.receiveShadow = true;
-  instFoliageMid.castShadow = shadowsEnabled;
-  instSnowTop.castShadow = shadowsEnabled;
-
   const dummy = new THREE.Object3D();
-  const pinePalette = [new THREE.Color(0x214734), new THREE.Color(0x2a5741), new THREE.Color(0x1b3c2d), new THREE.Color(0x315f48)];
-  for (let i = 0; i < treeCount; i++) {
-    const t = treePositions[i];
-    dummy.position.set(t.x, t.y - 0.15, t.z);
-    dummy.rotation.set(0, t.rot, 0);
-    dummy.scale.setScalar(t.scale);
-    dummy.updateMatrix();
-    instTrunk.setMatrixAt(i, dummy.matrix);
-    instFoliage.setMatrixAt(i, dummy.matrix);
-    instFoliageMid.setMatrixAt(i, dummy.matrix);
-    instSnowTop.setMatrixAt(i, dummy.matrix);
-    const tint = pinePalette[i % pinePalette.length];
-    instFoliage.setColorAt(i, tint);
-    instFoliageMid.setColorAt(i, tint.clone().multiplyScalar(1.14));
-  }
-  instTrunk.instanceMatrix.needsUpdate = true;
-  instFoliage.instanceMatrix.needsUpdate = true;
-  instFoliageMid.instanceMatrix.needsUpdate = true;
-  instSnowTop.instanceMatrix.needsUpdate = true;
-  if (instFoliage.instanceColor) instFoliage.instanceColor.needsUpdate = true;
-  if (instFoliageMid.instanceColor) instFoliageMid.instanceColor.needsUpdate = true;
-  root.add(instTrunk, instFoliage, instFoliageMid, instSnowTop);
+  const useNatureGlbs = props.has('snow_spruce') && props.has('alpine_fir') && props.has('alpine_boulder');
+  let instTrunk: THREE.InstancedMesh | null = null;
+  let instFoliage: THREE.InstancedMesh | null = null;
+  let instFoliageMid: THREE.InstancedMesh | null = null;
+  let instSnowTop: THREE.InstancedMesh | null = null;
+  let instRocks: THREE.InstancedMesh | null = null;
+  let instClutter: THREE.InstancedMesh | null = null;
 
-  // Build 1 instanced mesh for sculpted snow-capped granite alpine boulders
-  const rockGeo = buildCraggyBoulderGeo('alpine');
-  const rockMat = new THREE.MeshLambertMaterial({ color: 0xffffff, vertexColors: true, flatShading: true });
-  disposableGeos.push(rockGeo);
-  disposableMats.push(rockMat);
-  const instRocks = new THREE.InstancedMesh(rockGeo, rockMat, rockPositions.length);
-  instRocks.castShadow = shadowsEnabled;
-  instRocks.receiveShadow = true;
-  const rockPalette = [new THREE.Color(0xdde4ec), new THREE.Color(0xedf2f7), new THREE.Color(0xcad5e0)];
-  for (let i = 0; i < rockPositions.length; i++) {
-    const r = rockPositions[i];
-    dummy.position.set(r.x, r.y + r.sy * 0.28, r.z);
-    dummy.rotation.set(0.08, r.rot, 0.06);
-    dummy.scale.set(r.sx, r.sy, r.sz);
-    dummy.updateMatrix();
-    instRocks.setMatrixAt(i, dummy.matrix);
-    instRocks.setColorAt(i, rockPalette[i % rockPalette.length]);
-  }
-  instRocks.instanceMatrix.needsUpdate = true;
-  if (instRocks.instanceColor) instRocks.instanceColor.needsUpdate = true;
-  root.add(instRocks);
+  if (useNatureGlbs) {
+    // 1. Photorealistic CC0 Snow-Covered Spruces & Alpine Firs with GPU wind sway (2 instanced draw calls!)
+    for (let i = 0; i < treePositions.length; i++) {
+      const t = treePositions[i];
+      const useSnow = i % 3 !== 2;
+      const h = (7.2 + (i % 5) * 0.45) * t.scale;
+      const w = (useSnow ? 4.8 : 3.9) * t.scale;
+      props.addFitted(useSnow ? 'snow_spruce' : 'alpine_fir', t.x, t.y - 0.22, t.z, w, h, w, t.rot);
+    }
+    // 2. Poly Haven Photogrammetry Cold Alpine Granite Boulders with GPU snow dusting!
+    const rockTints = [0x9eb0c2, 0xb0c0d0, 0x8ea2b6];
+    for (let i = 0; i < rockPositions.length; i++) {
+      const r = rockPositions[i];
+      props.addFitted('alpine_boulder', r.x, r.y - 0.35, r.z, r.sx * 2.1, r.sy * 1.9, r.sz * 2.1, r.rot, rockTints[i % rockTints.length]);
+    }
+    // 3. Instanced Alpine Frost Scrub Clutter (spatially chunked!)
+    const scrubTints = [0x6a8072, 0x80968c, 0xa8bac8];
+    for (let attempt = 0; attempt < 110; attempt++) {
+      const x = (rand() * 2 - 1) * (PLAYABLE_BOUND - 6);
+      const z = (rand() * 2 - 1) * (PLAYABLE_BOUND - 6);
+      if (!isClearOfStructures(x, z, 0.2)) continue;
+      const y = getTerrainHeight(x, z);
+      if (y < -0.2) continue;
+      const s = 0.65 + rand() * 0.75;
+      props.addFitted('grass_clump', x, y - 0.08, z, s * 1.2, s * 0.8, s * 1.2, rand() * Math.PI * 2, scrubTints[attempt % scrubTints.length]);
+    }
+  } else {
+    // Synchronous fallback for Node Vitest (zero network dependencies!)
+    const trunkGeo = new THREE.CylinderGeometry(0.2, 0.4, 3.1, 7);
+    trunkGeo.translate(0, 1.5, 0);
+    const foliageLowerGeo = buildSculptedConiferTierGeo(2.55, 3.9, 3.65, 8, 11, false);
+    const foliageMidGeo = buildSculptedConiferTierGeo(2.02, 3.45, 5.25, 8, 23, false);
+    const foliageTopGeo = buildSculptedConiferTierGeo(1.42, 2.95, 6.85, 7, 37, true);
 
-  // Single-draw-call instanced alpine snow-dusted ground scrub & frost stones (purely visual ground richness!)
-  const clutterGeo = buildGroundClutterGeo();
-  const clutterMat = new THREE.MeshLambertMaterial({ color: 0xffffff, flatShading: true });
-  disposableGeos.push(clutterGeo);
-  disposableMats.push(clutterMat);
-  const clutterSpots: Array<{ x: number; y: number; z: number; s: number; rot: number; col: number }> = [];
-  const clutterColors = [0x3c5848, 0x4f685a, 0x8ea0b2, 0xc8daea];
-  for (let attempt = 0; attempt < 340 && clutterSpots.length < 130; attempt++) {
-    const x = (rand() * 2 - 1) * (PLAYABLE_BOUND - 6);
-    const z = (rand() * 2 - 1) * (PLAYABLE_BOUND - 6);
-    if (!isClearOfStructures(x, z, 0.2)) continue;
-    const y = getTerrainHeight(x, z);
-    if (y < -0.2) continue;
-    clutterSpots.push({
-      x,
-      y,
-      z,
-      s: 0.55 + rand() * 0.9,
-      rot: rand() * Math.PI * 2,
-      col: clutterColors[attempt % clutterColors.length],
-    });
+    const trunkMat = new THREE.MeshStandardMaterial({ color: 0x543a2a, roughness: 0.92 });
+    const foliageMat = new THREE.MeshStandardMaterial({ color: 0xffffff, vertexColors: true, roughness: 0.85 });
+    const foliageSnowMat = new THREE.MeshStandardMaterial({ color: 0xf2f8fd, vertexColors: true, roughness: 0.82 });
+    disposableGeos.push(trunkGeo, foliageLowerGeo, foliageMidGeo, foliageTopGeo);
+    disposableMats.push(trunkMat, foliageMat, foliageSnowMat);
+
+    const treeCount = treePositions.length;
+    instTrunk = new THREE.InstancedMesh(trunkGeo, trunkMat, treeCount);
+    instFoliage = new THREE.InstancedMesh(foliageLowerGeo, foliageMat, treeCount);
+    instFoliageMid = new THREE.InstancedMesh(foliageMidGeo, foliageMat, treeCount);
+    instSnowTop = new THREE.InstancedMesh(foliageTopGeo, foliageSnowMat, treeCount);
+    instTrunk.castShadow = shadowsEnabled;
+    instFoliage.castShadow = shadowsEnabled;
+    instFoliage.receiveShadow = true;
+    instFoliageMid.castShadow = shadowsEnabled;
+    instSnowTop.castShadow = shadowsEnabled;
+
+    const pinePalette = [new THREE.Color(0x214734), new THREE.Color(0x2a5741), new THREE.Color(0x1b3c2d), new THREE.Color(0x315f48)];
+    for (let i = 0; i < treeCount; i++) {
+      const t = treePositions[i];
+      dummy.position.set(t.x, t.y - 0.15, t.z);
+      dummy.rotation.set(0, t.rot, 0);
+      dummy.scale.setScalar(t.scale);
+      dummy.updateMatrix();
+      instTrunk.setMatrixAt(i, dummy.matrix);
+      instFoliage.setMatrixAt(i, dummy.matrix);
+      instFoliageMid.setMatrixAt(i, dummy.matrix);
+      instSnowTop.setMatrixAt(i, dummy.matrix);
+      const tint = pinePalette[i % pinePalette.length];
+      instFoliage.setColorAt(i, tint);
+      instFoliageMid.setColorAt(i, tint.clone().multiplyScalar(1.14));
+    }
+    instTrunk.instanceMatrix.needsUpdate = true;
+    instFoliage.instanceMatrix.needsUpdate = true;
+    instFoliageMid.instanceMatrix.needsUpdate = true;
+    instSnowTop.instanceMatrix.needsUpdate = true;
+    if (instFoliage.instanceColor) instFoliage.instanceColor.needsUpdate = true;
+    if (instFoliageMid.instanceColor) instFoliageMid.instanceColor.needsUpdate = true;
+    root.add(instTrunk, instFoliage, instFoliageMid, instSnowTop);
+
+    const rockGeo = buildCraggyBoulderGeo('alpine');
+    const rockMat = new THREE.MeshStandardMaterial({ color: 0xffffff, vertexColors: true, flatShading: true, roughness: 0.9 });
+    disposableGeos.push(rockGeo);
+    disposableMats.push(rockMat);
+    instRocks = new THREE.InstancedMesh(rockGeo, rockMat, rockPositions.length);
+    instRocks.castShadow = shadowsEnabled;
+    instRocks.receiveShadow = true;
+    const rockPalette = [new THREE.Color(0xdde4ec), new THREE.Color(0xedf2f7), new THREE.Color(0xcad5e0)];
+    for (let i = 0; i < rockPositions.length; i++) {
+      const r = rockPositions[i];
+      dummy.position.set(r.x, r.y + r.sy * 0.28, r.z);
+      dummy.rotation.set(0.08, r.rot, 0.06);
+      dummy.scale.set(r.sx, r.sy, r.sz);
+      dummy.updateMatrix();
+      instRocks.setMatrixAt(i, dummy.matrix);
+      instRocks.setColorAt(i, rockPalette[i % rockPalette.length]);
+    }
+    instRocks.instanceMatrix.needsUpdate = true;
+    if (instRocks.instanceColor) instRocks.instanceColor.needsUpdate = true;
+    root.add(instRocks);
+
+    const clutterGeo = buildGroundClutterGeo();
+    const clutterMat = new THREE.MeshStandardMaterial({ color: 0xffffff, flatShading: true, roughness: 0.9 });
+    disposableGeos.push(clutterGeo);
+    disposableMats.push(clutterMat);
+    const clutterSpots: Array<{ x: number; y: number; z: number; s: number; rot: number; col: number }> = [];
+    const clutterColors = [0x3c5848, 0x4f685a, 0x8ea0b2, 0xc8daea];
+    for (let attempt = 0; attempt < 340 && clutterSpots.length < 130; attempt++) {
+      const x = (rand() * 2 - 1) * (PLAYABLE_BOUND - 6);
+      const z = (rand() * 2 - 1) * (PLAYABLE_BOUND - 6);
+      if (!isClearOfStructures(x, z, 0.2)) continue;
+      const y = getTerrainHeight(x, z);
+      if (y < -0.2) continue;
+      clutterSpots.push({
+        x,
+        y,
+        z,
+        s: 0.55 + rand() * 0.9,
+        rot: rand() * Math.PI * 2,
+        col: clutterColors[attempt % clutterColors.length],
+      });
+    }
+    instClutter = new THREE.InstancedMesh(clutterGeo, clutterMat, clutterSpots.length);
+    instClutter.receiveShadow = true;
+    const cTmp = new THREE.Color();
+    for (let i = 0; i < clutterSpots.length; i++) {
+      const cl = clutterSpots[i];
+      dummy.position.set(cl.x, cl.y - 0.05, cl.z);
+      dummy.rotation.set(0, cl.rot, 0);
+      dummy.scale.set(cl.s * 1.1, cl.s * 0.72, cl.s * 1.1);
+      dummy.updateMatrix();
+      instClutter.setMatrixAt(i, dummy.matrix);
+      instClutter.setColorAt(i, cTmp.setHex(cl.col));
+    }
+    instClutter.instanceMatrix.needsUpdate = true;
+    if (instClutter.instanceColor) instClutter.instanceColor.needsUpdate = true;
+    root.add(instClutter);
   }
-  const instClutter = new THREE.InstancedMesh(clutterGeo, clutterMat, clutterSpots.length);
-  instClutter.receiveShadow = true;
-  const cTmp = new THREE.Color();
-  for (let i = 0; i < clutterSpots.length; i++) {
-    const cl = clutterSpots[i];
-    dummy.position.set(cl.x, cl.y - 0.05, cl.z);
-    dummy.rotation.set(0, cl.rot, 0);
-    dummy.scale.set(cl.s * 1.1, cl.s * 0.72, cl.s * 1.1);
-    dummy.updateMatrix();
-    instClutter.setMatrixAt(i, dummy.matrix);
-    instClutter.setColorAt(i, cTmp.setHex(cl.col));
-  }
-  instClutter.instanceMatrix.needsUpdate = true;
-  if (instClutter.instanceColor) instClutter.instanceColor.needsUpdate = true;
-  root.add(instClutter);
+
+  // Flush all batched GPU-instanced CC0 polygonal props (containers, sandbags, barriers, crates, trees, rocks, lamps!)
+  props.flush(root, shadowsEnabled, extraShadowCasters, extraDisposers);
 
   // =========================================================================
   // CAPTURE POINT FLAGPOLES (A - E)
   // =========================================================================
-  const poleGeo = new THREE.CylinderGeometry(0.11, 0.14, 11.5, 8);
-  const poleMat = new THREE.MeshLambertMaterial({ color: 0xcbd5e1 });
+  const poleGeo = new THREE.CylinderGeometry(0.11, 0.14, 11.5, 10);
+  const poleMat = new THREE.MeshStandardMaterial({ color: 0xcbd5e1, roughness: 0.35, metalness: 0.78 });
   const ringGeo = new THREE.RingGeometry(1.8, 2.25, 24);
   ringGeo.rotateX(-Math.PI / 2);
   disposableGeos.push(poleGeo, ringGeo);
@@ -1283,12 +1449,14 @@ export function buildTuxOutpostMap(textures: TextureLibrary, shadowsEnabled: boo
     flagPoles.push(pole);
     collision.addCylinder(cp.x, y, y + 11.5, cp.z, 0.14, 'metal');
 
-    const fGeo = new THREE.PlaneGeometry(3.2, 1.8, 6, 1);
+    const fGeo = new THREE.PlaneGeometry(3.2, 1.8, 8, 2);
     fGeo.translate(1.6, 0, 0);
     disposableGeos.push(fGeo);
-    const flagMat = new THREE.MeshLambertMaterial({
+    const flagMat = new THREE.MeshStandardMaterial({
       map: textures.flagEmblem,
-      color: cp.initialOwner === 'blue' ? 0x22b8ff : cp.initialOwner === 'red' ? 0xff4757 : 0xe2e8f0,
+      color: cp.initialOwner === 'blue' ? 0x22b8ff : cp.initialOwner === 'red' ? 0xff4757 : 0xcad3de,
+      roughness: 0.85,
+      metalness: 0.02,
       side: THREE.DoubleSide,
     });
     const flagMesh = new THREE.Mesh(fGeo, flagMat);
@@ -1523,22 +1691,24 @@ export function buildTuxOutpostMap(textures: TextureLibrary, shadowsEnabled: boo
   const setShadowsEnabled = (enabled: boolean) => {
     terrainMesh.receiveShadow = enabled;
     for (const m of shadowCasterMeshes) m.castShadow = enabled;
+    for (const o of extraShadowCasters) o.castShadow = enabled;
     for (const b of barrels) b.mesh.castShadow = enabled;
     for (const pole of flagPoles) pole.castShadow = enabled;
-    instTrunk.castShadow = enabled;
-    instFoliage.castShadow = enabled;
-    instFoliageMid.castShadow = enabled;
-    instSnowTop.castShadow = enabled;
-    instRocks.castShadow = enabled;
+    if (instTrunk) instTrunk.castShadow = enabled;
+    if (instFoliage) instFoliage.castShadow = enabled;
+    if (instFoliageMid) instFoliageMid.castShadow = enabled;
+    if (instSnowTop) instSnowTop.castShadow = enabled;
+    if (instRocks) instRocks.castShadow = enabled;
   };
 
   const dispose = () => {
-    instTrunk.dispose();
-    instFoliage.dispose();
-    instFoliageMid.dispose();
-    instSnowTop.dispose();
-    instRocks.dispose();
-    instClutter.dispose();
+    instTrunk?.dispose();
+    instFoliage?.dispose();
+    instFoliageMid?.dispose();
+    instSnowTop?.dispose();
+    instRocks?.dispose();
+    instClutter?.dispose();
+    for (const fn of extraDisposers) fn();
     for (const g of disposableGeos) g.dispose();
     for (const m of disposableMats) m.dispose();
   };
@@ -1548,13 +1718,13 @@ export function buildTuxOutpostMap(textures: TextureLibrary, shadowsEnabled: boo
     terrain: OUTPOST_TERRAIN,
     atmosphere: {
       bgColor: 0xcde2f2,
-      fogColor: 0xd2e5f4,
-      fogDensityMult: 1.0,
-      sunColor: 0xfff4e0,
-      sunIntensity: 1.38,
-      hemiSky: 0xbbe0ff,
-      hemiGround: 0x627385,
-      hemiIntensity: 0.92,
+      fogColor: 0xd0e3f4,
+      fogDensityMult: 0.92,
+      sunColor: 0xfff3dd,
+      sunIntensity: 2.35,
+      hemiSky: 0xbadfff,
+      hemiGround: 0x5c6d80,
+      hemiIntensity: 0.72,
       weatherKind: 'snow',
       menuOrbitRadius: 72,
       menuOrbitHeight: 34,
@@ -1582,9 +1752,14 @@ export function buildTuxOutpostMap(textures: TextureLibrary, shadowsEnabled: boo
   };
 }
 
-export function buildMapById(mapId: MapId, textures: TextureLibrary, shadowsEnabled: boolean): BuiltMap {
+export function buildMapById(
+  mapId: MapId,
+  textures: TextureLibrary,
+  shadowsEnabled: boolean,
+  assets?: AssetBank
+): BuiltMap {
   if (mapId === 'iron_basin') {
-    return buildIronBasinMap(textures, shadowsEnabled);
+    return buildIronBasinMap(textures, shadowsEnabled, assets);
   }
-  return buildTuxOutpostMap(textures, shadowsEnabled);
+  return buildTuxOutpostMap(textures, shadowsEnabled, assets);
 }

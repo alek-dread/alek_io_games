@@ -3,6 +3,7 @@ import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js
 import type { Language, Team, VehicleHudState, VehicleType } from '../types';
 import type { CollisionWorld } from '../engine/collision';
 import type { TextureLibrary } from '../engine/textures';
+import type { AssetBank, ModelAssetId } from '../engine/assetLoader';
 import type { VehicleSpawnDef } from '../world/mapBuilder';
 import { getVehicleText } from '../i18n';
 
@@ -392,50 +393,51 @@ function makeVehicleShadowFallbackTex(): THREE.DataTexture {
 }
 
 export interface VehicleAssetCache {
-  hullMat: THREE.MeshPhongMaterial;
-  hullDesertMat: THREE.MeshPhongMaterial;
-  hullAccentMat: THREE.MeshPhongMaterial;
-  eraMat: THREE.MeshPhongMaterial;
-  rubberMat: THREE.MeshPhongMaterial;
-  trackMat: THREE.MeshPhongMaterial;
-  louverMat: THREE.MeshPhongMaterial;
-  rimMat: THREE.MeshPhongMaterial;
-  steelDarkMat: THREE.MeshPhongMaterial;
-  steelBrightMat: THREE.MeshPhongMaterial;
-  brassMat: THREE.MeshPhongMaterial;
-  glassMat: THREE.MeshPhongMaterial;
-  ballisticGlassMat: THREE.MeshPhongMaterial;
-  opticLensMat: THREE.MeshBasicMaterial;
-  opticAmberMat: THREE.MeshBasicMaterial;
-  lampOnMat: THREE.MeshBasicMaterial;
-  lampOffMat: THREE.MeshLambertMaterial;
-  turnSignalMat: THREE.MeshLambertMaterial;
-  brakeOffMat: THREE.MeshLambertMaterial;
-  brakeOnMat: THREE.MeshBasicMaterial;
-  hazardMat: THREE.MeshLambertMaterial;
-  crateMat: THREE.MeshLambertMaterial;
-  woodLogMat: THREE.MeshLambertMaterial;
-  jerrycanMat: THREE.MeshPhongMaterial;
-  missileTipMat: THREE.MeshLambertMaterial;
-  stripeBlueMat: THREE.MeshPhongMaterial;
-  stripeRedMat: THREE.MeshPhongMaterial;
-  stripeNeutralMat: THREE.MeshPhongMaterial;
+  hullMat: THREE.MeshStandardMaterial;
+  hullDesertMat: THREE.MeshStandardMaterial;
+  hullAccentMat: THREE.MeshStandardMaterial;
+  eraMat: THREE.MeshStandardMaterial;
+  rubberMat: THREE.MeshStandardMaterial;
+  trackMat: THREE.MeshStandardMaterial;
+  louverMat: THREE.MeshStandardMaterial;
+  rimMat: THREE.MeshStandardMaterial;
+  steelDarkMat: THREE.MeshStandardMaterial;
+  steelBrightMat: THREE.MeshStandardMaterial;
+  brassMat: THREE.MeshStandardMaterial;
+  glassMat: THREE.MeshStandardMaterial;
+  ballisticGlassMat: THREE.MeshStandardMaterial;
+  opticLensMat: THREE.MeshStandardMaterial;
+  opticAmberMat: THREE.MeshStandardMaterial;
+  lampOnMat: THREE.MeshStandardMaterial;
+  lampOffMat: THREE.MeshStandardMaterial;
+  turnSignalMat: THREE.MeshStandardMaterial;
+  brakeOffMat: THREE.MeshStandardMaterial;
+  brakeOnMat: THREE.MeshStandardMaterial;
+  hazardMat: THREE.MeshStandardMaterial;
+  crateMat: THREE.MeshStandardMaterial;
+  woodLogMat: THREE.MeshStandardMaterial;
+  jerrycanMat: THREE.MeshStandardMaterial;
+  missileTipMat: THREE.MeshStandardMaterial;
+  stripeBlueMat: THREE.MeshStandardMaterial;
+  stripeRedMat: THREE.MeshStandardMaterial;
+  stripeNeutralMat: THREE.MeshStandardMaterial;
   muzzleFlashMat: THREE.MeshBasicMaterial;
   contactShadowMat: THREE.MeshBasicMaterial;
-  wheelVertexMat: THREE.MeshPhongMaterial;
+  wheelVertexMat: THREE.MeshStandardMaterial;
   // Destruction & scorched wreck shared materials
-  wreckCharMat: THREE.MeshLambertMaterial;
-  wreckRustMat: THREE.MeshLambertMaterial;
+  wreckCharMat: THREE.MeshStandardMaterial;
+  wreckRustMat: THREE.MeshStandardMaterial;
   wreckEmberMat: THREE.MeshBasicMaterial;
   // Shared debris geometries
   debrisPlateGeo: THREE.BoxGeometry;
   debrisWheelGeo: THREE.CylinderGeometry;
   disposableGeos: THREE.BufferGeometry[];
   disposableTexs: THREE.Texture[];
+  assets?: AssetBank;
   dispose: () => void;
 }
 
-export function createVehicleAssetCache(textures: TextureLibrary): VehicleAssetCache {
+export function createVehicleAssetCache(textures: TextureLibrary, assets?: AssetBank): VehicleAssetCache {
   const desertTex = makeVehicleDataTexture('rha_desert', 128);
   const oliveTex = makeVehicleDataTexture('rha_olive', 128);
   const eraTex = makeVehicleDataTexture('era_tile', 128);
@@ -451,78 +453,198 @@ export function createVehicleAssetCache(textures: TextureLibrary): VehicleAssetC
     shadowTex,
   ];
 
-  // Crisp 128px baked-relief albedo + clean bump-free Phong sheen (eliminates 3-tap bumpMap shader cost!)
-  const hullMat = new THREE.MeshPhongMaterial({
+  const armorPbr = textures.pbr?.armor_steel;
+  const woodPbr = textures.pbr?.wood_planks;
+  const armorNor = armorPbr?.nor ?? null;
+  const armorNorScale = new THREE.Vector2(0.42, 0.42);
+
+  // Full PBR military vehicle materials with Poly Haven armored steel micro-relief & HDRI sky reflections!
+  const hullMat = new THREE.MeshStandardMaterial({
     map: oliveTex,
+    normalMap: armorNor,
+    normalScale: armorNorScale,
     color: 0xc2ccb8,
-    specular: 0x455240,
-    shininess: 22,
+    roughness: 0.64,
+    metalness: 0.28,
+    envMapIntensity: 0.95,
   });
-  const hullDesertMat = new THREE.MeshPhongMaterial({
+  const hullDesertMat = new THREE.MeshStandardMaterial({
     map: desertTex,
+    normalMap: armorNor,
+    normalScale: armorNorScale,
     color: 0xe8dcc2,
-    specular: 0x5c4f3d,
-    shininess: 20,
+    roughness: 0.68,
+    metalness: 0.22,
+    envMapIntensity: 0.9,
   });
-  const hullAccentMat = new THREE.MeshPhongMaterial({
+  const hullAccentMat = new THREE.MeshStandardMaterial({
     map: textures.armorPlate,
+    normalMap: armorNor,
+    normalScale: armorNorScale,
     color: 0x4a5560,
-    specular: 0x627385,
-    shininess: 36,
+    roughness: 0.52,
+    metalness: 0.48,
+    envMapIntensity: 1.05,
   });
-  const eraMat = new THREE.MeshPhongMaterial({
+  const eraMat = new THREE.MeshStandardMaterial({
     map: eraTex,
+    normalMap: armorNor,
+    normalScale: new THREE.Vector2(0.5, 0.5),
     color: 0xd4cab2,
-    specular: 0x585040,
-    shininess: 24,
+    roughness: 0.62,
+    metalness: 0.26,
+    envMapIntensity: 0.92,
   });
-  const rubberMat = new THREE.MeshPhongMaterial({ color: 0x1e2228, specular: 0x353c46, shininess: 14 });
-  const trackMat = new THREE.MeshPhongMaterial({
+  const rubberMat = new THREE.MeshStandardMaterial({ color: 0x1c2026, roughness: 0.88, metalness: 0.04 });
+  const trackMat = new THREE.MeshStandardMaterial({
     map: trackTex,
     color: 0x8b929c,
-    specular: 0x6b7480,
-    shininess: 32,
+    roughness: 0.72,
+    metalness: 0.44,
+    envMapIntensity: 0.85,
   });
-  const wheelVertexMat = new THREE.MeshPhongMaterial({
+  const wheelVertexMat = new THREE.MeshStandardMaterial({
     color: 0xffffff,
     vertexColors: true,
-    specular: 0x4c5866,
-    shininess: 30,
+    roughness: 0.74,
+    metalness: 0.22,
+    envMapIntensity: 0.85,
   });
-  const louverMat = new THREE.MeshPhongMaterial({
+  const louverMat = new THREE.MeshStandardMaterial({
     map: louverTex,
     color: 0x8e98a4,
-    specular: 0x54606e,
-    shininess: 38,
+    roughness: 0.54,
+    metalness: 0.52,
+    envMapIntensity: 1.0,
   });
-  const rimMat = new THREE.MeshPhongMaterial({ color: 0x62707d, specular: 0xdbeafe, shininess: 78 });
-  const steelDarkMat = new THREE.MeshPhongMaterial({ color: 0x2b323b, specular: 0x94a3b8, shininess: 72 });
-  const steelBrightMat = new THREE.MeshPhongMaterial({ color: 0x8c9aa8, specular: 0xf8fafc, shininess: 120 });
-  const brassMat = new THREE.MeshPhongMaterial({ color: 0xdca836, specular: 0xfff5c0, shininess: 108 });
-  const glassMat = new THREE.MeshPhongMaterial({ color: 0x0e2a44, specular: 0xbae6fd, shininess: 140 });
-  const ballisticGlassMat = new THREE.MeshPhongMaterial({
-    color: 0x1e4d6b,
-    specular: 0xe0f2fe,
-    shininess: 140,
+  const rimMat = new THREE.MeshStandardMaterial({
+    color: 0x62707d,
+    roughness: 0.34,
+    metalness: 0.78,
+    envMapIntensity: 1.25,
+  });
+  const steelDarkMat = new THREE.MeshStandardMaterial({
+    color: 0x2c343e,
+    normalMap: armorNor,
+    normalScale: new THREE.Vector2(0.3, 0.3),
+    roughness: 0.38,
+    metalness: 0.78,
+    envMapIntensity: 1.2,
+  });
+  const steelBrightMat = new THREE.MeshStandardMaterial({
+    color: 0x9aa8b8,
+    roughness: 0.22,
+    metalness: 0.92,
+    envMapIntensity: 1.45,
+  });
+  const brassMat = new THREE.MeshStandardMaterial({
+    color: 0xdca836,
+    roughness: 0.22,
+    metalness: 0.9,
+    envMapIntensity: 1.4,
+  });
+  const glassMat = new THREE.MeshStandardMaterial({
+    color: 0x0c263e,
+    roughness: 0.08,
+    metalness: 0.28,
+    envMapIntensity: 1.75,
+  });
+  const ballisticGlassMat = new THREE.MeshStandardMaterial({
+    color: 0x1e5070,
+    roughness: 0.08,
+    metalness: 0.22,
     transparent: true,
-    opacity: 0.42,
+    opacity: 0.38,
     depthWrite: false,
+    envMapIntensity: 1.7,
   });
-  const opticLensMat = new THREE.MeshBasicMaterial({ color: 0x22e8c8 });
-  const opticAmberMat = new THREE.MeshBasicMaterial({ color: 0xf59e0b });
-  const lampOnMat = new THREE.MeshBasicMaterial({ color: 0xfff6d1 });
-  const lampOffMat = new THREE.MeshLambertMaterial({ color: 0x9aa4b0 });
-  const turnSignalMat = new THREE.MeshLambertMaterial({ color: 0xd97706 });
-  const brakeOffMat = new THREE.MeshLambertMaterial({ color: 0x7f1d1d });
-  const brakeOnMat = new THREE.MeshBasicMaterial({ color: 0xff2e2e });
-  const hazardMat = new THREE.MeshLambertMaterial({ map: textures.hazardStripe });
-  const crateMat = new THREE.MeshLambertMaterial({ map: textures.woodCrate });
-  const woodLogMat = new THREE.MeshLambertMaterial({ map: textures.gunWood, color: 0x8b6748 });
-  const jerrycanMat = new THREE.MeshPhongMaterial({ color: 0xb91c1c, specular: 0xff8c8c, shininess: 42 });
-  const missileTipMat = new THREE.MeshLambertMaterial({ color: 0xea580c });
-  const stripeBlueMat = new THREE.MeshPhongMaterial({ color: 0x0ea5e9, specular: 0x7dd3fc, shininess: 40 });
-  const stripeRedMat = new THREE.MeshPhongMaterial({ color: 0xef4444, specular: 0xfca5a5, shininess: 40 });
-  const stripeNeutralMat = new THREE.MeshPhongMaterial({ color: 0xeab308, specular: 0xfef08a, shininess: 40 });
+  const opticLensMat = new THREE.MeshStandardMaterial({
+    color: 0x22e8c8,
+    emissive: new THREE.Color(0x22e8c8),
+    emissiveIntensity: 1.85,
+    roughness: 0.1,
+    metalness: 0.2,
+  });
+  const opticAmberMat = new THREE.MeshStandardMaterial({
+    color: 0xf59e0b,
+    emissive: new THREE.Color(0xf59e0b),
+    emissiveIntensity: 1.65,
+    roughness: 0.14,
+    metalness: 0.2,
+  });
+  const lampOnMat = new THREE.MeshStandardMaterial({
+    color: 0xfff6d1,
+    emissive: new THREE.Color(0xfff0b8),
+    emissiveIntensity: 2.35,
+    roughness: 0.12,
+    metalness: 0.05,
+  });
+  const lampOffMat = new THREE.MeshStandardMaterial({
+    color: 0x9aa4b0,
+    roughness: 0.22,
+    metalness: 0.35,
+  });
+  const turnSignalMat = new THREE.MeshStandardMaterial({
+    color: 0xd97706,
+    emissive: new THREE.Color(0xb45309),
+    emissiveIntensity: 0.5,
+    roughness: 0.24,
+    metalness: 0.1,
+  });
+  const brakeOffMat = new THREE.MeshStandardMaterial({ color: 0x6b1717, roughness: 0.28, metalness: 0.12 });
+  const brakeOnMat = new THREE.MeshStandardMaterial({
+    color: 0xff2e2e,
+    emissive: new THREE.Color(0xff2222),
+    emissiveIntensity: 2.4,
+    roughness: 0.15,
+    metalness: 0.05,
+  });
+  const hazardMat = new THREE.MeshStandardMaterial({
+    map: textures.hazardStripe,
+    roughness: 0.64,
+    metalness: 0.16,
+  });
+  const crateMat = new THREE.MeshStandardMaterial({
+    map: textures.woodCrate,
+    normalMap: woodPbr?.nor ?? null,
+    normalScale: new THREE.Vector2(0.55, 0.55),
+    roughness: 0.78,
+    metalness: 0.04,
+  });
+  const woodLogMat = new THREE.MeshStandardMaterial({
+    map: textures.gunWood,
+    normalMap: woodPbr?.nor ?? null,
+    normalScale: new THREE.Vector2(0.65, 0.65),
+    color: 0x8b6748,
+    roughness: 0.85,
+    metalness: 0.02,
+  });
+  const jerrycanMat = new THREE.MeshStandardMaterial({
+    color: 0xb91c1c,
+    roughness: 0.42,
+    metalness: 0.42,
+    envMapIntensity: 1.0,
+  });
+  const missileTipMat = new THREE.MeshStandardMaterial({ color: 0xea580c, roughness: 0.45, metalness: 0.28 });
+  const stripeBlueMat = new THREE.MeshStandardMaterial({
+    color: 0x0ea5e9,
+    emissive: new THREE.Color(0x0284c7),
+    emissiveIntensity: 0.35,
+    roughness: 0.42,
+    metalness: 0.18,
+  });
+  const stripeRedMat = new THREE.MeshStandardMaterial({
+    color: 0xef4444,
+    emissive: new THREE.Color(0xdc2626),
+    emissiveIntensity: 0.35,
+    roughness: 0.42,
+    metalness: 0.18,
+  });
+  const stripeNeutralMat = new THREE.MeshStandardMaterial({
+    color: 0xeab308,
+    roughness: 0.46,
+    metalness: 0.16,
+  });
   const muzzleFlashMat = new THREE.MeshBasicMaterial({
     map: textures.muzzleFlash,
     color: 0xffdf7a,
@@ -531,19 +653,34 @@ export function createVehicleAssetCache(textures: TextureLibrary): VehicleAssetC
     blending: THREE.AdditiveBlending,
     depthWrite: false,
     side: THREE.DoubleSide,
+    toneMapped: false,
   });
   const contactShadowMat = new THREE.MeshBasicMaterial({
     map: shadowTex,
     transparent: true,
-    opacity: 0.65,
+    opacity: 0.62,
     depthWrite: false,
     polygonOffset: true,
     polygonOffsetFactor: -1,
   });
 
-  const wreckCharMat = new THREE.MeshLambertMaterial({ map: textures.armorPlate, color: 0x1e2126 });
-  const wreckRustMat = new THREE.MeshLambertMaterial({ map: textures.armorPlate, color: 0x482c20 });
-  const wreckEmberMat = new THREE.MeshBasicMaterial({ color: 0xff5e1a });
+  const wreckCharMat = new THREE.MeshStandardMaterial({
+    map: textures.armorPlate,
+    normalMap: armorNor,
+    normalScale: new THREE.Vector2(0.65, 0.65),
+    color: 0x1d2026,
+    roughness: 0.88,
+    metalness: 0.25,
+  });
+  const wreckRustMat = new THREE.MeshStandardMaterial({
+    map: textures.armorPlate,
+    normalMap: armorNor,
+    normalScale: new THREE.Vector2(0.7, 0.7),
+    color: 0x523122,
+    roughness: 0.9,
+    metalness: 0.22,
+  });
+  const wreckEmberMat = new THREE.MeshBasicMaterial({ color: 0xff5e1a, toneMapped: false });
 
   const debrisPlateGeo = new THREE.BoxGeometry(0.95, 0.16, 0.72);
   const debrisWheelGeo = new THREE.CylinderGeometry(0.46, 0.46, 0.36, 10);
@@ -627,6 +764,7 @@ export function createVehicleAssetCache(textures: TextureLibrary): VehicleAssetC
     debrisWheelGeo,
     disposableGeos,
     disposableTexs,
+    assets,
     dispose: () => {
       for (const g of disposableGeos) g.dispose();
       for (const m of allMats) m.dispose();
@@ -1123,6 +1261,7 @@ export class MilitaryVehicle {
   readonly gunnerOpticNode = new THREE.Object3D();
 
   private cache: VehicleAssetCache;
+  private ownedGeos: THREE.BufferGeometry[] = [];
   private leftWheels: THREE.Object3D[] = [];
   private rightWheels: THREE.Object3D[] = [];
   private steerPivots: THREE.Group[] = [];
@@ -1232,7 +1371,7 @@ export class MilitaryVehicle {
     // Crisp multi-plane additive star muzzle flash
     const flashSize = this.type === 'tank' ? 2.15 : this.type === 'ifv' ? 1.08 : 0.68;
     const planeGeo = new THREE.PlaneGeometry(flashSize, flashSize);
-    cache.disposableGeos.push(planeGeo);
+    this.ownedGeos.push(planeGeo);
     const f1 = new THREE.Mesh(planeGeo, cache.muzzleFlashMat);
     const f2 = new THREE.Mesh(planeGeo, cache.muzzleFlashMat);
     f2.rotation.y = Math.PI / 2;
@@ -1249,7 +1388,7 @@ export class MilitaryVehicle {
     // Soft undercarriage ambient-occlusion contact shadow (grounds vehicle on all quality presets!)
     const shadowGeo = new THREE.PlaneGeometry(this.spec.halfW * 2.48, this.spec.halfL * 2.38);
     shadowGeo.rotateX(-Math.PI / 2);
-    cache.disposableGeos.push(shadowGeo);
+    this.ownedGeos.push(shadowGeo);
     const contactShadow = new THREE.Mesh(shadowGeo, cache.contactShadowMat);
     contactShadow.position.set(0, 0.045, 0);
     contactShadow.renderOrder = 1;
@@ -1258,6 +1397,33 @@ export class MilitaryVehicle {
 
     this.setVisualTeam(this.team);
     this.updateLightsVisual();
+  }
+
+  private addStowageGlb(
+    parent: THREE.Object3D,
+    modelId: ModelAssetId,
+    w: number,
+    h: number,
+    d: number,
+    x: number,
+    y: number,
+    z: number,
+    rotY = 0,
+    castShadow = false
+  ): boolean {
+    const fitted = this.cache.assets?.createFittedGroup(modelId, w, h, d, {
+      castShadow,
+      receiveShadow: true,
+      rotY,
+    });
+    if (!fitted) return false;
+    fitted.position.set(x, y, z);
+    // Keep external stowage out of camera self-occlusion raycasts
+    fitted.traverse((obj) => {
+      if ((obj as THREE.Mesh).isMesh) obj.raycast = () => {};
+    });
+    parent.add(fitted);
+    return true;
   }
 
   private addDynamicPart(
@@ -1273,7 +1439,7 @@ export class MilitaryVehicle {
     rotZ = 0,
     isTeamStripe = false
   ): THREE.Mesh {
-    this.cache.disposableGeos.push(geo);
+    this.ownedGeos.push(geo);
     const m = new THREE.Mesh(geo, mat);
     m.position.set(x, y, z);
     m.rotation.set(rotX, rotY, rotZ);
@@ -1354,7 +1520,7 @@ export class MilitaryVehicle {
       wb.addBox(c.rimMat, width + 0.06, radius * 0.13, radius * 0.96, 0, 0, 0);
     }
 
-    wb.flushSingleVertexColored(spinGroup, c.wheelVertexMat, castShadow, this.cache.disposableGeos);
+    wb.flushSingleVertexColored(spinGroup, c.wheelVertexMat, castShadow, this.ownedGeos);
 
     if (isLeft) this.leftWheels.push(spinGroup);
     else this.rightWheels.push(spinGroup);
@@ -1493,7 +1659,10 @@ export class MilitaryVehicle {
     hb.addBox(c.steelDarkMat, 0.08, 0.32, 0.32, -1.02, 0.84, 3.46);
     hb.addBox(c.steelDarkMat, 0.08, 0.32, 0.32, 1.02, 0.84, 3.46);
 
-    hb.flush(this.hullGroup, castShadow, c.disposableGeos);
+    hb.flush(this.hullGroup, castShadow, this.ownedGeos);
+    // Attach realistic CC0 stowage canisters on rear hull fender when assets are loaded
+    this.addStowageGlb(this.hullGroup, 'jerry_can', 0.34, 0.46, 0.22, -1.66, 1.48, 0.42, Math.PI * 0.5, false);
+    this.addStowageGlb(this.hullGroup, 'ammo_box', 0.44, 0.28, 0.3, 1.66, 1.48, 0.42, 0, false);
 
     // Dynamic lights & team identification stripes on hull
     this.headlightMeshes.push(
@@ -1617,7 +1786,7 @@ export class MilitaryVehicle {
     tb.addCyl(c.steelBrightMat, 0.024, 0.032, 0.56, 6, 0.12, 1.0, 1.22);
     tb.addCyl(c.steelDarkMat, 0.065, 0.065, 0.08, 8, 0.12, 1.28, 1.22);
 
-    tb.flush(this.turretGroup, castShadow, c.disposableGeos);
+    tb.flush(this.turretGroup, castShadow, this.ownedGeos);
 
     // Team IFF stripe on turret bustle sides
     this.addDynamicPart(this.turretGroup, new THREE.BoxGeometry(2.24, 0.16, 0.78), c.stripeNeutralMat, 0, 0.46, 1.84, false, 0, 0, 0, true);
@@ -1642,7 +1811,7 @@ export class MilitaryVehicle {
     bb.addBox(c.steelBrightMat, 0.038, 0.14, 0.04, 0, 0.15, -4.82); // MRS muzzle reference mirror
     // Coaxial 7.62mm PKTM barrel beside mantlet
     bb.addCyl(c.rubberMat, 0.036, 0.036, 1.22, 6, 0.34, -0.04, -0.82, Math.PI / 2);
-    bb.flush(this.barrelGroup, castShadow, c.disposableGeos);
+    bb.flush(this.barrelGroup, castShadow, this.ownedGeos);
 
     this.muzzleNode.position.set(0, 0, -5.06);
     this.barrelGroup.add(this.muzzleNode);
@@ -1738,7 +1907,10 @@ export class MilitaryVehicle {
       hb.addBox(c.steelBrightMat, 0.04, 0.34, 0.16, jx, 0.76, 3.4); // hydro-jet steering rudder
     }
 
-    hb.flush(this.hullGroup, castShadow, c.disposableGeos);
+    hb.flush(this.hullGroup, castShadow, this.ownedGeos);
+    // Attach realistic CC0 stowage on IFV rear deck when assets are loaded
+    this.addStowageGlb(this.hullGroup, 'jerry_can', 0.34, 0.44, 0.22, -1.16, 1.72, 2.38, 0, false);
+    this.addStowageGlb(this.hullGroup, 'ammo_box', 0.46, 0.28, 0.32, 1.12, 1.72, 2.38, 0, false);
 
     // Dynamic lights & team stripes
     this.headlightMeshes.push(
@@ -1807,7 +1979,7 @@ export class MilitaryVehicle {
         );
       }
     }
-    tb.flush(this.turretGroup, castShadow, c.disposableGeos);
+    tb.flush(this.turretGroup, castShadow, this.ownedGeos);
 
     this.addDynamicPart(this.turretGroup, new THREE.BoxGeometry(1.98, 0.16, 1.18), c.stripeNeutralMat, 0, 0.42, 0.1, false, 0, 0, 0, true);
     this.addWhipAntenna(this.turretGroup, -0.82, 0.66, 0.94, 1.48);
@@ -1825,7 +1997,7 @@ export class MilitaryVehicle {
     ab.addCyl(c.steelDarkMat, 0.115, 0.095, 0.18, 8, 0.1, -0.11, 0.8, Math.PI / 2);
     ab.addCone(c.missileTipMat, 0.084, 0.2, 8, -0.1, 0.11, -0.92, -Math.PI / 2);
     ab.addCone(c.missileTipMat, 0.084, 0.2, 8, 0.1, -0.11, -0.92, -Math.PI / 2);
-    ab.flush(atgm, castShadow, c.disposableGeos);
+    ab.flush(atgm, castShadow, this.ownedGeos);
     this.atgmPodGroup = atgm;
 
     // 3. 30mm 2A72 / 2A42 Dual-Feed Autocannon + Twin Recoil Cylinders + Cooling Shroud + Double-Baffle Brake!
@@ -1842,7 +2014,7 @@ export class MilitaryVehicle {
     bb.addBox(c.steelBrightMat, 0.19, 0.04, 0.06, 0, 0.06, -3.52);
     // Coaxial 7.62mm PKTM barrel
     bb.addCyl(c.rubberMat, 0.028, 0.028, 1.02, 6, 0.24, 0.02, -0.78, Math.PI / 2);
-    bb.flush(this.barrelGroup, castShadow, c.disposableGeos);
+    bb.flush(this.barrelGroup, castShadow, this.ownedGeos);
 
     this.muzzleNode.position.set(0, 0, -3.68);
     this.barrelGroup.add(this.muzzleNode);
@@ -1962,8 +2134,10 @@ export class MilitaryVehicle {
     hb.addCyl(c.rubberMat, 0.45, 0.45, 0.32, 12, 0.08, 1.32, 2.34, Math.PI / 2 - 0.18, 0, 0);
     hb.addCyl(c.hullDesertMat, 0.26, 0.26, 0.34, 10, 0.08, 1.32, 2.34, Math.PI / 2 - 0.18, 0, 0);
     // NATO red fuel jerrycan, strapped wooden ammo box & rolled field tarp on rear slant deck
-    hb.addBox(c.jerrycanMat, 0.28, 0.46, 0.4, -0.76, 1.56, 1.84);
-    hb.addBox(c.crateMat, 0.64, 0.38, 0.48, 0.66, 1.52, 1.78);
+    const hasGlbCan = this.addStowageGlb(this.hullGroup, 'jerry_can', 0.32, 0.46, 0.38, -0.76, 1.32, 1.84, 0.12, castShadow);
+    const hasGlbAmmo = this.addStowageGlb(this.hullGroup, 'ammo_box', 0.62, 0.36, 0.46, 0.66, 1.32, 1.78, -0.1, castShadow);
+    if (!hasGlbCan) hb.addBox(c.jerrycanMat, 0.28, 0.46, 0.4, -0.76, 1.56, 1.84);
+    if (!hasGlbAmmo) hb.addBox(c.crateMat, 0.64, 0.38, 0.48, 0.66, 1.52, 1.78);
     hb.addCyl(c.hullMat, 0.12, 0.12, 1.32, 8, 0, 1.84, 1.22, 0, 0, Math.PI / 2); // rolled desert tarp
     hb.addBox(c.steelDarkMat, 2.32, 0.22, 0.2, 0, 0.78, 2.32); // rear steel bumper
     hb.addBox(c.steelBrightMat, 0.56, 0.06, 0.16, 0, 0.78, 2.46); // rear step plate
@@ -1979,7 +2153,7 @@ export class MilitaryVehicle {
       hb.addCyl(c.steelDarkMat, 0.065, 0.065, 0.54, 6, sx * 0.96, 0.56, sz, 0, 0, Math.PI / 2);
     }
 
-    hb.flush(this.hullGroup, castShadow, c.disposableGeos);
+    hb.flush(this.hullGroup, castShadow, this.ownedGeos);
 
     // Dynamic lights & team stripes
     this.headlightMeshes.push(
@@ -2016,7 +2190,7 @@ export class MilitaryVehicle {
     tb.addBox(c.ballisticGlassMat, 0.34, 0.22, 0.04, 0.58, 0.62, -0.26, 0, -0.72, 0);
     tb.addBox(c.steelDarkMat, 0.42, 0.05, 0.07, -0.58, 0.74, -0.26, 0, 0.72, 0);
     tb.addBox(c.steelDarkMat, 0.42, 0.05, 0.07, 0.58, 0.74, -0.26, 0, -0.72, 0);
-    tb.flush(this.turretGroup, castShadow, c.disposableGeos);
+    tb.flush(this.turretGroup, castShadow, this.ownedGeos);
 
     // 3. Detailed M2HB .50cal Browning Heavy Machine Gun (receiver, ammo can, brass belt, cooling jacket, spade grips!)
     this.gunPivot.position.set(0, 0.52, -0.14);
@@ -2033,7 +2207,7 @@ export class MilitaryVehicle {
     bb.addCyl(c.hullAccentMat, 0.062, 0.068, 0.62, 10, 0, 0.02, -0.84, Math.PI / 2);
     bb.addCyl(c.steelDarkMat, 0.032, 0.042, 1.18, 8, 0, 0.02, -1.64, Math.PI / 2);
     bb.addCone(c.rubberMat, 0.052, 0.16, 8, 0, 0.02, -2.26, Math.PI / 2); // conical flash suppressor
-    bb.flush(this.barrelGroup, castShadow, c.disposableGeos);
+    bb.flush(this.barrelGroup, castShadow, this.ownedGeos);
 
     this.muzzleNode.position.set(0, 0.02, -2.38);
     this.barrelGroup.add(this.muzzleNode);
@@ -3092,7 +3266,10 @@ export class MilitaryVehicle {
   }
 
   dispose(): void {
-    // Shared materials/geometries are owned by VehicleAssetCache
+    for (let i = 0; i < this.ownedGeos.length; i++) {
+      this.ownedGeos[i].dispose();
+    }
+    this.ownedGeos.length = 0;
   }
 }
 
@@ -3378,11 +3555,11 @@ export class VehicleWreck {
     const burning = this.age < 11.5;
     const flicker = 0.72 + 0.28 * Math.sin(this.age * 18.0 + this.pos.x);
     if (burning) {
-      this.emberMat.color.setRGB(1.0 * flicker, 0.36 * flicker, 0.08 * flicker);
+      this.emberMat.color.setRGB(2.1 * flicker, 0.72 * flicker, 0.14 * flicker);
       this.emberCore.visible = true;
     } else if (this.age < 19.5) {
       const cool = 1 - (this.age - 11.5) / 8.0;
-      this.emberMat.color.setRGB(0.65 * cool, 0.14 * cool, 0.03 * cool);
+      this.emberMat.color.setRGB(1.1 * cool, 0.22 * cool, 0.04 * cool);
       this.emberCore.visible = cool > 0.08;
     } else {
       this.emberCore.visible = false;

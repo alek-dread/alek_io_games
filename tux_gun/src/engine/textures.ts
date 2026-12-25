@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import type { PbrTexturePack } from './assetLoader';
 
 function mulberry32(seed: number): () => number {
   let a = seed >>> 0;
@@ -76,6 +77,8 @@ export interface TextureLibrary {
   bulletDecal?: THREE.CanvasTexture;
   contactShadow?: THREE.CanvasTexture;
   shockRing?: THREE.CanvasTexture;
+  smokePuff?: THREE.CanvasTexture;
+  pbr?: PbrTexturePack;
   dispose: () => void;
 }
 
@@ -444,48 +447,51 @@ function createConcreteTexture(
 function createAsphaltTexture(size: number, aniso: number): THREE.CanvasTexture {
   const [c, ctx] = makeCanvas(size);
   const rand = mulberry32(303);
-  ctx.fillStyle = '#343d48';
+  ctx.fillStyle = '#3b424c';
   ctx.fillRect(0, 0, size, size);
 
-  // Subtle weathered tire-wear tonal bands
-  const wear = ctx.createLinearGradient(0, 0, size, 0);
-  wear.addColorStop(0, 'rgba(18,22,28,0.18)');
-  wear.addColorStop(0.28, 'rgba(255,255,255,0.03)');
-  wear.addColorStop(0.5, 'rgba(18,22,28,0.2)');
-  wear.addColorStop(0.75, 'rgba(255,255,255,0.03)');
-  wear.addColorStop(1, 'rgba(18,22,28,0.18)');
-  ctx.fillStyle = wear;
-  ctx.fillRect(0, 0, size, size);
+  // Subtle isotropic asphalt patches (no repeating directional stripes!)
+  for (let i = 0; i < 42; i++) {
+    const x = rand() * size;
+    const y = rand() * size;
+    const r = size * (0.06 + rand() * 0.14);
+    const g = ctx.createRadialGradient(x, y, 1, x, y, r);
+    const bright = rand() > 0.5;
+    g.addColorStop(0, bright ? 'rgba(92,102,114,0.14)' : 'rgba(20,24,30,0.16)');
+    g.addColorStop(1, 'rgba(59,66,76,0)');
+    ctx.fillStyle = g;
+    for (const ox of [-size, 0, size]) {
+      for (const oy of [-size, 0, size]) {
+        ctx.beginPath();
+        ctx.arc(x + ox, y + oy, r, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+  }
 
-  // Crisp crushed mineral aggregate speckles
+  // Fine crushed mineral aggregate speckles
   for (let i = 0; i < size * 18; i++) {
     const x = rand() * size;
     const y = rand() * size;
-    const shade = 36 + Math.floor(rand() * 54);
-    ctx.fillStyle = `rgba(${shade},${shade + 4},${shade + 10},0.52)`;
+    const shade = 44 + Math.floor(rand() * 48);
+    ctx.fillStyle = `rgba(${shade},${shade + 3},${shade + 7},0.46)`;
     ctx.fillRect(x, y, 2, 2);
   }
 
-  // Tar-sealed cracks with darker glossy seam & bright crumbled edge
-  for (let i = 0; i < 8; i++) {
+  // Tar-sealed hairline cracks
+  for (let i = 0; i < 6; i++) {
     let cx = rand() * size;
     let cy = rand() * size;
-    ctx.strokeStyle = 'rgba(12,15,20,0.52)';
-    ctx.lineWidth = Math.max(1.5, size / 140);
+    ctx.strokeStyle = 'rgba(14,17,22,0.42)';
+    ctx.lineWidth = Math.max(1.2, size / 160);
     ctx.beginPath();
     ctx.moveTo(cx, cy);
-    for (let s = 0; s < 6; s++) {
-      cx += (rand() - 0.5) * size * 0.16;
-      cy += (rand() - 0.5) * size * 0.16;
+    for (let s = 0; s < 5; s++) {
+      cx += (rand() - 0.5) * size * 0.14;
+      cy += (rand() - 0.5) * size * 0.14;
       ctx.lineTo(cx, cy);
     }
     ctx.stroke();
-  }
-
-  // Light frost/dust patches on weathered tarmac
-  for (let i = 0; i < 36; i++) {
-    ctx.fillStyle = 'rgba(218,232,246,0.12)';
-    ctx.fillRect(rand() * size, rand() * size, 6 + rand() * 24, 3 + rand() * 8);
   }
 
   return finishTexture(c, 4, 4, aniso);
@@ -1172,6 +1178,40 @@ function createShockRingTexture(): THREE.CanvasTexture {
   return finishTexture(c, 1, 1, 1, true, true);
 }
 
+function createSmokePuffTexture(): THREE.CanvasTexture {
+  const size = 128;
+  const [c, ctx] = makeCanvas(size);
+  const rand = mulberry32(4242);
+  ctx.clearRect(0, 0, size, size);
+
+  // Multi-lobe billowy volumetric smoke cloud with soft top-lit shading & wispy alpha edges
+  const lobes: Array<[number, number, number, number]> = [
+    [0.5, 0.5, 0.34, 0.72],
+    [0.37, 0.44, 0.25, 0.56],
+    [0.64, 0.46, 0.24, 0.54],
+    [0.48, 0.35, 0.23, 0.6],
+    [0.44, 0.62, 0.24, 0.48],
+    [0.6, 0.6, 0.22, 0.44],
+    [0.34, 0.56, 0.19, 0.4],
+  ];
+  for (const [lx, ly, lr, alpha] of lobes) {
+    const x = lx * size + (rand() - 0.5) * 4;
+    const y = ly * size + (rand() - 0.5) * 4;
+    const r = lr * size;
+    const topShade = Math.round(255 - (ly - 0.3) * 85);
+    const g = ctx.createRadialGradient(x - r * 0.15, y - r * 0.18, r * 0.05, x, y, r);
+    g.addColorStop(0, `rgba(${topShade},${topShade},${Math.min(255, topShade + 6)},${alpha})`);
+    g.addColorStop(0.55, `rgba(${Math.max(150, topShade - 28)},${Math.max(150, topShade - 26)},${Math.max(156, topShade - 20)},${alpha * 0.55})`);
+    g.addColorStop(1, 'rgba(180,185,195,0)');
+    ctx.fillStyle = g;
+    ctx.beginPath();
+    ctx.arc(x, y, r, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  return finishTexture(c, 1, 1, 2, true, true);
+}
+
 export function createTextureLibrary(size: number, maxAnisotropy: number): TextureLibrary {
   const aniso = Math.min(4, Math.max(1, maxAnisotropy));
   const texSize = Math.max(128, Math.min(512, size));
@@ -1204,6 +1244,7 @@ export function createTextureLibrary(size: number, maxAnisotropy: number): Textu
   const bulletDecal = createBulletDecalTexture();
   const contactShadow = createContactShadowTexture();
   const shockRing = createShockRingTexture();
+  const smokePuff = createSmokePuffTexture();
 
   const all = [
     snowGround,
@@ -1234,6 +1275,7 @@ export function createTextureLibrary(size: number, maxAnisotropy: number): Textu
     bulletDecal,
     contactShadow,
     shockRing,
+    smokePuff,
   ];
 
   return {
@@ -1265,6 +1307,7 @@ export function createTextureLibrary(size: number, maxAnisotropy: number): Textu
     bulletDecal,
     contactShadow,
     shockRing,
+    smokePuff,
     dispose: () => {
       for (const t of all) t.dispose();
     },

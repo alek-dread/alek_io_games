@@ -15,6 +15,8 @@ import type {
 import { CLASS_IDS, CLASSES, QUALITY_PRESETS, WEAPONS } from '../config/weapons';
 import { getClassText, getFlagName, getVehicleText, setLanguage, t } from '../i18n';
 import { createTextureLibrary, type TextureLibrary } from '../engine/textures';
+import { AssetBank } from '../engine/assetLoader';
+import { PostProcessPipeline } from '../engine/postProcessing';
 import { buildMapById, type BuiltMap } from '../world/mapBuilder';
 import { createTuxAssetCache, raycastTuxHitbox, type TuxAssetCache } from '../entities/tuxModel';
 import {
@@ -119,8 +121,10 @@ export class TuxGunEngine {
   readonly sound = new SoundEngine();
   readonly player = new PlayerController();
   readonly net: P2PNetworkManager;
+  readonly assets = new AssetBank();
 
   private textures: TextureLibrary;
+  private postProcess: PostProcessPipeline;
   private map: BuiltMap;
   private tuxCache: TuxAssetCache;
   private vehicleCache: VehicleAssetCache;
@@ -129,6 +133,22 @@ export class TuxGunEngine {
   private sunLight: THREE.DirectionalLight;
   private hemiLight: THREE.HemisphereLight;
   private fog: THREE.FogExp2;
+  private assetsReadyPromise: Promise<void>;
+  private disposed = false;
+  private sunDir = new THREE.Vector3(78, 92, -68).normalize();
+  private shadowRight = new THREE.Vector3();
+  private shadowUp = new THREE.Vector3();
+  private shadowFocus = new THREE.Vector3();
+  private shadowCamFwd = new THREE.Vector3();
+  private lastShadowSpan = 0;
+
+  // Non-vsync-capped CPU frame timing & real scene render telemetry
+  lastUpdateMs = 0;
+  lastRenderMs = 0;
+  avgUpdateMs = 0;
+  avgRenderMs = 0;
+  lastSceneCalls = 0;
+  lastSceneTriangles = 0;
 
   settings: GameSettings;
   private callbacks: GameEngineCallbacks;
@@ -247,10 +267,11 @@ export class TuxGunEngine {
     });
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, q.dprCap));
     this.renderer.setSize(window.innerWidth, window.innerHeight, false);
+    this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.shadowMap.enabled = q.shadows;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.06;
+    this.renderer.toneMappingExposure = 1.04;
 
     this.scene = new THREE.Scene();
     this.scene.background = new THREE.Color(0xcde2f2);
@@ -265,6 +286,8 @@ export class TuxGunEngine {
     );
     this.scene.add(this.camera);
 
+    this.postProcess = new PostProcessPipeline(this.renderer, this.scene, this.camera);
+
     this.hemiLight = new THREE.HemisphereLight(0xbbe0ff, 0x627385, 0.92);
     this.scene.add(this.hemiLight);
 
@@ -272,32 +295,40 @@ export class TuxGunEngine {
     this.sunLight.position.set(78, 92, -68);
     this.sunLight.castShadow = q.shadows;
     this.sunLight.shadow.mapSize.set(q.shadowMapSize, q.shadowMapSize);
-    this.sunLight.shadow.camera.near = 20;
+    this.sunLight.shadow.camera.near = 10;
     this.sunLight.shadow.camera.far = 290;
     const d = 128;
     this.sunLight.shadow.camera.left = -d;
     this.sunLight.shadow.camera.right = d;
     this.sunLight.shadow.camera.top = d;
     this.sunLight.shadow.camera.bottom = -d;
-    this.sunLight.shadow.bias = -0.0005;
-    this.sunLight.shadow.normalBias = 0.045;
+    this.sunLight.shadow.bias = -0.00035;
+    this.sunLight.shadow.normalBias = 0.032;
     this.scene.add(this.sunLight);
+    this.scene.add(this.sunLight.target);
 
-    this.textures = createTextureLibrary(q.textureSize, this.renderer.capabilities.getMaxAnisotropy());
-    this.vehicleCache = createVehicleAssetCache(this.textures);
-    this.map = buildMapById(this.settings.mapId ?? 'outpost_kernel', this.textures, q.shadows);
+    const maxAniso = this.renderer.capabilities.getMaxAnisotropy();
+    this.textures = createTextureLibrary(q.textureSize, maxAniso);
+    this.vehicleCache = createVehicleAssetCache(this.textures, this.assets);
+    this.map = buildMapById(this.settings.mapId ?? 'outpost_kernel', this.textures, q.shadows, this.assets);
     this.scene.add(this.map.root);
 
-    this.tuxCache = createTuxAssetCache(this.textures);
-    this.viewModel = new WeaponViewModel(this.textures);
+    this.tuxCache = createTuxAssetCache(this.textures, this.assets);
+    this.viewModel = new WeaponViewModel(this.textures, this.assets);
     this.viewModel.setTeam(this.player.team);
-    this.viewModel.setLightsEnabled(this.settings.quality === 'medium' || this.settings.quality === 'high');
+    const dynamicLights = this.settings.quality === 'medium' || this.settings.quality === 'high';
+    this.viewModel.setLightsEnabled(dynamicLights);
     this.camera.add(this.viewModel.root);
 
-    this.effects = new EffectsManager(this.textures, q);
+    this.effects = new EffectsManager(this.textures, q, this.assets);
+    this.effects.setDynamicLightsEnabled(dynamicLights);
     this.scene.add(this.effects.root);
+    this.postProcess.configure(this.settings.quality, this.map.mapId, window.innerWidth, window.innerHeight);
     this.applyMapAtmosphere();
     this.spawnMapVehicles();
+
+    // Preload CC0 polygonal GLBs, Poly Haven PBR maps & HDRI sky reflections asynchronously
+    this.assetsReadyPromise = this.initVisualAssets(maxAniso);
 
     this.net = new P2PNetworkManager({
       onStatusChange: (status, _role, _code, error) => {
@@ -360,27 +391,236 @@ export class TuxGunEngine {
     return this.map;
   }
 
+  whenAssetsReady(): Promise<void> {
+    return this.assetsReadyPromise;
+  }
+
+  private async initVisualAssets(maxAniso: number): Promise<void> {
+    try {
+      await Promise.all([
+        this.assets.preloadAll(maxAniso),
+        this.assets.loadEnvironment(this.renderer, this.map.mapId),
+      ]);
+      if (this.disposed) return;
+
+      this.textures.pbr = this.assets.pbr;
+      await this.applyMapEnvironment(this.map.mapId);
+      if (this.disposed) return;
+
+      this.upgradeSceneWithLoadedAssets();
+    } catch (err) {
+      console.warn('[TuxGunEngine] Visual asset preload warning:', err);
+    }
+  }
+
+  private async applyMapEnvironment(mapId: MapId): Promise<void> {
+    const env = await this.assets.loadEnvironment(this.renderer, mapId);
+    if (this.disposed) return;
+    if (env) {
+      this.scene.environment = env.envMap;
+      this.scene.environmentIntensity = mapId === 'iron_basin' ? 0.94 : 1.02;
+      this.applyMapAtmosphere();
+    }
+  }
+
+  private upgradeSceneWithLoadedAssets(): void {
+    const q = QUALITY_PRESETS[this.settings.quality];
+    const currentMapId = this.map.mapId;
+    const dynamicLights = this.settings.quality === 'medium' || this.settings.quality === 'high';
+
+    // 1. Rebuild map geometry & instanced props with loaded CC0 GLBs + Poly Haven PBR maps
+    this.scene.remove(this.map.root);
+    this.map.dispose();
+    this.map = buildMapById(currentMapId, this.textures, q.shadows, this.assets);
+    this.scene.add(this.map.root);
+    for (const f of this.flags) {
+      this.map.updateFlagVisual(f.id, f.owner, f.progress, f.contested);
+    }
+    this.applyMapAtmosphere();
+
+    // 2. Rebuild vehicle cache with Poly Haven PBR armor maps + GLB stowage (only when no active driver mid-drive)
+    const oldVehicleCache = this.vehicleCache;
+    this.vehicleCache = createVehicleAssetCache(this.textures, this.assets);
+    if (!this.playerVehicle && this.state === 'menu') {
+      this.spawnMapVehicles();
+    } else {
+      // Preserve live match vehicle transforms/HP while upgrading meshes seamlessly!
+      const saved = this.vehicles.map((v) => ({
+        pos: v.pos.clone(),
+        yaw: v.yaw,
+        turretYaw: v.turretYaw,
+        turretPitch: v.turretPitch,
+        hp: v.hp,
+        alive: v.alive,
+        team: v.team,
+        driverId: v.driverId,
+        driverName: v.driverName,
+        driverIsBot: v.driverIsBot,
+        isPlayerVeh: this.playerVehicle === v,
+      }));
+      this.clearVehicles();
+      this.spawnMapVehicles();
+      for (let i = 0; i < Math.min(saved.length, this.vehicles.length); i++) {
+        const s = saved[i];
+        const v = this.vehicles[i];
+        v.pos.copy(s.pos);
+        v.yaw = s.yaw;
+        v.turretYaw = s.turretYaw;
+        v.turretPitch = s.turretPitch;
+        v.hp = s.hp;
+        v.alive = s.alive;
+        v.root.visible = s.alive;
+        v.setVisualTeam(s.team);
+        if (s.driverId) v.board(s.driverId, s.driverName, s.team ?? 'blue', s.driverIsBot);
+        if (s.isPlayerVeh) this.playerVehicle = v;
+        v.syncTransforms();
+      }
+    }
+    oldVehicleCache.dispose();
+
+    // 3. Rebuild Tux soldier cache with PBR materials + CC0 tactical headgear/backpacks
+    const oldTuxCache = this.tuxCache;
+    this.tuxCache = createTuxAssetCache(this.textures, this.assets);
+    if (this.bots.length > 0 && !this.net.isClient) {
+      const savedBots = this.bots.map((b) => ({
+        pos: b.pos.clone(),
+        yaw: b.yaw,
+        hp: b.hp,
+        alive: b.alive,
+        kills: b.kills,
+        deaths: b.deaths,
+        score: b.score,
+        vehicleId: b.vehicleId,
+      }));
+      this.rebuildBots();
+      for (let i = 0; i < Math.min(savedBots.length, this.bots.length); i++) {
+        const s = savedBots[i];
+        const b = this.bots[i];
+        b.pos.copy(s.pos);
+        b.yaw = s.yaw;
+        b.hp = s.hp;
+        b.alive = s.alive;
+        b.kills = s.kills;
+        b.deaths = s.deaths;
+        b.score = s.score;
+        b.vehicleId = s.vehicleId;
+        b.rig.root.position.copy(s.pos);
+        b.rig.root.rotation.y = s.yaw;
+        b.rig.root.visible = s.alive && s.vehicleId === null;
+      }
+    }
+    oldTuxCache.dispose();
+
+    // 4. Rebuild first-person WeaponViewModel with Poly Haven normal maps + CC0 combat_knife
+    const wasVisible = this.viewModel.root.visible;
+    const prevSlot3 = this.viewModel.getActiveSlot3Id();
+    this.camera.remove(this.viewModel.root);
+    this.viewModel.dispose();
+    this.viewModel = new WeaponViewModel(this.textures, this.assets);
+    this.viewModel.setTeam(this.player.team);
+    this.viewModel.setLightsEnabled(dynamicLights);
+    if (prevSlot3) {
+      this.viewModel.setSlot3(prevSlot3, true);
+    } else {
+      this.viewModel.setWeapon(this.player.currentAmmo.id, true);
+    }
+    this.viewModel.root.visible = wasVisible;
+    this.camera.add(this.viewModel.root);
+
+    // 5. Rebuild EffectsManager with CC0 med_kit & ammo_box deployables
+    this.scene.remove(this.effects.root);
+    this.effects.dispose();
+    this.effects = new EffectsManager(this.textures, q, this.assets);
+    this.effects.setDynamicLightsEnabled(dynamicLights);
+    this.effects.setWeatherKind(this.map.atmosphere.weatherKind);
+    this.scene.add(this.effects.root);
+
+    this.callbacks.onMapChanged?.(this.map);
+  }
+
   private applyMapAtmosphere(): void {
     const q = QUALITY_PRESETS[this.settings.quality];
     const atm = this.map.atmosphere;
+    const hasEnv = Boolean(this.scene.environment);
     this.scene.background = new THREE.Color(atm.bgColor);
     this.fog.color.setHex(atm.fogColor);
     this.fog.density = q.fogDensity * atm.fogDensityMult;
     this.hemiLight.color.setHex(atm.hemiSky);
     this.hemiLight.groundColor.setHex(atm.hemiGround);
-    this.hemiLight.intensity = atm.hemiIntensity * 1.12;
+    // Balance ambient fill + HDRI environment IBL so shadows stay deep & readable without black crushing!
+    this.hemiLight.intensity = hasEnv ? atm.hemiIntensity * 0.78 : atm.hemiIntensity * 1.12;
     this.sunLight.color.setHex(atm.sunColor);
-    this.sunLight.intensity = atm.sunIntensity;
-    const d = atm.shadowSpan;
-    this.sunLight.shadow.camera.left = -d;
-    this.sunLight.shadow.camera.right = d;
-    this.sunLight.shadow.camera.top = d;
-    this.sunLight.shadow.camera.bottom = -d;
-    this.sunLight.shadow.camera.far = Math.max(290, d * 2.4);
-    this.sunLight.shadow.camera.updateProjectionMatrix();
-    this.camera.far = Math.max(q.drawDistance, this.map.mapId === 'iron_basin' ? 620 : q.drawDistance);
+    this.sunLight.intensity = hasEnv ? atm.sunIntensity * 1.24 : atm.sunIntensity;
+    if (this.map.mapId === 'iron_basin') {
+      this.sunDir.set(82, 98, -62).normalize();
+    } else {
+      this.sunDir.set(78, 92, -68).normalize();
+    }
+    this.lastShadowSpan = 0; // force shadow frustum refresh
+    this.updateSunShadowFrustum();
+    this.camera.far = Math.max(q.drawDistance, this.map.mapId === 'iron_basin' ? 920 : 720);
     this.camera.updateProjectionMatrix();
     this.effects.setWeatherKind(atm.weatherKind);
+    this.postProcess.applyMapGrade(this.map.mapId);
+  }
+
+  /**
+   * Dynamic Camera-Following Texel-Snapped Sun Shadow Frustum:
+   * - Wide map coverage during aerial menu orbit
+   * - Tight high-density frustum (56m on High -> ~5.5cm/texel!) around the player during gameplay,
+   *   snapped to light-space texel increments to completely eliminate shadow edge shimmering!
+   */
+  private updateSunShadowFrustum(): void {
+    if (!this.sunLight.castShadow) return;
+    const q = QUALITY_PRESETS[this.settings.quality];
+    const isMenu = this.state === 'menu';
+    const span = isMenu
+      ? this.map.atmosphere.shadowSpan
+      : this.settings.quality === 'high'
+        ? 58
+        : 78;
+
+    if (span !== this.lastShadowSpan) {
+      this.lastShadowSpan = span;
+      this.sunLight.shadow.camera.left = -span;
+      this.sunLight.shadow.camera.right = span;
+      this.sunLight.shadow.camera.top = span;
+      this.sunLight.shadow.camera.bottom = -span;
+      this.sunLight.shadow.camera.near = 10;
+      this.sunLight.shadow.camera.far = isMenu ? Math.max(290, span * 2.5) : 230;
+      this.sunLight.shadow.camera.updateProjectionMatrix();
+    }
+
+    if (isMenu) {
+      this.shadowFocus.set(0, 0, 0);
+    } else {
+      this.camera.getWorldDirection(this.shadowCamFwd);
+      this.shadowCamFwd.y = 0;
+      if (this.shadowCamFwd.lengthSq() > 0.001) this.shadowCamFwd.normalize();
+      else this.shadowCamFwd.set(0, 0, -1);
+
+      const lead = this.playerVehicle ? 26 : 18;
+      this.shadowFocus.copy(this.camera.position).addScaledVector(this.shadowCamFwd, lead);
+      this.shadowFocus.y = Math.max(0, this.camera.position.y - 2);
+
+      // Snap focus to shadow-map texel grid in sun-light basis to prevent shimmering while walking/turning!
+      this.shadowRight.crossVectors(this.sunDir, THREE.Object3D.DEFAULT_UP).normalize();
+      this.shadowUp.crossVectors(this.shadowRight, this.sunDir).normalize();
+      const texelSize = (span * 2) / Math.max(256, q.shadowMapSize);
+      const projX = Math.round(this.shadowFocus.dot(this.shadowRight) / texelSize) * texelSize;
+      const projY = Math.round(this.shadowFocus.dot(this.shadowUp) / texelSize) * texelSize;
+      const projZ = this.shadowFocus.dot(this.sunDir);
+      this.shadowFocus
+        .set(0, 0, 0)
+        .addScaledVector(this.shadowRight, projX)
+        .addScaledVector(this.shadowUp, projY)
+        .addScaledVector(this.sunDir, projZ);
+    }
+
+    const sunDist = isMenu ? Math.max(120, span * 0.95) : 110;
+    this.sunLight.target.position.copy(this.shadowFocus);
+    this.sunLight.target.updateMatrixWorld();
+    this.sunLight.position.copy(this.shadowFocus).addScaledVector(this.sunDir, sunDist);
   }
 
   private clearVehicles(): void {
@@ -432,15 +672,14 @@ export class TuxGunEngine {
     const q = QUALITY_PRESETS[this.settings.quality];
     this.clearVehicles();
     this.scene.remove(this.map.root);
-    this.clearVehicles();
-    this.vehicleCache.dispose();
     this.map.dispose();
 
-    this.map = buildMapById(mapId, this.textures, q.shadows);
+    this.map = buildMapById(mapId, this.textures, q.shadows, this.assets);
     this.scene.add(this.map.root);
     this.resetFlags();
     this.applyMapAtmosphere();
     this.spawnMapVehicles();
+    void this.applyMapEnvironment(mapId);
     this.callbacks.onMapChanged?.(this.map);
   }
 
@@ -883,10 +1122,15 @@ export class TuxGunEngine {
       r.setCastShadow(q.shadows);
     }
     this.fog.density = q.fogDensity * this.map.atmosphere.fogDensityMult;
-    this.camera.far = Math.max(q.drawDistance, this.map.mapId === 'iron_basin' ? 620 : q.drawDistance);
+    this.camera.far = Math.max(q.drawDistance, this.map.mapId === 'iron_basin' ? 920 : 720);
     this.camera.updateProjectionMatrix();
-    this.viewModel.setLightsEnabled(preset === 'medium' || preset === 'high');
+    const dynamicLights = preset === 'medium' || preset === 'high';
+    this.viewModel.setLightsEnabled(dynamicLights);
+    this.effects.setDynamicLightsEnabled(dynamicLights);
     this.effects.applyQuality(q);
+    this.postProcess.configure(preset, this.map.mapId, window.innerWidth, window.innerHeight);
+    this.lastShadowSpan = 0;
+    this.updateSunShadowFrustum();
   }
 
   toggleFreeRoamBots(): boolean {
@@ -3754,6 +3998,8 @@ export class TuxGunEngine {
       this.fpsFrames = 0;
     }
 
+    const tFrameStart = performance.now();
+    this.assets.windUniforms.uWindTime.value = this.elapsed;
     this.map.update(dt, this.elapsed);
 
     if (this.state === 'menu') {
@@ -3767,7 +4013,16 @@ export class TuxGunEngine {
         Math.sin(this.menuOrbitAngle) * r
       );
       this.camera.lookAt(0, 4, 0);
-      this.renderer.render(this.scene, this.camera);
+      this.updateSunShadowFrustum();
+      const tRenderStart = performance.now();
+      this.postProcess.render();
+      const tRenderEnd = performance.now();
+      this.lastSceneCalls = this.postProcess.lastSceneCalls;
+      this.lastSceneTriangles = this.postProcess.lastSceneTriangles;
+      this.lastUpdateMs = tRenderStart - tFrameStart;
+      this.lastRenderMs = tRenderEnd - tRenderStart;
+      this.avgUpdateMs = this.avgUpdateMs * 0.9 + this.lastUpdateMs * 0.1;
+      this.avgRenderMs = this.avgRenderMs * 0.9 + this.lastRenderMs * 0.1;
       return;
     }
 
@@ -3776,7 +4031,16 @@ export class TuxGunEngine {
       this.stepGameplay(dt);
     }
 
-    this.renderer.render(this.scene, this.camera);
+    this.updateSunShadowFrustum();
+    const tRenderStart = performance.now();
+    this.postProcess.render();
+    const tRenderEnd = performance.now();
+    this.lastSceneCalls = this.postProcess.lastSceneCalls;
+    this.lastSceneTriangles = this.postProcess.lastSceneTriangles;
+    this.lastUpdateMs = tRenderStart - tFrameStart;
+    this.lastRenderMs = tRenderEnd - tRenderStart;
+    this.avgUpdateMs = this.avgUpdateMs * 0.9 + this.lastUpdateMs * 0.1;
+    this.avgRenderMs = this.avgRenderMs * 0.9 + this.lastRenderMs * 0.1;
 
     this.hudEmitAccum += dt;
     if (this.hudEmitAccum >= 0.042 && (this.state === 'playing' || this.state === 'paused')) {
@@ -4274,7 +4538,8 @@ export class TuxGunEngine {
           if (kind === 'c4') this.sound.playC4Stick();
           else this.sound.playKnifeImpact(surface === 'metal');
         }
-      }
+      },
+      this.camera.quaternion
     );
     this.effects.syncAttachedDeployables(this.vehicles);
     this.updateDeployables(dt);
@@ -4625,6 +4890,7 @@ export class TuxGunEngine {
     this.camera.updateProjectionMatrix();
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, q.dprCap));
     this.renderer.setSize(window.innerWidth, window.innerHeight, false);
+    this.postProcess.resize(window.innerWidth, window.innerHeight);
   };
 
   private onKeyDown = (e: KeyboardEvent) => {
@@ -5791,6 +6057,7 @@ export class TuxGunEngine {
   }
 
   dispose(): void {
+    this.disposed = true;
     cancelAnimationFrame(this.rafId);
     this.net.disconnect(false);
     this.clearRemoteSoldiers();
@@ -5812,6 +6079,8 @@ export class TuxGunEngine {
     this.sound.dispose();
     this.effects.dispose();
     this.textures.dispose();
+    this.postProcess.dispose();
+    this.assets.dispose();
     this.renderer.dispose();
   }
 }

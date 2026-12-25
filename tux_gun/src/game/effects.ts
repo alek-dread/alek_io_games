@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import type { QualityConfig, Team } from '../types';
 import type { CollisionWorld } from '../engine/collision';
 import type { TextureLibrary } from '../engine/textures';
+import type { AssetBank } from '../engine/assetLoader';
 
 interface Tracer {
   active: boolean;
@@ -22,7 +23,18 @@ interface Particle {
   maxLife: number;
   size: number;
   gravity: number;
+  rot: number;
+  rotSpeed: number;
+  expand: boolean;
+  drag: number;
   color: THREE.Color;
+}
+
+interface BlastLight {
+  light: THREE.PointLight;
+  age: number;
+  maxAge: number;
+  peakIntensity: number;
 }
 
 interface ShellCasing {
@@ -105,10 +117,40 @@ export interface ActiveDeployable {
 const MAX_TRACERS = 44;
 const MAX_SHELLS = 28;
 const MAX_PARTICLES_CAP = 180;
+const MAX_ADD_PARTICLES_CAP = 96;
 const MAX_DECALS_CAP = 120;
+const MAX_BLAST_LIGHTS = 3;
+
+function attachInstancedAlphaShader(mat: THREE.MeshBasicMaterial, cacheTag: string): void {
+  mat.onBeforeCompile = (shader) => {
+    shader.vertexShader = shader.vertexShader.replace(
+      '#include <common>',
+      `#include <common>
+      attribute float aAlpha;
+      varying float vInstAlpha;`
+    );
+    shader.vertexShader = shader.vertexShader.replace(
+      '#include <begin_vertex>',
+      `#include <begin_vertex>
+      vInstAlpha = aAlpha;`
+    );
+    shader.fragmentShader = shader.fragmentShader.replace(
+      '#include <common>',
+      `#include <common>
+      varying float vInstAlpha;`
+    );
+    shader.fragmentShader = shader.fragmentShader.replace(
+      '#include <dithering_fragment>',
+      `gl_FragColor.a *= vInstAlpha;
+      #include <dithering_fragment>`
+    );
+  };
+  mat.customProgramCacheKey = () => cacheTag;
+}
 
 /**
- * Pooled InstancedMesh VFX system: zero garbage collection allocations during firefights!
+ * Pooled InstancedMesh VFX system: soft camera-facing volumetric smoke/dust & HDR additive fire/spark billboards,
+ * luminous tracers, dynamic blast point lights, PBR/GLB deployables — zero GC allocations during firefights!
  */
 export class EffectsManager {
   readonly root = new THREE.Group();
@@ -117,8 +159,19 @@ export class EffectsManager {
   private tracers: Tracer[] = [];
 
   private particleMesh: THREE.InstancedMesh;
+  private particleAlphas: Float32Array;
+  private particleAlphaAttr: THREE.InstancedBufferAttribute;
   private particles: Particle[] = [];
   private particleLimit = 110;
+
+  private addParticleMesh: THREE.InstancedMesh;
+  private addParticleAlphas: Float32Array;
+  private addParticleAlphaAttr: THREE.InstancedBufferAttribute;
+  private addParticles: Particle[] = [];
+  private addParticleLimit = 64;
+
+  private blastLights: BlastLight[] = [];
+  private dynamicLightsEnabled = true;
 
   private shellMesh: THREE.InstancedMesh;
   private shells: ShellCasing[] = [];
@@ -137,11 +190,11 @@ export class EffectsManager {
   private stuckProps: Array<{ obj: THREE.Object3D; ttl: number }> = [];
   private nextDeployableId = 1;
   private grenadeGeo: THREE.SphereGeometry;
-  private grenadeMat: THREE.MeshLambertMaterial;
-  private ubglMat: THREE.MeshLambertMaterial;
-  private rpgMat: THREE.MeshLambertMaterial;
-  private c4FlyMat: THREE.MeshLambertMaterial;
-  private knifeMat: THREE.MeshLambertMaterial;
+  private grenadeMat: THREE.MeshStandardMaterial;
+  private ubglMat: THREE.MeshStandardMaterial;
+  private rpgMat: THREE.MeshStandardMaterial;
+  private c4FlyMat: THREE.MeshStandardMaterial;
+  private knifeMat: THREE.MeshStandardMaterial;
   private airstrikeMat: THREE.MeshBasicMaterial;
   private deployGeos: THREE.BufferGeometry[] = [];
   private deployMats: THREE.Material[] = [];
@@ -155,21 +208,32 @@ export class EffectsManager {
 
   private dummy = new THREE.Object3D();
   private tmpQuat = new THREE.Quaternion();
+  private tmpRollQuat = new THREE.Quaternion();
   private tmpVec = new THREE.Vector3();
   private tmpVel = new THREE.Vector3();
   private readonly unitZ = new THREE.Vector3(0, 0, 1);
   private readonly unitY = new THREE.Vector3(0, 1, 0);
 
   private textures: TextureLibrary;
+  private assets?: AssetBank;
 
-  constructor(textures: TextureLibrary, quality: QualityConfig) {
+  constructor(textures: TextureLibrary, quality: QualityConfig, assets?: AssetBank) {
     this.textures = textures;
+    this.assets = assets;
     this.particleLimit = Math.min(MAX_PARTICLES_CAP, quality.maxParticles);
+    this.addParticleLimit = Math.min(MAX_ADD_PARTICLES_CAP, Math.round(quality.maxParticles * 0.58));
     this.decalLimit = Math.min(MAX_DECALS_CAP, quality.maxDecals);
 
-    // 1. Pooled Bullet Tracers (1 draw call!)
-    const tracerGeo = new THREE.BoxGeometry(0.045, 0.045, 3.2);
-    const tracerMat = new THREE.MeshBasicMaterial({ color: 0xffffff });
+    // 1. Pooled Luminous HDR Bullet Tracers (1 draw call!)
+    const tracerGeo = new THREE.BoxGeometry(0.036, 0.036, 3.6);
+    const tracerMat = new THREE.MeshBasicMaterial({
+      color: 0xffffff,
+      transparent: true,
+      opacity: 0.92,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+      toneMapped: false,
+    });
     this.tracerMesh = new THREE.InstancedMesh(tracerGeo, tracerMat, MAX_TRACERS);
     this.tracerMesh.frustumCulled = false;
     this.tracerMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
@@ -188,11 +252,23 @@ export class EffectsManager {
     }
     this.root.add(this.tracerMesh);
 
-    // 2. Pooled Multi-purpose Particles (Feathers, Sparks, Snow Puffs, Explosion Fire/Smoke — 1 draw call, 20 tris/puff!)
-    const partGeo = new THREE.IcosahedronGeometry(0.16, 0);
-    const partMat = new THREE.MeshBasicMaterial({ color: 0xffffff });
+    // 2A. Pooled Soft Volumetric Smoke / Dust / Snow / Feather Billboards (1 draw call!)
+    const partGeo = new THREE.PlaneGeometry(0.62, 0.62);
+    this.particleAlphas = new Float32Array(MAX_PARTICLES_CAP);
+    this.particleAlphaAttr = new THREE.InstancedBufferAttribute(this.particleAlphas, 1);
+    this.particleAlphaAttr.setUsage(THREE.DynamicDrawUsage);
+    partGeo.setAttribute('aAlpha', this.particleAlphaAttr);
+    const partMat = new THREE.MeshBasicMaterial({
+      map: textures.smokePuff ?? textures.softParticle,
+      color: 0xffffff,
+      transparent: true,
+      opacity: 0.84,
+      depthWrite: false,
+    });
+    attachInstancedAlphaShader(partMat, 'vfx_alpha_smoke');
     this.particleMesh = new THREE.InstancedMesh(partGeo, partMat, MAX_PARTICLES_CAP);
     this.particleMesh.frustumCulled = false;
+    this.particleMesh.renderOrder = 2;
     this.particleMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
     for (let i = 0; i < MAX_PARTICLES_CAP; i++) {
       this.particles.push({
@@ -203,16 +279,74 @@ export class EffectsManager {
         maxLife: 1,
         size: 1,
         gravity: 9.8,
+        rot: 0,
+        rotSpeed: 0,
+        expand: false,
+        drag: 0,
         color: new THREE.Color(0xffffff),
       });
+      this.particleAlphas[i] = 0;
       this.hideInstance(this.particleMesh, i);
     }
     this.root.add(this.particleMesh);
 
-    // 3. Pooled Brass Shell Casings (1 draw call!)
+    // 2B. Pooled HDR Additive Fire / Spark / Muzzle Blast Billboards (1 draw call, triggers real bloom!)
+    const addPartGeo = new THREE.PlaneGeometry(0.56, 0.56);
+    this.addParticleAlphas = new Float32Array(MAX_ADD_PARTICLES_CAP);
+    this.addParticleAlphaAttr = new THREE.InstancedBufferAttribute(this.addParticleAlphas, 1);
+    this.addParticleAlphaAttr.setUsage(THREE.DynamicDrawUsage);
+    addPartGeo.setAttribute('aAlpha', this.addParticleAlphaAttr);
+    const addPartMat = new THREE.MeshBasicMaterial({
+      map: textures.softParticle,
+      color: 0xffffff,
+      transparent: true,
+      opacity: 0.95,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+      toneMapped: false,
+    });
+    attachInstancedAlphaShader(addPartMat, 'vfx_alpha_add');
+    this.addParticleMesh = new THREE.InstancedMesh(addPartGeo, addPartMat, MAX_ADD_PARTICLES_CAP);
+    this.addParticleMesh.frustumCulled = false;
+    this.addParticleMesh.renderOrder = 3;
+    this.addParticleMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    for (let i = 0; i < MAX_ADD_PARTICLES_CAP; i++) {
+      this.addParticles.push({
+        active: false,
+        pos: new THREE.Vector3(),
+        vel: new THREE.Vector3(),
+        life: 0,
+        maxLife: 1,
+        size: 1,
+        gravity: 4.0,
+        rot: 0,
+        rotSpeed: 0,
+        expand: true,
+        drag: 1.5,
+        color: new THREE.Color(0xffaa33),
+      });
+      this.addParticleAlphas[i] = 0;
+      this.hideInstance(this.addParticleMesh, i);
+    }
+    this.root.add(this.addParticleMesh);
+
+    // 2C. Pooled Dynamic Explosion & Cannon Blast PointLights (zero runtime allocation!)
+    for (let i = 0; i < MAX_BLAST_LIGHTS; i++) {
+      const light = new THREE.PointLight(0xff8a2b, 0, 32, 1.7);
+      light.visible = false;
+      this.root.add(light);
+      this.blastLights.push({ light, age: 1, maxAge: 1, peakIntensity: 0 });
+    }
+
+    // 3. Pooled Metallic PBR Brass Shell Casings (1 draw call!)
     const shellGeo = new THREE.CylinderGeometry(0.012, 0.012, 0.045, 5);
     shellGeo.rotateZ(Math.PI / 2);
-    const shellMat = new THREE.MeshLambertMaterial({ color: 0xe6b84a });
+    const shellMat = new THREE.MeshStandardMaterial({
+      color: 0xe6b84a,
+      roughness: 0.24,
+      metalness: 0.9,
+      envMapIntensity: 1.35,
+    });
     this.shellMesh = new THREE.InstancedMesh(shellGeo, shellMat, MAX_SHELLS);
     this.shellMesh.frustumCulled = false;
     this.shellMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
@@ -265,25 +399,26 @@ export class EffectsManager {
     }
     this.root.add(this.decalMesh);
 
-    // 5. Grenade, UBGL, RPG, C4, Knife & Soft Radial Shockwave assets
+    // 5. Grenade, UBGL, RPG, C4, Knife & Soft Radial Shockwave assets (PBR + HDR glow!)
     this.grenadeGeo = new THREE.SphereGeometry(0.14, 10, 8);
-    this.grenadeMat = new THREE.MeshLambertMaterial({ color: 0x2f4f35 });
-    this.ubglMat = new THREE.MeshLambertMaterial({ color: 0xd9a738 });
-    this.rpgMat = new THREE.MeshLambertMaterial({ color: 0x4b5f43 });
-    this.c4FlyMat = new THREE.MeshLambertMaterial({ color: 0xc2a878 });
-    this.knifeMat = new THREE.MeshLambertMaterial({ color: 0xcbd5e1 });
-    this.airstrikeMat = new THREE.MeshBasicMaterial({ color: 0xff6b2b });
+    this.grenadeMat = new THREE.MeshStandardMaterial({ color: 0x2f4f35, roughness: 0.58, metalness: 0.3 });
+    this.ubglMat = new THREE.MeshStandardMaterial({ color: 0xd9a738, roughness: 0.35, metalness: 0.72 });
+    this.rpgMat = new THREE.MeshStandardMaterial({ color: 0x4b5f43, roughness: 0.55, metalness: 0.35 });
+    this.c4FlyMat = new THREE.MeshStandardMaterial({ color: 0xc2a878, roughness: 0.78, metalness: 0.06 });
+    this.knifeMat = new THREE.MeshStandardMaterial({ color: 0xcbd5e1, roughness: 0.2, metalness: 0.92 });
+    this.airstrikeMat = new THREE.MeshBasicMaterial({ color: 0xff7b2b, toneMapped: false });
     if (textures.shockRing) {
       this.shockGeo = new THREE.PlaneGeometry(2.2, 2.2);
       this.shockGeo.rotateX(-Math.PI / 2);
       this.shockMat = new THREE.MeshBasicMaterial({
         map: textures.shockRing,
-        color: 0xffc66d,
+        color: 0xffcf7a,
         transparent: true,
-        opacity: 0.9,
+        opacity: 0.92,
         blending: THREE.AdditiveBlending,
         side: THREE.DoubleSide,
         depthWrite: false,
+        toneMapped: false,
       });
     } else {
       this.shockGeo = new THREE.RingGeometry(0.4, 1.0, 20);
@@ -294,10 +429,47 @@ export class EffectsManager {
         opacity: 0.85,
         side: THREE.DoubleSide,
         depthWrite: false,
+        toneMapped: false,
       });
     }
 
     this.applyQuality(quality);
+  }
+
+  setDynamicLightsEnabled(enabled: boolean): void {
+    this.dynamicLightsEnabled = enabled;
+    if (!enabled) {
+      for (let i = 0; i < this.blastLights.length; i++) {
+        this.blastLights[i].light.intensity = 0;
+        this.blastLights[i].light.visible = false;
+      }
+    }
+  }
+
+  private spawnBlastLight(pos: THREE.Vector3, colorHex: number, peakIntensity: number, distance: number, duration: number): void {
+    if (!this.dynamicLightsEnabled) return;
+    let slot = this.blastLights[0];
+    let oldestFrac = -1;
+    for (let i = 0; i < this.blastLights.length; i++) {
+      const b = this.blastLights[i];
+      const frac = b.age / Math.max(0.01, b.maxAge);
+      if (frac >= 1) {
+        slot = b;
+        break;
+      }
+      if (frac > oldestFrac) {
+        oldestFrac = frac;
+        slot = b;
+      }
+    }
+    slot.light.position.set(pos.x, pos.y + 0.9, pos.z);
+    slot.light.color.setHex(colorHex);
+    slot.light.distance = distance;
+    slot.light.intensity = peakIntensity;
+    slot.light.visible = true;
+    slot.age = 0;
+    slot.maxAge = duration;
+    slot.peakIntensity = peakIntensity;
   }
 
   private hideInstance(mesh: THREE.InstancedMesh, i: number): void {
@@ -320,6 +492,7 @@ export class EffectsManager {
 
   applyQuality(quality: QualityConfig): void {
     this.particleLimit = Math.min(MAX_PARTICLES_CAP, quality.maxParticles);
+    this.addParticleLimit = Math.min(MAX_ADD_PARTICLES_CAP, Math.round(quality.maxParticles * 0.58));
     this.decalLimit = Math.min(MAX_DECALS_CAP, quality.maxDecals);
 
     if (this.snowPoints) {
@@ -368,7 +541,7 @@ export class EffectsManager {
         t.totalDist = dist;
         t.traveled = 0;
         t.speed = speed;
-        t.color.setHex(colorHex);
+        t.color.setHex(colorHex).multiplyScalar(1.55);
         this.tracerMesh.setColorAt(i, t.color);
         if (this.tracerMesh.instanceColor) this.tracerMesh.instanceColor.needsUpdate = true;
         return;
@@ -418,7 +591,7 @@ export class EffectsManager {
           : surface === 'wood'
             ? 0xb88652
             : 0x9aa4b2;
-    this.spawnBurst(point, normal, surface === 'metal' ? 6 : 4, col, 4.2, 0.35, 0.65);
+    this.spawnBurst(point, normal, surface === 'metal' ? 6 : 4, col, 4.2, 0.35, 0.65, surface === 'metal');
   }
 
   /**
@@ -429,36 +602,61 @@ export class EffectsManager {
     for (let i = 0; i < count; i++) {
       const color = i % 3 === 0 ? 0x161b24 : i % 3 === 1 ? 0xf8fafc : headshot ? 0xffb703 : 0xdcebf7;
       this.tmpVel.set((Math.random() - 0.5) * 4.5, 1.5 + Math.random() * 3.2, (Math.random() - 0.5) * 4.5);
-      this.spawnOneParticle(
-        point,
-        this.tmpVel,
-        color,
-        0.55 + Math.random() * 0.4,
-        headshot ? 0.95 : 0.72,
-        5.5
-      );
+      if (headshot && i % 3 === 2) {
+        this.spawnAdditiveParticle(point, this.tmpVel, 0xffc83b, 0.32, 0.65, 6.0, false, 1.4);
+      } else {
+        this.spawnOneParticle(
+          point,
+          this.tmpVel,
+          color,
+          0.55 + Math.random() * 0.4,
+          headshot ? 0.52 : 0.42,
+          5.5,
+          false,
+          1.2
+        );
+      }
     }
   }
 
   spawnExplosion(center: THREE.Vector3, scale = 1.0): void {
-    // Fireball burst
-    for (let i = 0; i < Math.floor(18 * scale); i++) {
-      const speed = (3 + Math.random() * 8.5) * scale;
+    // Dynamic fiery orange blast PointLight illuminating nearby snow, walls, vehicles & Tux!
+    this.spawnBlastLight(center, 0xff8a2b, 22 * scale, 26 + 10 * scale, 0.42);
+
+    // Volumetric rising dark smoke + glowing incandescent HDR fireball core!
+    const total = Math.floor(22 * scale);
+    for (let i = 0; i < total; i++) {
+      const speed = (2.8 + Math.random() * 8.2) * scale;
       const theta = Math.random() * Math.PI * 2;
       const phi = Math.random() * Math.PI * 0.65;
       const vx = Math.cos(theta) * Math.sin(phi) * speed;
-      const vy = Math.cos(phi) * speed + 2.5;
+      const vy = Math.cos(phi) * speed + 2.2;
       const vz = Math.sin(theta) * Math.sin(phi) * speed;
-      const isFire = i % 3 !== 0;
+      const isFire = i % 5 < 3;
       this.tmpVel.set(vx, vy, vz);
-      this.spawnOneParticle(
-        center,
-        this.tmpVel,
-        isFire ? (i % 2 === 0 ? 0xff9f1c : 0xff4d1a) : 0x3a404a,
-        isFire ? 0.42 + Math.random() * 0.3 : 0.75 + Math.random() * 0.5,
-        (isFire ? 2.4 : 3.2) * scale,
-        isFire ? 2.0 : -1.4
-      );
+      if (isFire) {
+        this.spawnAdditiveParticle(
+          center,
+          this.tmpVel,
+          i % 3 === 0 ? 0xffdf7a : i % 2 === 0 ? 0xff8c1a : 0xff3b14,
+          0.34 + Math.random() * 0.28,
+          (2.2 + Math.random() * 1.1) * scale,
+          1.6,
+          true,
+          2.2
+        );
+      } else {
+        this.spawnOneParticle(
+          center,
+          this.tmpVel,
+          i % 2 === 0 ? 0x262a32 : 0x454c58,
+          0.95 + Math.random() * 0.65,
+          (2.6 + Math.random() * 1.2) * scale,
+          -1.5,
+          true,
+          1.9
+        );
+      }
     }
 
     // Expanding ground shockwave ring
@@ -478,19 +676,23 @@ export class EffectsManager {
       pos,
       this.tmpVel,
       burning ? 0x1b1e23 : 0x3f4652,
-      heavyColumn ? 1.65 : 0.85,
-      heavyColumn ? 3.2 : burning ? 2.4 : 1.7,
-      heavyColumn ? -1.45 : -1.2
+      heavyColumn ? 1.85 : 1.0,
+      heavyColumn ? 3.1 : burning ? 2.2 : 1.5,
+      heavyColumn ? -1.35 : -1.1,
+      true,
+      0.85
     );
     if (burning) {
       this.tmpVel.set((Math.random() - 0.5) * 1.3, 2.8 + Math.random() * 1.8, (Math.random() - 0.5) * 1.3);
-      this.spawnOneParticle(
+      this.spawnAdditiveParticle(
         pos,
         this.tmpVel,
         Math.random() > 0.35 ? 0xff6b1a : 0xffc13b,
-        heavyColumn ? 0.48 : 0.36,
-        heavyColumn ? 2.1 : 1.5,
-        -0.75
+        heavyColumn ? 0.45 : 0.34,
+        heavyColumn ? 1.95 : 1.35,
+        -0.75,
+        true,
+        1.1
       );
     }
   }
@@ -505,14 +707,15 @@ export class EffectsManager {
       0.85 + Math.random() * 1.15 * speedRatio,
       (Math.random() - 0.5) * 1.6
     );
-    this.spawnOneParticle(pos, this.tmpVel, col, 0.52 + Math.random() * 0.25, 1.4 + speedRatio * 1.4, -0.35);
+    this.spawnOneParticle(pos, this.tmpVel, col, 0.62 + Math.random() * 0.25, 1.35 + speedRatio * 1.3, -0.35, true, 1.4);
   }
 
   /**
    * Directional 125mm cannon muzzle overpressure dust & fire blast cloud!
    */
   spawnCannonBlast(muzzle: THREE.Vector3, dir: THREE.Vector3, scale = 1.0): void {
-    for (let i = 0; i < Math.round(9 * scale); i++) {
+    this.spawnBlastLight(muzzle, 0xffaa38, 15 * scale, 22 * scale, 0.18);
+    for (let i = 0; i < Math.round(10 * scale); i++) {
       const fwd = (5.0 + Math.random() * 7.5) * scale;
       const spread = (1.6 + Math.random() * 2.8) * scale;
       this.tmpVel.set(
@@ -520,15 +723,11 @@ export class EffectsManager {
         dir.y * fwd + 0.5 + (Math.random() - 0.5) * spread,
         dir.z * fwd + (Math.random() - 0.5) * spread
       );
-      const isFlash = i < 4;
-      this.spawnOneParticle(
-        muzzle,
-        this.tmpVel,
-        isFlash ? 0xffb84d : 0x9ca3af,
-        isFlash ? 0.22 : 0.65,
-        (isFlash ? 1.8 : 2.3) * scale,
-        isFlash ? 0.5 : -0.6
-      );
+      if (i < 5) {
+        this.spawnAdditiveParticle(muzzle, this.tmpVel, 0xffb84d, 0.22, 1.9 * scale, 0.4, true, 3.2);
+      } else {
+        this.spawnOneParticle(muzzle, this.tmpVel, 0x9ca3af, 0.72, 2.2 * scale, -0.5, true, 2.4);
+      }
     }
   }
 
@@ -539,14 +738,19 @@ export class EffectsManager {
     colorHex: number,
     speed: number,
     life: number,
-    size: number
+    size: number,
+    additive = false
   ): void {
     for (let i = 0; i < count; i++) {
       const vx = normal.x * speed * 0.7 + (Math.random() - 0.5) * speed;
       const vy = normal.y * speed * 0.7 + Math.random() * speed * 0.7;
       const vz = normal.z * speed * 0.7 + (Math.random() - 0.5) * speed;
       this.tmpVel.set(vx, vy, vz);
-      this.spawnOneParticle(origin, this.tmpVel, colorHex, life * (0.7 + Math.random() * 0.6), size, 10.5);
+      if (additive) {
+        this.spawnAdditiveParticle(origin, this.tmpVel, colorHex, life * (0.7 + Math.random() * 0.5), size, 10.5, false, 1.5);
+      } else {
+        this.spawnOneParticle(origin, this.tmpVel, colorHex, life * (0.7 + Math.random() * 0.6), size, 8.5, true, 1.6);
+      }
     }
   }
 
@@ -556,7 +760,9 @@ export class EffectsManager {
     colorHex: number,
     maxLife: number,
     size: number,
-    gravity: number
+    gravity: number,
+    expand = true,
+    drag = 0.8
   ): void {
     for (let i = 0; i < this.particleLimit; i++) {
       const p = this.particles[i];
@@ -568,6 +774,10 @@ export class EffectsManager {
         p.maxLife = maxLife;
         p.size = size;
         p.gravity = gravity;
+        p.rot = Math.random() * Math.PI * 2;
+        p.rotSpeed = (Math.random() - 0.5) * 2.4;
+        p.expand = expand;
+        p.drag = drag;
         p.color.setHex(colorHex);
         this.particleMesh.setColorAt(i, p.color);
         if (this.particleMesh.instanceColor) this.particleMesh.instanceColor.needsUpdate = true;
@@ -576,8 +786,40 @@ export class EffectsManager {
     }
   }
 
+  private spawnAdditiveParticle(
+    origin: THREE.Vector3,
+    vel: THREE.Vector3,
+    colorHex: number,
+    maxLife: number,
+    size: number,
+    gravity: number,
+    expand = true,
+    drag = 1.6
+  ): void {
+    for (let i = 0; i < this.addParticleLimit; i++) {
+      const p = this.addParticles[i];
+      if (!p.active) {
+        p.active = true;
+        p.pos.copy(origin);
+        p.vel.copy(vel);
+        p.life = maxLife;
+        p.maxLife = maxLife;
+        p.size = size;
+        p.gravity = gravity;
+        p.rot = Math.random() * Math.PI * 2;
+        p.rotSpeed = (Math.random() - 0.5) * 3.8;
+        p.expand = expand;
+        p.drag = drag;
+        p.color.setHex(colorHex).multiplyScalar(1.65);
+        this.addParticleMesh.setColorAt(i, p.color);
+        if (this.addParticleMesh.instanceColor) this.addParticleMesh.instanceColor.needsUpdate = true;
+        return;
+      }
+    }
+  }
+
   spawnHealBurst(pos: THREE.Vector3, colorHex = 0x34f5a8): void {
-    this.spawnBurst(pos, this.unitY, 10, colorHex, 3.6, 0.55, 0.72);
+    this.spawnBurst(pos, this.unitY, 10, colorHex, 3.6, 0.55, 0.72, true);
     const ringMat = this.shockMat.clone();
     ringMat.color.setHex(colorHex);
     const ring = new THREE.Mesh(this.shockGeo, ringMat);
@@ -587,13 +829,14 @@ export class EffectsManager {
   }
 
   spawnShieldSparks(point: THREE.Vector3, normal: THREE.Vector3): void {
-    this.spawnBurst(point, normal, 7, 0xffd166, 5.4, 0.28, 0.55);
-    this.spawnBurst(point, normal, 5, 0x38f2ff, 4.6, 0.25, 0.5);
+    this.spawnBurst(point, normal, 7, 0xffd166, 5.4, 0.28, 0.55, true);
+    this.spawnBurst(point, normal, 5, 0x38f2ff, 4.6, 0.25, 0.5, true);
   }
 
   spawnElectricBurst(pos: THREE.Vector3): void {
-    this.spawnBurst(pos, this.unitY, 12, 0x38f2ff, 4.8, 0.36, 0.65);
-    this.spawnBurst(pos, this.unitY, 6, 0xffffff, 4.0, 0.24, 0.45);
+    this.spawnBlastLight(pos, 0x38f2ff, 12, 16, 0.24);
+    this.spawnBurst(pos, this.unitY, 12, 0x38f2ff, 4.8, 0.36, 0.65, true);
+    this.spawnBurst(pos, this.unitY, 6, 0xffffff, 4.0, 0.24, 0.45, true);
     const ringMat = this.shockMat.clone();
     ringMat.color.setHex(0x38f2ff);
     const ring = new THREE.Mesh(this.shockGeo, ringMat);
@@ -724,7 +967,7 @@ export class EffectsManager {
   }
 
   private getSharedDeployMat(color: number, basic: boolean, transparent = false, opacity = 1): THREE.Material {
-    const key = `${basic ? 'b' : 'l'}:${color}:${transparent ? opacity : 1}`;
+    const key = `${basic ? 'b' : 's'}:${color}:${transparent ? opacity : 1}`;
     let mat = this.sharedDeployMats.get(key);
     if (!mat) {
       mat = basic
@@ -734,8 +977,14 @@ export class EffectsManager {
             opacity,
             side: transparent ? THREE.DoubleSide : THREE.FrontSide,
             depthWrite: !transparent,
+            toneMapped: false,
           })
-        : new THREE.MeshLambertMaterial({ color });
+        : new THREE.MeshStandardMaterial({
+            color,
+            roughness: 0.55,
+            metalness: 0.26,
+            envMapIntensity: 0.95,
+          });
       this.sharedDeployMats.set(key, mat);
       this.deployMats.push(mat);
     }
@@ -799,20 +1048,36 @@ export class EffectsManager {
     };
 
     if (kind === 'medbag') {
-      // Crisp white BF2 Medical Bag with 3D Red Cross + green team healing aura!
-      addBox(0.56, 0.24, 0.38, 0xf4f8fc, 0, 0.12, 0);
-      addBox(0.58, 0.05, 0.4, 0xdbe5ef, 0, 0.03, 0);
-      addBox(0.08, 0.025, 0.24, 0xef233c, 0, 0.25, 0, true);
-      addBox(0.24, 0.025, 0.08, 0xef233c, 0, 0.25, 0, true);
-      addBox(0.18, 0.07, 0.04, 0x1e293b, 0, 0.27, -0.17);
+      // CC0 Polygonal Medkit when loaded, fallback crisp white BF2 Medical Bag + green healing aura!
+      const glbMed = this.assets?.createFittedGroup('med_kit', 0.62, 0.3, 0.44, {
+        castShadow: true,
+        receiveShadow: true,
+      });
+      if (glbMed) {
+        group.add(glbMed);
+      } else {
+        addBox(0.56, 0.24, 0.38, 0xf4f8fc, 0, 0.12, 0);
+        addBox(0.58, 0.05, 0.4, 0xdbe5ef, 0, 0.03, 0);
+        addBox(0.08, 0.025, 0.24, 0xef233c, 0, 0.25, 0, true);
+        addBox(0.24, 0.025, 0.08, 0xef233c, 0, 0.25, 0, true);
+        addBox(0.18, 0.07, 0.04, 0x1e293b, 0, 0.27, -0.17);
+      }
       ringMesh = addAuraRing(5.5, 0x34f5a8);
     } else if (kind === 'ammobox') {
-      // Olive-drab BF2 Military Ammo Crate with brass latches + amber resupply aura!
-      addBox(0.64, 0.3, 0.42, 0x3f5441, 0, 0.15, 0);
-      addBox(0.68, 0.06, 0.45, 0x2d3d2f, 0, 0.29, 0);
-      addBox(0.09, 0.31, 0.43, 0xe0b446, -0.18, 0.15, 0);
-      addBox(0.09, 0.31, 0.43, 0xe0b446, 0.18, 0.15, 0);
-      addBox(0.22, 0.025, 0.12, 0xfbbf24, 0, 0.33, 0, true);
+      // CC0 Photogrammetry Military Ammo Box when loaded, fallback BF2 Ammo Crate + amber resupply aura!
+      const glbAmmo = this.assets?.createFittedGroup('ammo_box', 0.68, 0.34, 0.44, {
+        castShadow: true,
+        receiveShadow: true,
+      });
+      if (glbAmmo) {
+        group.add(glbAmmo);
+      } else {
+        addBox(0.64, 0.3, 0.42, 0x3f5441, 0, 0.15, 0);
+        addBox(0.68, 0.06, 0.45, 0x2d3d2f, 0, 0.29, 0);
+        addBox(0.09, 0.31, 0.43, 0xe0b446, -0.18, 0.15, 0);
+        addBox(0.09, 0.31, 0.43, 0xe0b446, 0.18, 0.15, 0);
+        addBox(0.22, 0.025, 0.12, 0xfbbf24, 0, 0.33, 0, true);
+      }
       ringMesh = addAuraRing(5.5, 0xfbbf24);
     } else if (kind === 'mine') {
       // Low-profile Anti-Personnel Proximity Mine with blinking danger LED!
@@ -1126,7 +1391,8 @@ export class EffectsManager {
     collision: CollisionWorld,
     onDetonate: (g: ActiveGrenade) => void,
     onProjectileStep?: (g: ActiveGrenade, nextPos: THREE.Vector3) => boolean,
-    onSurfaceStick?: (kind: 'c4' | 'knife', pos: THREE.Vector3, surface: string) => void
+    onSurfaceStick?: (kind: 'c4' | 'knife', pos: THREE.Vector3, surface: string) => void,
+    cameraQuat?: THREE.Quaternion
   ): void {
     // 1. Update tracers
     let tracerDirty = false;
@@ -1143,14 +1409,14 @@ export class EffectsManager {
       this.tmpVec.copy(t.start).addScaledVector(t.dir, t.traveled);
       this.dummy.position.copy(this.tmpVec);
       this.dummy.lookAt(t.end);
-      const remain = Math.min(1, (t.totalDist - t.traveled) / 3.2);
+      const remain = Math.min(1, (t.totalDist - t.traveled) / 3.6);
       this.dummy.scale.set(1, 1, Math.max(0.15, remain));
       this.dummy.updateMatrix();
       this.tracerMesh.setMatrixAt(i, this.dummy.matrix);
     }
     if (tracerDirty) this.tracerMesh.instanceMatrix.needsUpdate = true;
 
-    // 2. Update particles
+    // 2A. Update volumetric soft smoke/dust/feather billboards
     let partDirty = false;
     for (let i = 0; i < this.particleLimit; i++) {
       const p = this.particles[i];
@@ -1159,19 +1425,92 @@ export class EffectsManager {
       p.life -= dt;
       if (p.life <= 0) {
         p.active = false;
+        this.particleAlphas[i] = 0;
         this.hideInstance(this.particleMesh, i);
         continue;
       }
+      if (p.drag > 0) {
+        const damp = Math.exp(-p.drag * dt);
+        p.vel.x *= damp;
+        p.vel.z *= damp;
+      }
       p.vel.y -= p.gravity * dt;
       p.pos.addScaledVector(p.vel, dt);
+      p.rot += p.rotSpeed * dt;
       const frac = p.life / p.maxLife;
+      const ageNorm = 1 - frac;
+      const sc = p.expand ? p.size * (0.58 + ageNorm * 1.15) : p.size * Math.max(0.2, frac);
+      this.particleAlphas[i] = Math.min(1, ageNorm * 6.5) * Math.pow(frac, 0.85);
       this.dummy.position.copy(p.pos);
-      this.dummy.rotation.set(p.life * 6, p.life * 4, 0);
-      this.dummy.scale.setScalar(Math.max(0.05, p.size * frac));
+      if (cameraQuat) {
+        this.tmpRollQuat.setFromAxisAngle(this.unitZ, p.rot);
+        this.dummy.quaternion.copy(cameraQuat).multiply(this.tmpRollQuat);
+      } else {
+        this.dummy.rotation.set(0, 0, p.rot);
+      }
+      this.dummy.scale.setScalar(Math.max(0.05, sc));
       this.dummy.updateMatrix();
       this.particleMesh.setMatrixAt(i, this.dummy.matrix);
     }
-    if (partDirty) this.particleMesh.instanceMatrix.needsUpdate = true;
+    if (partDirty) {
+      this.particleMesh.instanceMatrix.needsUpdate = true;
+      this.particleAlphaAttr.needsUpdate = true;
+    }
+
+    // 2B. Update HDR additive fire/spark billboards
+    let addDirty = false;
+    for (let i = 0; i < this.addParticleLimit; i++) {
+      const p = this.addParticles[i];
+      if (!p.active) continue;
+      addDirty = true;
+      p.life -= dt;
+      if (p.life <= 0) {
+        p.active = false;
+        this.addParticleAlphas[i] = 0;
+        this.hideInstance(this.addParticleMesh, i);
+        continue;
+      }
+      if (p.drag > 0) {
+        const damp = Math.exp(-p.drag * dt);
+        p.vel.x *= damp;
+        p.vel.z *= damp;
+      }
+      p.vel.y -= p.gravity * dt;
+      p.pos.addScaledVector(p.vel, dt);
+      p.rot += p.rotSpeed * dt;
+      const frac = p.life / p.maxLife;
+      const ageNorm = 1 - frac;
+      const sc = p.expand ? p.size * (0.5 + ageNorm * 0.95) : p.size * Math.max(0.15, frac);
+      this.addParticleAlphas[i] = Math.pow(frac, 1.15);
+      this.dummy.position.copy(p.pos);
+      if (cameraQuat) {
+        this.tmpRollQuat.setFromAxisAngle(this.unitZ, p.rot);
+        this.dummy.quaternion.copy(cameraQuat).multiply(this.tmpRollQuat);
+      } else {
+        this.dummy.rotation.set(0, 0, p.rot);
+      }
+      this.dummy.scale.setScalar(Math.max(0.04, sc));
+      this.dummy.updateMatrix();
+      this.addParticleMesh.setMatrixAt(i, this.dummy.matrix);
+    }
+    if (addDirty) {
+      this.addParticleMesh.instanceMatrix.needsUpdate = true;
+      this.addParticleAlphaAttr.needsUpdate = true;
+    }
+
+    // 2C. Decay dynamic explosion / cannon flash point lights
+    for (let i = 0; i < this.blastLights.length; i++) {
+      const bl = this.blastLights[i];
+      if (!bl.light.visible) continue;
+      bl.age += dt;
+      if (bl.age >= bl.maxAge) {
+        bl.light.intensity = 0;
+        bl.light.visible = false;
+      } else {
+        const remain = 1 - bl.age / bl.maxAge;
+        bl.light.intensity = bl.peakIntensity * remain * remain;
+      }
+    }
 
     // 3. Update shell casings
     let shellDirty = false;
@@ -1236,23 +1575,23 @@ export class EffectsManager {
         if (g.trailAccum >= 0.014) {
           g.trailAccum = 0;
           this.tmpVel.set((Math.random() - 0.5) * 1.4, 0.4 + Math.random() * 0.9, (Math.random() - 0.5) * 1.4);
-          this.spawnOneParticle(g.pos, this.tmpVel, 0xff9f1c, 0.18, 0.85, -0.3);
+          this.spawnAdditiveParticle(g.pos, this.tmpVel, 0xff9f1c, 0.16, 0.9, -0.2, true, 1.8);
           this.tmpVel.set((Math.random() - 0.5) * 2.2, 0.7 + Math.random() * 1.1, (Math.random() - 0.5) * 2.2);
-          this.spawnOneParticle(g.pos, this.tmpVel, 0xcbd5e1, 0.48, 1.25, -0.9);
+          this.spawnOneParticle(g.pos, this.tmpVel, 0xd4dde8, 0.62, 1.25, -0.8, true, 1.4);
         }
       } else if (g.kind === 'tank_shell') {
         g.trailAccum += dt;
         if (g.trailAccum >= 0.016) {
           g.trailAccum = 0;
           this.tmpVel.set((Math.random() - 0.5) * 0.8, 0.3, (Math.random() - 0.5) * 0.8);
-          this.spawnOneParticle(g.pos, this.tmpVel, 0xffc864, 0.22, 0.95, 0.2);
+          this.spawnAdditiveParticle(g.pos, this.tmpVel, 0xffc864, 0.2, 0.95, 0.1, true, 1.6);
         }
       } else if (g.kind === 'knife') {
         g.trailAccum += dt;
         if (g.trailAccum >= 0.025) {
           g.trailAccum = 0;
           this.tmpVel.set(0, 0.15, 0);
-          this.spawnOneParticle(g.pos, this.tmpVel, 0x38f2ff, 0.14, 0.28, 0.2);
+          this.spawnAdditiveParticle(g.pos, this.tmpVel, 0x38f2ff, 0.14, 0.3, 0.1, false, 1.0);
         }
       }
 
@@ -1474,6 +1813,13 @@ export class EffectsManager {
     this.particleMesh.geometry.dispose();
     (this.particleMesh.material as THREE.Material).dispose();
     this.particleMesh.dispose();
+    this.addParticleMesh.geometry.dispose();
+    (this.addParticleMesh.material as THREE.Material).dispose();
+    this.addParticleMesh.dispose();
+    for (const bl of this.blastLights) {
+      this.root.remove(bl.light);
+    }
+    this.blastLights.length = 0;
     this.shellMesh.geometry.dispose();
     (this.shellMesh.material as THREE.Material).dispose();
     this.shellMesh.dispose();

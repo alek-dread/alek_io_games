@@ -1,0 +1,617 @@
+{
+  "generatedAt": "2026-12-25T16:57:24.204Z",
+  "models": {
+    "snow_spruce": {
+      "path": "./assets/models/snow_spruce.glb",
+      "source": "mint",
+      "slug": "snow-covered-spruce-tree",
+      "category": "nature",
+      "license": "CC0-1.0",
+      "sourceUrl": "https://github.com/mintdotgg/free-3d-models (CC0 1.0)",
+      "dims": [
+        1.3829,
+        1.8877,
+        1.4173
+      ],
+      "rawTris": 18892,
+      "optTris": 4942,
+      "rawKB": 2835,
+      "optKB": 334
+    },
+    "alpine_fir": {
+      "path": "./assets/models/alpine_fir.glb",
+      "source": "mint",
+      "slug": "fir-tree",
+      "category": "nature",
+      "license": "CC0-1.0",
+      "sourceUrl": "https://github.com/mintdotgg/free-3d-models (CC0 1.0)",
+      "dims": [
+        0.9778,
+        1.8899,
+        0.9711
+      ],
+      "rawTris": 19754,
+      "optTris": 9192,
+      "rawKB": 3190,
+      "optKB": 567
+    },
+    "desert_cypress": {
+      "path": "./assets/models/desert_cypress.glb",
+      "source": "mint",
+      "slug": "italian-cypress-tree",
+      "category": "nature",
+      "license": "CC0-1.0",
+      "sourceUrl": "https://github.com/mintdotgg/free-3d-models (CC0 1.0)",
+      "dims": [
+        0.6324,
+        1.8975,
+        0.6371
+      ],
+      "rawTris": 18498,
+      "optTris": 7042,
+      "rawKB": 2720,
+      "optKB": 433
+    },
+    "alpine_boulder": {
+      "path": "./assets/models/alpine_boulder.glb",
+      "source": "polyhaven",
+      "slug": "rock_07",
+      "category": "nature",
+      "license": "CC0-1.0",
+      "sourceUrl": "https://polyhaven.com/a/rock_07 (CC0 1.0)",
+      "dims": [
+        0.1675,
+        0.1434,
+        0.3194
+      ],
+      "rawTris": 14844,
+      "optTris": 592,
+      "rawKB": 3,
+      "optKB": 117
+    },
+    "desert_boulder": {
+      "path": "./assets/models/desert_boulder.glb",
+      "source": "polyhaven",
+      "slug": "namaqualand_boulder_02",
+      "category": "nature",
+      "license": "CC0-1.0",
+      "sourceUrl": "https://polyhaven.com/a/namaqualand_boulder_02 (CC0 1.0)",
+      "dims": [
+        2.5145,
+        0.8788,
+        1.2279
+      ],
+      "rawTris": 97964,
+      "optTris": 1760,
+      "rawKB": 3,
+      "optKB": 243
+    },
+    "grass_clump": {
+      "path": "./assets/models/grass_clump.glb",
+      "source": "mint",
+      "slug": "tall-wild-grass-clump",
+      "category": "nature",
+      "license": "CC0-1.0",
+      "sourceUrl": "https://github.com/mintdotgg/free-3d-models (CC0 1.0)",
+      "dims": [
+        1.7255,
+        1.7998,
+        1.8838
+      ],
+      "rawTris": 18296,
+      "optTris": 4708,
+      "rawKB": 2440,
+      "optKB": 273
+    },
+    "shipping_container": {
+      "path": "./assets/models/shipping_container.glb",
+      "source": "mint",
+      "slug": "40-foot-shipping-container",
+      "category": "prop",
+      "license": "CC0-1.0",
+      "sourceUrl": "https://github.com/mintdotgg/free-3d-models (CC0 1.0)",
+      "dims": [
+        1.8993,
+        0.7742,
+        0.7957
+      ],
+      "rawTris": 18664,
+      "optTris": 8800,
+      "rawKB": 2102,
+      "optKB": 598
+    },
+    "sandbag_wall": {
+      "path": "./assets/models/sandbag_wall.glb",
+      "source": "mint",
+      "slug": "sandbag-wall-barricade",
+      "category": "prop",
+      "license": "CC0-1.0",
+      "sourceUrl": "https://github.com/mintdotgg/free-3d-models (CC0 1.0)",
+      "dims": [
+        1.9007,
+        0.844,
+        0.4836
+      ],
+      "rawTris": 18860,
+      "optTris": 4368,
+      "rawKB": 3081,
+      "optKB": 265
+    },
+    "jersey_barrier": {
+      "path": "./assets/models/jersey_barrier.glb",
+      "source": "polyhaven",
+      "slug": "concrete_road_barrier",
+      "category": "prop",
+      "license": "CC0-1.0",
+      "sourceUrl": "https://polyhaven.com/a/concrete_road_barrier (CC0 1.0)",
+      "dims": [
+        1.5432,
+        0.8304,
+        0.6387
+      ],
+      "rawTris": 60928,
+      "optTris": 1216,
+      "rawKB": 3,
+      "optKB": 137
+    },
+    "oil_drum_red": {
+      "path": "./assets/models/oil_drum_red.glb",
+      "source": "mint",
+      "slug": "red-oil-drum",
+      "category": "prop",
+      "license": "CC0-1.0",
+      "sourceUrl": "https://github.com/mintdotgg/free-3d-models (CC0 1.0)",
+      "dims": [
+        1.3707,
+        1.9093,
+        1.3518
+      ],
+      "rawTris": 18798,
+      "optTris": 1208,
+      "rawKB": 1345,
+      "optKB": 84
+    },
+    "military_crate": {
+      "path": "./assets/models/military_crate.glb",
+      "source": "polyhaven",
+      "slug": "wooden_military_crate",
+      "category": "prop",
+      "license": "CC0-1.0",
+      "sourceUrl": "https://polyhaven.com/a/wooden_military_crate (CC0 1.0)",
+      "dims": [
+        1.2401,
+        0.4639,
+        0.4801
+      ],
+      "rawTris": 22986,
+      "optTris": 1532,
+      "rawKB": 6,
+      "optKB": 196
+    },
+    "ammo_box": {
+      "path": "./assets/models/ammo_box.glb",
+      "source": "polyhaven",
+      "slug": "ammo_box",
+      "category": "prop",
+      "license": "CC0-1.0",
+      "sourceUrl": "https://polyhaven.com/a/ammo_box (CC0 1.0)",
+      "dims": [
+        0.0855,
+        0.1758,
+        0.2576
+      ],
+      "rawTris": 4382,
+      "optTris": 784,
+      "rawKB": 9,
+      "optKB": 88
+    },
+    "med_kit": {
+      "path": "./assets/models/med_kit.glb",
+      "source": "mint",
+      "slug": "camping-first-aid-kit",
+      "category": "prop",
+      "license": "CC0-1.0",
+      "sourceUrl": "https://github.com/mintdotgg/free-3d-models (CC0 1.0)",
+      "dims": [
+        1.8967,
+        1.7297,
+        0.8129
+      ],
+      "rawTris": 19224,
+      "optTris": 2256,
+      "rawKB": 1104,
+      "optKB": 132
+    },
+    "jerry_can": {
+      "path": "./assets/models/jerry_can.glb",
+      "source": "mint",
+      "slug": "red-fuel-jerry-can",
+      "category": "prop",
+      "license": "CC0-1.0",
+      "sourceUrl": "https://github.com/mintdotgg/free-3d-models (CC0 1.0)",
+      "dims": [
+        0.6637,
+        1.8822,
+        1.378
+      ],
+      "rawTris": 19912,
+      "optTris": 1064,
+      "rawKB": 1609,
+      "optKB": 69
+    },
+    "light_tower": {
+      "path": "./assets/models/light_tower.glb",
+      "source": "mint",
+      "slug": "portable-light-tower",
+      "category": "prop",
+      "license": "CC0-1.0",
+      "sourceUrl": "https://github.com/mintdotgg/free-3d-models (CC0 1.0)",
+      "dims": [
+        0.7092,
+        1.8981,
+        1.3585
+      ],
+      "rawTris": 18874,
+      "optTris": 5334,
+      "rawKB": 2126,
+      "optKB": 365
+    },
+    "street_lamp": {
+      "path": "./assets/models/street_lamp.glb",
+      "source": "mint",
+      "slug": "double-arm-street-lamp",
+      "category": "prop",
+      "license": "CC0-1.0",
+      "sourceUrl": "https://github.com/mintdotgg/free-3d-models (CC0 1.0)",
+      "dims": [
+        1.0523,
+        1.8943,
+        0.2069
+      ],
+      "rawTris": 19954,
+      "optTris": 1196,
+      "rawKB": 1369,
+      "optKB": 65
+    },
+    "generator": {
+      "path": "./assets/models/generator.glb",
+      "source": "mint",
+      "slug": "portable-generator",
+      "category": "prop",
+      "license": "CC0-1.0",
+      "sourceUrl": "https://github.com/mintdotgg/free-3d-models (CC0 1.0)",
+      "dims": [
+        1.6028,
+        1.5522,
+        1.8821
+      ],
+      "rawTris": 19982,
+      "optTris": 5418,
+      "rawKB": 1721,
+      "optKB": 371
+    },
+    "server_rack": {
+      "path": "./assets/models/server_rack.glb",
+      "source": "mint",
+      "slug": "data-center-server-rack",
+      "category": "prop",
+      "license": "CC0-1.0",
+      "sourceUrl": "https://github.com/mintdotgg/free-3d-models (CC0 1.0)",
+      "dims": [
+        0.7066,
+        1.9051,
+        0.7311
+      ],
+      "rawTris": 19192,
+      "optTris": 2112,
+      "rawKB": 1356,
+      "optKB": 134
+    },
+    "radar_dish": {
+      "path": "./assets/models/radar_dish.glb",
+      "source": "mint",
+      "slug": "satellite-dish-antenna",
+      "category": "prop",
+      "license": "CC0-1.0",
+      "sourceUrl": "https://github.com/mintdotgg/free-3d-models (CC0 1.0)",
+      "dims": [
+        1.7916,
+        1.9078,
+        1.2223
+      ],
+      "rawTris": 19698,
+      "optTris": 2398,
+      "rawKB": 1545,
+      "optKB": 153
+    },
+    "helicopter": {
+      "path": "./assets/models/helicopter.glb",
+      "source": "mint",
+      "slug": "military-transport-helicopter",
+      "category": "vehicle",
+      "license": "CC0-1.0",
+      "sourceUrl": "https://github.com/mintdotgg/free-3d-models (CC0 1.0)",
+      "dims": [
+        1.8933,
+        0.8576,
+        1.8787
+      ],
+      "rawTris": 19942,
+      "optTris": 4768,
+      "rawKB": 1956,
+      "optKB": 401
+    },
+    "cargo_truck": {
+      "path": "./assets/models/cargo_truck.glb",
+      "source": "mint",
+      "slug": "army-cargo-truck",
+      "category": "vehicle",
+      "license": "CC0-1.0",
+      "sourceUrl": "https://github.com/mintdotgg/free-3d-models (CC0 1.0)",
+      "dims": [
+        0.7624,
+        1.0161,
+        1.9075
+      ],
+      "rawTris": 19680,
+      "optTris": 8500,
+      "rawKB": 1973,
+      "optKB": 617
+    },
+    "apc_vehicle": {
+      "path": "./assets/models/apc_vehicle.glb",
+      "source": "mint",
+      "slug": "armored-personnel-carrier",
+      "category": "vehicle",
+      "license": "CC0-1.0",
+      "sourceUrl": "https://github.com/mintdotgg/free-3d-models (CC0 1.0)",
+      "dims": [
+        0.8402,
+        1.0164,
+        1.9055
+      ],
+      "rawTris": 19454,
+      "optTris": 7586,
+      "rawKB": 2081,
+      "optKB": 567
+    },
+    "utility_4x4": {
+      "path": "./assets/models/utility_4x4.glb",
+      "source": "mint",
+      "slug": "military-utility-4x4",
+      "category": "vehicle",
+      "license": "CC0-1.0",
+      "sourceUrl": "https://github.com/mintdotgg/free-3d-models (CC0 1.0)",
+      "dims": [
+        0.9658,
+        1.0178,
+        1.8932
+      ],
+      "rawTris": 19980,
+      "optTris": 6338,
+      "rawKB": 2222,
+      "optKB": 510
+    },
+    "combat_helmet": {
+      "path": "./assets/models/combat_helmet.glb",
+      "source": "mint",
+      "slug": "military-combat-helmet",
+      "category": "gear",
+      "license": "CC0-1.0",
+      "sourceUrl": "https://github.com/mintdotgg/free-3d-models (CC0 1.0)",
+      "dims": [
+        1.6463,
+        1.8763,
+        1.7909
+      ],
+      "rawTris": 19566,
+      "optTris": 4778,
+      "rawKB": 1465,
+      "optKB": 285
+    },
+    "tactical_vest": {
+      "path": "./assets/models/tactical_vest.glb",
+      "source": "mint",
+      "slug": "black-tactical-vest",
+      "category": "gear",
+      "license": "CC0-1.0",
+      "sourceUrl": "https://github.com/mintdotgg/free-3d-models (CC0 1.0)",
+      "dims": [
+        1.7067,
+        1.8861,
+        1.3076
+      ],
+      "rawTris": 18962,
+      "optTris": 3750,
+      "rawKB": 1674,
+      "optKB": 213
+    },
+    "tactical_backpack": {
+      "path": "./assets/models/tactical_backpack.glb",
+      "source": "mint",
+      "slug": "military-tactical-backpack",
+      "category": "gear",
+      "license": "CC0-1.0",
+      "sourceUrl": "https://github.com/mintdotgg/free-3d-models (CC0 1.0)",
+      "dims": [
+        1.2165,
+        1.834,
+        1.2763
+      ],
+      "rawTris": 19170,
+      "optTris": 3742,
+      "rawKB": 1782,
+      "optKB": 233
+    },
+    "ski_goggles": {
+      "path": "./assets/models/ski_goggles.glb",
+      "source": "mint",
+      "slug": "black-ski-goggles",
+      "category": "gear",
+      "license": "CC0-1.0",
+      "sourceUrl": "https://github.com/mintdotgg/free-3d-models (CC0 1.0)",
+      "dims": [
+        1.8843,
+        0.723,
+        1.7996
+      ],
+      "rawTris": 19648,
+      "optTris": 1800,
+      "rawKB": 1120,
+      "optKB": 99
+    },
+    "baseball_cap": {
+      "path": "./assets/models/baseball_cap.glb",
+      "source": "mint",
+      "slug": "black-baseball-cap",
+      "category": "gear",
+      "license": "CC0-1.0",
+      "sourceUrl": "https://github.com/mintdotgg/free-3d-models (CC0 1.0)",
+      "dims": [
+        1.2075,
+        1.0596,
+        1.8991
+      ],
+      "rawTris": 19438,
+      "optTris": 1518,
+      "rawKB": 1151,
+      "optKB": 83
+    },
+    "combat_knife": {
+      "path": "./assets/models/combat_knife.glb",
+      "source": "mint",
+      "slug": "fixed-blade-survival-knife",
+      "category": "weapon",
+      "license": "CC0-1.0",
+      "sourceUrl": "https://github.com/mintdotgg/free-3d-models (CC0 1.0)",
+      "dims": [
+        0.1081,
+        1.9039,
+        0.547
+      ],
+      "rawTris": 19320,
+      "optTris": 2426,
+      "rawKB": 1495,
+      "optKB": 168
+    }
+  },
+  "textures": {
+    "snow": {
+      "source": "polyhaven",
+      "slug": "snow_02",
+      "license": "CC0-1.0",
+      "sourceUrl": "https://polyhaven.com/a/snow_02",
+      "diff": "./assets/textures/snow_diff.webp",
+      "nor": "./assets/textures/snow_nor.webp",
+      "arm": "./assets/textures/snow_arm.webp"
+    },
+    "alpine_rock": {
+      "source": "polyhaven",
+      "slug": "rock_face_03",
+      "license": "CC0-1.0",
+      "sourceUrl": "https://polyhaven.com/a/rock_face_03",
+      "diff": "./assets/textures/alpine_rock_diff.webp",
+      "nor": "./assets/textures/alpine_rock_nor.webp",
+      "arm": "./assets/textures/alpine_rock_arm.webp"
+    },
+    "desert_sand": {
+      "source": "polyhaven",
+      "slug": "aerial_sand",
+      "license": "CC0-1.0",
+      "sourceUrl": "https://polyhaven.com/a/aerial_sand",
+      "diff": "./assets/textures/desert_sand_diff.webp",
+      "nor": "./assets/textures/desert_sand_nor.webp",
+      "arm": "./assets/textures/desert_sand_arm.webp"
+    },
+    "sandstone_cliff": {
+      "source": "polyhaven",
+      "slug": "red_sandstone_wall",
+      "license": "CC0-1.0",
+      "sourceUrl": "https://polyhaven.com/a/red_sandstone_wall",
+      "diff": "./assets/textures/sandstone_cliff_diff.webp",
+      "nor": "./assets/textures/sandstone_cliff_nor.webp",
+      "arm": "./assets/textures/sandstone_cliff_arm.webp"
+    },
+    "concrete": {
+      "source": "polyhaven",
+      "slug": "concrete_wall_005",
+      "license": "CC0-1.0",
+      "sourceUrl": "https://polyhaven.com/a/concrete_wall_005",
+      "diff": "./assets/textures/concrete_diff.webp",
+      "nor": "./assets/textures/concrete_nor.webp",
+      "arm": "./assets/textures/concrete_arm.webp"
+    },
+    "concrete_dark": {
+      "source": "polyhaven",
+      "slug": "precast_concrete_wall",
+      "license": "CC0-1.0",
+      "sourceUrl": "https://polyhaven.com/a/precast_concrete_wall",
+      "diff": "./assets/textures/concrete_dark_diff.webp",
+      "nor": "./assets/textures/concrete_dark_nor.webp",
+      "arm": "./assets/textures/concrete_dark_arm.webp"
+    },
+    "asphalt": {
+      "source": "polyhaven",
+      "slug": "worn_asphalt",
+      "license": "CC0-1.0",
+      "sourceUrl": "https://polyhaven.com/a/worn_asphalt",
+      "diff": "./assets/textures/asphalt_diff.webp",
+      "nor": "./assets/textures/asphalt_nor.webp",
+      "arm": "./assets/textures/asphalt_arm.webp"
+    },
+    "corrugated_metal": {
+      "source": "polyhaven",
+      "slug": "corrugated_iron_02",
+      "license": "CC0-1.0",
+      "sourceUrl": "https://polyhaven.com/a/corrugated_iron_02",
+      "diff": "./assets/textures/corrugated_metal_diff.webp",
+      "nor": "./assets/textures/corrugated_metal_nor.webp",
+      "arm": "./assets/textures/corrugated_metal_arm.webp"
+    },
+    "armor_steel": {
+      "source": "polyhaven",
+      "slug": "metal_plate_02",
+      "license": "CC0-1.0",
+      "sourceUrl": "https://polyhaven.com/a/metal_plate_02",
+      "diff": "./assets/textures/armor_steel_diff.webp",
+      "nor": "./assets/textures/armor_steel_nor.webp",
+      "arm": "./assets/textures/armor_steel_arm.webp"
+    },
+    "wood_planks": {
+      "source": "polyhaven",
+      "slug": "wood_planks",
+      "license": "CC0-1.0",
+      "sourceUrl": "https://polyhaven.com/a/wood_planks",
+      "diff": "./assets/textures/wood_planks_diff.webp",
+      "nor": "./assets/textures/wood_planks_nor.webp",
+      "arm": "./assets/textures/wood_planks_arm.webp"
+    },
+    "tactical_fabric": {
+      "source": "polyhaven",
+      "slug": "denim_fabric",
+      "license": "CC0-1.0",
+      "sourceUrl": "https://polyhaven.com/a/denim_fabric",
+      "diff": "./assets/textures/tactical_fabric_diff.webp",
+      "nor": "./assets/textures/tactical_fabric_nor.webp",
+      "arm": "./assets/textures/tactical_fabric_arm.webp"
+    }
+  },
+  "hdris": {
+    "alpine_sky": {
+      "path": "./assets/hdri/alpine_sky.hdr",
+      "source": "polyhaven",
+      "slug": "winter_sky",
+      "license": "CC0-1.0",
+      "sourceUrl": "https://polyhaven.com/a/winter_sky",
+      "sizeKB": 1568
+    },
+    "desert_sky": {
+      "path": "./assets/hdri/desert_sky.hdr",
+      "source": "polyhaven",
+      "slug": "drakensberg_solitary_mountain_puresky",
+      "license": "CC0-1.0",
+      "sourceUrl": "https://polyhaven.com/a/drakensberg_solitary_mountain_puresky",
+      "sizeKB": 1056
+    }
+  }
+}
