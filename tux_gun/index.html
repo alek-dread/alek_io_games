@@ -114,6 +114,10 @@
           <div class="ch-line ch-right"></div>
           <div class="ch-dot"></div>
         </div>
+        <div id="vehicle-gun-reticle" class="hidden" aria-hidden="true">
+          <div class="vgr-ring"></div>
+          <div class="vgr-dot"></div>
+        </div>
         <div id="hitmarker" class="hidden">
           <span class="hm hm-1"></span>
           <span class="hm hm-2"></span>
@@ -200,9 +204,19 @@
         <!-- Bottom-Right Military Vehicle HUD Panel -->
         <div id="vehicle-hud" class="hidden">
           <div class="veh-hud-head">
-            <strong id="veh-name">Танк MBT «TUX-90»</strong>
-            <span id="veh-speed" class="veh-speed">0 KM/H</span>
+            <div class="veh-head-left">
+              <div id="veh-hull-compass" aria-hidden="true">
+                <div id="veh-hull-icon"></div>
+                <div class="veh-turret-pin"></div>
+              </div>
+              <strong id="veh-name">Танк T-90M «TUX-90»</strong>
+            </div>
+            <div class="veh-speed-cluster">
+              <span id="veh-gear" class="veh-gear">N</span>
+              <span id="veh-speed" class="veh-speed">0 KM/H</span>
+            </div>
           </div>
+          <div class="veh-rpm-track"><div id="veh-rpm-fill"></div></div>
           <div class="veh-hp-row">
             <span>ARMOR</span>
             <div class="veh-hp-track"><div id="veh-hp-fill"></div></div>
@@ -223,9 +237,10 @@
           <div id="veh-reload-bar" class="hidden"><div id="veh-reload-fill"></div></div>
           <div class="veh-meta-row">
             <span id="veh-cam-mode" data-i18n="vehCamThird">C: 3-Е ЛИЦО</span>
+            <span id="veh-drift-badge" class="hidden">DRIFT</span>
             <span id="veh-repair-badge" class="hidden" data-i18n="vehRepairing">РЕМОНТ БРОНИ...</span>
           </div>
-          <div class="weapon-controls-hint" data-i18n="vehControlsHint">WASD Езда • Shift Форсаж • ЛКМ Огонь • ПКМ Оптика • 1/2 Оружие • C Камера • F Выйти</div>
+          <div class="weapon-controls-hint" data-i18n="vehControlsHint">WASD Езда • Shift Форсаж • Space Доп./Ручник • ЛКМ Огонь • ПКМ Оптика • C Камера • F Выйти</div>
         </div>
 
         <!-- Free Roam Quick Bar -->
@@ -516,9 +531,9 @@
               <label class="bf-field">
                 <div class="bf-field-row">
                   <span data-i18n="setTeamSize">Бойцов в команде</span>
-                  <strong><span id="val-teamsize">8</span>v<span id="val-teamsize2">8</span></strong>
+                  <strong id="val-teamsize-wrap"><span id="val-teamsize">8</span>v<span id="val-teamsize2">8</span></strong>
                 </div>
-                <input id="opt-teamsize" type="range" min="3" max="14" value="8" />
+                <input id="opt-teamsize" type="range" min="0" max="14" value="8" />
               </label>
 
               <label class="bf-field">

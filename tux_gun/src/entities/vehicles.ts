@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import type { Language, Team, VehicleHudState, VehicleType } from '../types';
 import type { CollisionWorld } from '../engine/collision';
 import type { TextureLibrary } from '../engine/textures';
@@ -16,12 +17,29 @@ export interface VehicleSpec {
   brake: number;
   turnRate: number;
   pivotInPlace: boolean;
+  wheelbase: number;
+  maxSteerRad: number;
+  highSpeedSteerScale: number;
+  yawAccel: number;
+  lateralGripRoad: number;
+  lateralGripOffroad: number;
+  offroadSpeedMult: number;
+  rollingDrag: number;
+  aeroDrag: number;
+  slopeGravityMult: number;
+  gearCount: number;
   turretTurnRate: number;
+  turretYawAccel: number;
+  minGunPitch: number;
+  maxGunPitch: number;
+  stabilized: boolean;
   radius: number;
   halfW: number;
   halfL: number;
   height: number;
   turretY: number;
+  turretRoofHeight: number;
+  camPivotClearance: number;
   gunEyeForward: number;
   cameraDist: number;
   cameraHeight: number;
@@ -44,24 +62,41 @@ export interface VehicleSpec {
 export const VEHICLE_SPECS: Record<VehicleType, VehicleSpec> = {
   tank: {
     type: 'tank',
-    codeName: 'MBT «TUX-90»',
+    codeName: 'MBT «TUX-90M»',
     maxHp: 520,
-    maxSpeed: 16.5,
-    boostMult: 1.15,
-    reverseSpeed: 8.5,
-    accel: 11.5,
-    brake: 17.0,
-    turnRate: 1.45,
+    maxSpeed: 16.4, // ~59 km/h road, ~67 km/h boost (authentic T-90M)
+    boostMult: 1.14,
+    reverseSpeed: 7.8,
+    accel: 9.8,
+    brake: 18.5,
+    turnRate: 1.38,
     pivotInPlace: true,
-    turretTurnRate: 3.0,
+    wheelbase: 4.5,
+    maxSteerRad: 0.34,
+    highSpeedSteerScale: 0.72,
+    yawAccel: 5.2,
+    lateralGripRoad: 17.5,
+    lateralGripOffroad: 15.2, // Wide tracks bite hard even in desert sand
+    offroadSpeedMult: 0.94,
+    rollingDrag: 1.85,
+    aeroDrag: 0.011,
+    slopeGravityMult: 0.92,
+    gearCount: 5,
+    turretTurnRate: 2.75,
+    turretYawAccel: 14.0,
+    minGunPitch: -0.14, // -8 deg depression
+    maxGunPitch: 0.35, // +20 deg elevation
+    stabilized: true,
     radius: 2.75,
     halfW: 1.95,
-    halfL: 3.35,
+    halfL: 3.4,
     height: 2.65,
-    turretY: 2.05,
+    turretY: 1.58,
+    turretRoofHeight: 1.36,
+    camPivotClearance: 1.38,
     gunEyeForward: 0.7,
     cameraDist: 10.6,
-    cameraHeight: 4.3,
+    cameraHeight: 4.35,
     primaryAmmo: 1,
     primaryReloadSec: 2.35,
     primaryCooldownSec: 2.35,
@@ -72,7 +107,7 @@ export const VEHICLE_SPECS: Record<VehicleType, VehicleSpec> = {
     secondaryDamage: 24,
     hasSecondary: true,
     smallArmsMult: 0.0,
-    heavyApMult: 0.24,
+    heavyApMult: 0.0,
     explosiveMult: 1.0,
     rearCritMult: 1.5,
     ramKillSpeed: 5.5,
@@ -81,22 +116,39 @@ export const VEHICLE_SPECS: Record<VehicleType, VehicleSpec> = {
     type: 'ifv',
     codeName: 'IFV «BASH-80»',
     maxHp: 340,
-    maxSpeed: 22.5,
-    boostMult: 1.22,
-    reverseSpeed: 11.0,
-    accel: 15.5,
-    brake: 20.5,
-    turnRate: 1.82,
-    pivotInPlace: true,
-    turretTurnRate: 4.4,
+    maxSpeed: 22.4, // ~81 km/h road, ~98 km/h boost (authentic BTR-82A / Bumerang)
+    boostMult: 1.2,
+    reverseSpeed: 10.2,
+    accel: 13.8,
+    brake: 21.0,
+    turnRate: 1.72,
+    pivotInPlace: false, // Authentic 8x8 wheeled steering (with low-speed tight assist)
+    wheelbase: 3.9,
+    maxSteerRad: 0.44,
+    highSpeedSteerScale: 0.48,
+    yawAccel: 7.4,
+    lateralGripRoad: 11.2,
+    lateralGripOffroad: 7.4,
+    offroadSpeedMult: 0.89,
+    rollingDrag: 1.35,
+    aeroDrag: 0.0085,
+    slopeGravityMult: 0.95,
+    gearCount: 6,
+    turretTurnRate: 4.2,
+    turretYawAccel: 22.0,
+    minGunPitch: -0.16, // -9 deg depression
+    maxGunPitch: 0.58, // +33 deg anti-ridge / anti-air elevation
+    stabilized: true,
     radius: 2.45,
     halfW: 1.72,
-    halfL: 3.05,
-    height: 2.45,
-    turretY: 1.98,
+    halfL: 3.08,
+    height: 2.48,
+    turretY: 1.78,
+    turretRoofHeight: 1.06,
+    camPivotClearance: 1.28,
     gunEyeForward: 0.55,
     cameraDist: 9.4,
-    cameraHeight: 3.9,
+    cameraHeight: 4.05,
     primaryAmmo: 10,
     primaryReloadSec: 2.2,
     primaryCooldownSec: 0.22,
@@ -106,32 +158,49 @@ export const VEHICLE_SPECS: Record<VehicleType, VehicleSpec> = {
     secondaryCooldownSec: 4.5,
     secondaryDamage: 180,
     hasSecondary: true,
-    smallArmsMult: 0.12,
-    heavyApMult: 0.48,
+    smallArmsMult: 0.0,
+    heavyApMult: 0.22,
     explosiveMult: 1.12,
     rearCritMult: 1.45,
     ramKillSpeed: 6.5,
   },
   buggy: {
     type: 'buggy',
-    codeName: 'BUGGY «SUDO-4x4»',
-    maxHp: 195,
-    maxSpeed: 30.0,
-    boostMult: 1.28,
-    reverseSpeed: 13.0,
-    accel: 23.0,
-    brake: 27.0,
+    codeName: 'HMMWV «SUDO-4x4»',
+    maxHp: 220,
+    maxSpeed: 29.4, // ~106 km/h road, ~125 km/h boost (fast M1151 desert patrol)
+    boostMult: 1.22,
+    reverseSpeed: 12.2,
+    accel: 20.5,
+    brake: 26.5,
     turnRate: 2.35,
     pivotInPlace: false,
-    turretTurnRate: 6.2,
+    wheelbase: 3.05,
+    maxSteerRad: 0.52,
+    highSpeedSteerScale: 0.42,
+    yawAccel: 10.5,
+    lateralGripRoad: 9.6,
+    lateralGripOffroad: 5.8, // Expressive controlled desert drift!
+    offroadSpeedMult: 0.91,
+    rollingDrag: 1.05,
+    aeroDrag: 0.0068,
+    slopeGravityMult: 1.0,
+    gearCount: 5,
+    turretTurnRate: 6.0,
+    turretYawAccel: 34.0,
+    minGunPitch: -0.18,
+    maxGunPitch: 0.68,
+    stabilized: false, // Manual roof M2HB pintle turret
     radius: 1.95,
     halfW: 1.35,
-    halfL: 2.35,
-    height: 2.15,
-    turretY: 1.92,
+    halfL: 2.38,
+    height: 2.25,
+    turretY: 1.94,
+    turretRoofHeight: 0.86,
+    camPivotClearance: 1.14,
     gunEyeForward: 0.35,
     cameraDist: 7.8,
-    cameraHeight: 3.25,
+    cameraHeight: 3.55,
     primaryAmmo: 50,
     primaryReloadSec: 2.1,
     primaryCooldownSec: 0.11,
@@ -141,68 +210,486 @@ export const VEHICLE_SPECS: Record<VehicleType, VehicleSpec> = {
     secondaryCooldownSec: 0,
     secondaryDamage: 0,
     hasSecondary: false,
-    smallArmsMult: 0.55,
-    heavyApMult: 0.85,
+    smallArmsMult: 0.14,
+    heavyApMult: 0.45,
     explosiveMult: 1.28,
     rearCritMult: 1.2,
     ramKillSpeed: 8.0,
   },
 };
 
+/**
+ * Pure-JS procedural military vehicle surface textures (zero DOM Canvas dependency — works identically
+ * in WebGL and Node Vitest!).
+ */
+function makeVehicleDataTexture(
+  kind: 'rha_desert' | 'rha_olive' | 'era_tile' | 'track_tread' | 'louver',
+  size = 64
+): THREE.DataTexture {
+  const data = new Uint8Array(size * size * 4);
+  let seed =
+    kind === 'rha_desert'
+      ? 1901
+      : kind === 'rha_olive'
+        ? 2803
+        : kind === 'era_tile'
+          ? 3709
+          : kind === 'track_tread'
+            ? 4603
+            : 5507;
+
+  const rand = () => {
+    seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+    return (seed >>> 24) / 255;
+  };
+
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      let r = 128;
+      let g = 128;
+      let b = 128;
+      const n = (rand() - 0.5) * 12;
+
+      if (kind === 'rha_desert') {
+        // CARC desert sand-tan RHA armor with subtle mottled arid camo, weld seams & bolt dots
+        const blotch =
+          Math.sin(x * 0.12 + Math.cos(y * 0.1) * 1.9) * 10 +
+          Math.cos((x - y) * 0.09) * 7;
+        const seam = x % 32 === 0 || y % 32 === 0 ? -24 : x % 32 === 1 || y % 32 === 1 ? 10 : 0;
+        const bolt =
+          (x % 32 === 4 || x % 32 === 28) && (y % 32 === 4 || y % 32 === 28) ? -28 : 0;
+        const grime = Math.sin(x * 0.35) * (y > size * 0.65 ? -8 : 0);
+        r = 194 + blotch + seam + bolt + grime + n;
+        g = 171 + blotch * 0.85 + seam + bolt + grime + n * 0.9;
+        b = 132 + blotch * 0.6 + seam + bolt + grime + n * 0.8;
+      } else if (kind === 'rha_olive') {
+        // Modern Russian/NATO matte olive-drab RHA armor with subtle digital/forest camo & rivets
+        const camo =
+          Math.sin(x * 0.11 + y * 0.08) + Math.cos(x * 0.07 - y * 0.14) > 0.45 ? -16 : 6;
+        const seam = x % 32 === 0 || y % 32 === 0 ? -22 : x % 32 === 1 || y % 32 === 1 ? 8 : 0;
+        const rivet = (x % 16 === 3 || x % 16 === 13) && (y % 32 === 3 || y % 32 === 29) ? -20 : 0;
+        r = 104 + camo * 0.85 + seam + rivet + n * 0.8;
+        g = 118 + camo + seam + rivet + n * 0.9;
+        b = 92 + camo * 0.7 + seam + rivet + n * 0.8;
+      } else if (kind === 'era_tile') {
+        // Relikt / Kontakt-5 modular ERA bricks with crisp recessed tile borders & mounting studs
+        const bx = x % 16;
+        const by = y % 16;
+        const border = bx === 0 || by === 0 ? -36 : bx === 1 || by === 1 ? 14 : bx === 15 || by === 15 ? -18 : 0;
+        const stud = (bx === 3 || bx === 12) && (by === 3 || by === 12) ? -22 : 0;
+        r = 148 + border + stud + n * 0.75;
+        g = 138 + border + stud + n * 0.75;
+        b = 110 + border * 0.8 + stud + n * 0.7;
+      } else if (kind === 'track_tread') {
+        // Armored caterpillar track grouser ribs & rubber road-pad blocks
+        const rib = y % 8 < 2 ? 22 : y % 8 === 2 ? -18 : 0;
+        const centerGuide = Math.abs(x - size * 0.5) < 4 ? 14 : 0;
+        const padGap = Math.abs(x - size * 0.25) < 2 || Math.abs(x - size * 0.75) < 2 ? -12 : 0;
+        const v = 38 + rib + centerGuide + padGap + n * 0.5;
+        r = v * 1.04;
+        g = v * 1.0;
+        b = v * 0.96;
+      } else {
+        // Recessed engine radiator cooling louvers
+        const slat = y % 6 < 2 ? -28 : y % 6 === 2 ? 18 : 4;
+        const frame = x < 3 || x > size - 4 ? 16 : 0;
+        const v = 46 + slat + frame + n * 0.4;
+        r = v * 0.96;
+        g = v * 1.0;
+        b = v * 1.06;
+      }
+
+      const idx = (y * size + x) * 4;
+      data[idx] = Math.max(0, Math.min(255, Math.round(r)));
+      data[idx + 1] = Math.max(0, Math.min(255, Math.round(g)));
+      data[idx + 2] = Math.max(0, Math.min(255, Math.round(b)));
+      data[idx + 3] = 255;
+    }
+  }
+
+  const tex = new THREE.DataTexture(data, size, size, THREE.RGBAFormat);
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.repeat.set(kind === 'track_tread' ? 1 : 2, kind === 'track_tread' ? 6 : 2);
+  tex.needsUpdate = true;
+  return tex;
+}
+
 export interface VehicleAssetCache {
   hullMat: THREE.MeshLambertMaterial;
   hullDesertMat: THREE.MeshLambertMaterial;
+  hullAccentMat: THREE.MeshLambertMaterial;
+  eraMat: THREE.MeshLambertMaterial;
+  rubberMat: THREE.MeshLambertMaterial;
   trackMat: THREE.MeshLambertMaterial;
-  steelDarkMat: THREE.MeshLambertMaterial;
+  louverMat: THREE.MeshLambertMaterial;
+  rimMat: THREE.MeshPhongMaterial;
+  steelDarkMat: THREE.MeshPhongMaterial;
+  steelBrightMat: THREE.MeshPhongMaterial;
+  brassMat: THREE.MeshPhongMaterial;
   glassMat: THREE.MeshPhongMaterial;
-  lampMat: THREE.MeshBasicMaterial;
-  tailLampMat: THREE.MeshBasicMaterial;
+  ballisticGlassMat: THREE.MeshPhongMaterial;
+  opticLensMat: THREE.MeshBasicMaterial;
+  opticAmberMat: THREE.MeshBasicMaterial;
+  lampOnMat: THREE.MeshBasicMaterial;
+  lampOffMat: THREE.MeshLambertMaterial;
+  turnSignalMat: THREE.MeshLambertMaterial;
+  brakeOffMat: THREE.MeshLambertMaterial;
+  brakeOnMat: THREE.MeshBasicMaterial;
+  hazardMat: THREE.MeshLambertMaterial;
+  crateMat: THREE.MeshLambertMaterial;
+  woodLogMat: THREE.MeshLambertMaterial;
+  jerrycanMat: THREE.MeshLambertMaterial;
+  missileTipMat: THREE.MeshLambertMaterial;
   stripeBlueMat: THREE.MeshLambertMaterial;
   stripeRedMat: THREE.MeshLambertMaterial;
   stripeNeutralMat: THREE.MeshLambertMaterial;
+  muzzleFlashMat: THREE.MeshBasicMaterial;
+  // Destruction & scorched wreck shared materials
+  wreckCharMat: THREE.MeshLambertMaterial;
+  wreckRustMat: THREE.MeshLambertMaterial;
+  wreckEmberMat: THREE.MeshBasicMaterial;
+  // Shared debris geometries
+  debrisPlateGeo: THREE.BoxGeometry;
+  debrisWheelGeo: THREE.CylinderGeometry;
   disposableGeos: THREE.BufferGeometry[];
+  disposableTexs: THREE.Texture[];
   dispose: () => void;
 }
 
 export function createVehicleAssetCache(textures: TextureLibrary): VehicleAssetCache {
-  const hullMat = new THREE.MeshLambertMaterial({ map: textures.armorPlate, color: 0x6b7766 });
-  const hullDesertMat = new THREE.MeshLambertMaterial({ map: textures.armorPlate, color: 0xb09a74 });
-  const trackMat = new THREE.MeshLambertMaterial({ color: 0x22262b });
-  const steelDarkMat = new THREE.MeshLambertMaterial({ color: 0x343b44 });
-  const glassMat = new THREE.MeshPhongMaterial({ color: 0x16324f, specular: 0x93c5fd, shininess: 110 });
-  const lampMat = new THREE.MeshBasicMaterial({ color: 0xfff2c2 });
-  const tailLampMat = new THREE.MeshBasicMaterial({ color: 0xff3b30 });
+  const desertTex = makeVehicleDataTexture('rha_desert', 64);
+  const oliveTex = makeVehicleDataTexture('rha_olive', 64);
+  const eraTex = makeVehicleDataTexture('era_tile', 64);
+  const trackTex = makeVehicleDataTexture('track_tread', 64);
+  const louverTex = makeVehicleDataTexture('louver', 64);
+  const disposableTexs: THREE.Texture[] = [desertTex, oliveTex, eraTex, trackTex, louverTex];
+
+  const hullMat = new THREE.MeshLambertMaterial({ map: oliveTex, color: 0xbfc8b5 });
+  const hullDesertMat = new THREE.MeshLambertMaterial({ map: desertTex, color: 0xe6d9bf });
+  const hullAccentMat = new THREE.MeshLambertMaterial({ map: textures.armorPlate, color: 0x454f59 });
+  const eraMat = new THREE.MeshLambertMaterial({ map: eraTex, color: 0xd0c6ae });
+  const rubberMat = new THREE.MeshLambertMaterial({ color: 0x20242a });
+  const trackMat = new THREE.MeshLambertMaterial({ map: trackTex, color: 0x858b94 });
+  const louverMat = new THREE.MeshLambertMaterial({ map: louverTex, color: 0x8e98a4 });
+  const rimMat = new THREE.MeshPhongMaterial({ color: 0x62707d, specular: 0xdbeafe, shininess: 78 });
+  const steelDarkMat = new THREE.MeshPhongMaterial({ color: 0x2b323b, specular: 0x94a3b8, shininess: 68 });
+  const steelBrightMat = new THREE.MeshPhongMaterial({ color: 0x8c9aa8, specular: 0xf8fafc, shininess: 115 });
+  const brassMat = new THREE.MeshPhongMaterial({ color: 0xdca836, specular: 0xfff5c0, shininess: 105 });
+  const glassMat = new THREE.MeshPhongMaterial({ color: 0x0e2a44, specular: 0xbae6fd, shininess: 135 });
+  const ballisticGlassMat = new THREE.MeshPhongMaterial({
+    color: 0x1e4d6b,
+    specular: 0xe0f2fe,
+    shininess: 140,
+    transparent: true,
+    opacity: 0.42,
+    depthWrite: false,
+  });
+  const opticLensMat = new THREE.MeshBasicMaterial({ color: 0x22e8c8 });
+  const opticAmberMat = new THREE.MeshBasicMaterial({ color: 0xf59e0b });
+  const lampOnMat = new THREE.MeshBasicMaterial({ color: 0xfff6d1 });
+  const lampOffMat = new THREE.MeshLambertMaterial({ color: 0x9aa4b0 });
+  const turnSignalMat = new THREE.MeshLambertMaterial({ color: 0xd97706 });
+  const brakeOffMat = new THREE.MeshLambertMaterial({ color: 0x7f1d1d });
+  const brakeOnMat = new THREE.MeshBasicMaterial({ color: 0xff2e2e });
+  const hazardMat = new THREE.MeshLambertMaterial({ map: textures.hazardStripe });
+  const crateMat = new THREE.MeshLambertMaterial({ map: textures.woodCrate });
+  const woodLogMat = new THREE.MeshLambertMaterial({ map: textures.gunWood, color: 0x8b6748 });
+  const jerrycanMat = new THREE.MeshLambertMaterial({ color: 0xb91c1c });
+  const missileTipMat = new THREE.MeshLambertMaterial({ color: 0xea580c });
   const stripeBlueMat = new THREE.MeshLambertMaterial({ color: 0x0ea5e9 });
   const stripeRedMat = new THREE.MeshLambertMaterial({ color: 0xef4444 });
   const stripeNeutralMat = new THREE.MeshLambertMaterial({ color: 0xeab308 });
-  const disposableGeos: THREE.BufferGeometry[] = [];
+  const muzzleFlashMat = new THREE.MeshBasicMaterial({
+    map: textures.muzzleFlash,
+    color: 0xffdf7a,
+    transparent: true,
+    opacity: 0.95,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+    side: THREE.DoubleSide,
+  });
+
+  const wreckCharMat = new THREE.MeshLambertMaterial({ map: textures.armorPlate, color: 0x1e2126 });
+  const wreckRustMat = new THREE.MeshLambertMaterial({ map: textures.armorPlate, color: 0x482c20 });
+  const wreckEmberMat = new THREE.MeshBasicMaterial({ color: 0xff5e1a });
+
+  const debrisPlateGeo = new THREE.BoxGeometry(0.95, 0.16, 0.72);
+  const debrisWheelGeo = new THREE.CylinderGeometry(0.46, 0.46, 0.36, 10);
+  debrisWheelGeo.rotateZ(Math.PI / 2);
+
+  const disposableGeos: THREE.BufferGeometry[] = [debrisPlateGeo, debrisWheelGeo];
+
+  const allMats: THREE.Material[] = [
+    hullMat,
+    hullDesertMat,
+    hullAccentMat,
+    eraMat,
+    rubberMat,
+    trackMat,
+    louverMat,
+    rimMat,
+    steelDarkMat,
+    steelBrightMat,
+    brassMat,
+    glassMat,
+    ballisticGlassMat,
+    opticLensMat,
+    opticAmberMat,
+    lampOnMat,
+    lampOffMat,
+    turnSignalMat,
+    brakeOffMat,
+    brakeOnMat,
+    hazardMat,
+    crateMat,
+    woodLogMat,
+    jerrycanMat,
+    missileTipMat,
+    stripeBlueMat,
+    stripeRedMat,
+    stripeNeutralMat,
+    muzzleFlashMat,
+    wreckCharMat,
+    wreckRustMat,
+    wreckEmberMat,
+  ];
 
   return {
     hullMat,
     hullDesertMat,
+    hullAccentMat,
+    eraMat,
+    rubberMat,
     trackMat,
+    louverMat,
+    rimMat,
     steelDarkMat,
+    steelBrightMat,
+    brassMat,
     glassMat,
-    lampMat,
-    tailLampMat,
+    ballisticGlassMat,
+    opticLensMat,
+    opticAmberMat,
+    lampOnMat,
+    lampOffMat,
+    turnSignalMat,
+    brakeOffMat,
+    brakeOnMat,
+    hazardMat,
+    crateMat,
+    woodLogMat,
+    jerrycanMat,
+    missileTipMat,
     stripeBlueMat,
     stripeRedMat,
     stripeNeutralMat,
+    muzzleFlashMat,
+    wreckCharMat,
+    wreckRustMat,
+    wreckEmberMat,
+    debrisPlateGeo,
+    debrisWheelGeo,
     disposableGeos,
+    disposableTexs,
     dispose: () => {
       for (const g of disposableGeos) g.dispose();
-      hullMat.dispose();
-      hullDesertMat.dispose();
-      trackMat.dispose();
-      steelDarkMat.dispose();
-      glassMat.dispose();
-      lampMat.dispose();
-      tailLampMat.dispose();
-      stripeBlueMat.dispose();
-      stripeRedMat.dispose();
-      stripeNeutralMat.dispose();
+      for (const m of allMats) m.dispose();
+      for (const t of disposableTexs) t.dispose();
     },
   };
+}
+
+/**
+ * Lightweight per-group static mesh batcher: merges dozens of sculpted armor plates, louvers, ERA
+ * tiles, slat bars, and extruded hulls per material into ~5–8 draw calls for buttery 60 FPS!
+ */
+class VehiclePartBatcher {
+  private buckets = new Map<THREE.Material, THREE.BufferGeometry[]>();
+  private tmpMat = new THREE.Matrix4();
+  private tmpPos = new THREE.Vector3();
+  private tmpQuat = new THREE.Quaternion();
+  private tmpEuler = new THREE.Euler(0, 0, 0, 'XYZ');
+  private tmpScale = new THREE.Vector3(1, 1, 1);
+
+  private pushGeo(
+    mat: THREE.Material,
+    raw: THREE.BufferGeometry,
+    x = 0,
+    y = 0,
+    z = 0,
+    rx = 0,
+    ry = 0,
+    rz = 0
+  ): void {
+    const g = raw.index ? raw.toNonIndexed() : raw;
+    if (g !== raw) raw.dispose();
+    // Ensure consistent position/normal/uv attributes across Box/Cylinder/Extrude geometries
+    if (!g.attributes.normal) g.computeVertexNormals();
+    if (!g.attributes.uv) {
+      const count = g.attributes.position.count;
+      g.setAttribute('uv', new THREE.BufferAttribute(new Float32Array(count * 2), 2));
+    }
+    for (const key of Object.keys(g.attributes)) {
+      if (key !== 'position' && key !== 'normal' && key !== 'uv') {
+        g.deleteAttribute(key);
+      }
+    }
+
+    if (x !== 0 || y !== 0 || z !== 0 || rx !== 0 || ry !== 0 || rz !== 0) {
+      this.tmpPos.set(x, y, z);
+      this.tmpEuler.set(rx, ry, rz, 'XYZ');
+      this.tmpQuat.setFromEuler(this.tmpEuler);
+      this.tmpMat.compose(this.tmpPos, this.tmpQuat, this.tmpScale);
+      g.applyMatrix4(this.tmpMat);
+    }
+
+    let list = this.buckets.get(mat);
+    if (!list) {
+      list = [];
+      this.buckets.set(mat, list);
+    }
+    list.push(g);
+  }
+
+  addBox(
+    mat: THREE.Material,
+    w: number,
+    h: number,
+    d: number,
+    x = 0,
+    y = 0,
+    z = 0,
+    rx = 0,
+    ry = 0,
+    rz = 0
+  ): void {
+    this.pushGeo(mat, new THREE.BoxGeometry(w, h, d), x, y, z, rx, ry, rz);
+  }
+
+  addCyl(
+    mat: THREE.Material,
+    rt: number,
+    rb: number,
+    h: number,
+    segs: number,
+    x = 0,
+    y = 0,
+    z = 0,
+    rx = 0,
+    ry = 0,
+    rz = 0
+  ): void {
+    this.pushGeo(mat, new THREE.CylinderGeometry(rt, rb, h, segs), x, y, z, rx, ry, rz);
+  }
+
+  addCone(
+    mat: THREE.Material,
+    r: number,
+    h: number,
+    segs: number,
+    x = 0,
+    y = 0,
+    z = 0,
+    rx = 0,
+    ry = 0,
+    rz = 0
+  ): void {
+    this.pushGeo(mat, new THREE.ConeGeometry(r, h, segs), x, y, z, rx, ry, rz);
+  }
+
+  /**
+   * Extrudes a 2D side silhouette [(z, y), ...] symmetrically across width along X!
+   * Ideal for authentic sloped glacis MBT hulls, boat-shaped amphibious IFVs, and angled hoods.
+   */
+  addSideProfile(
+    mat: THREE.Material,
+    pts: Array<[number, number]>,
+    width: number,
+    x = 0,
+    y = 0,
+    z = 0,
+    bevel = 0.035
+  ): void {
+    const shape = new THREE.Shape();
+    shape.moveTo(pts[0][0], pts[0][1]);
+    for (let i = 1; i < pts.length; i++) {
+      shape.lineTo(pts[i][0], pts[i][1]);
+    }
+    shape.closePath();
+    const depth = Math.max(0.05, width - bevel * 2);
+    const g = new THREE.ExtrudeGeometry(shape, {
+      depth,
+      bevelEnabled: bevel > 0,
+      bevelThickness: bevel,
+      bevelSize: bevel,
+      bevelSegments: 1,
+      curveSegments: 1,
+    });
+    g.translate(0, 0, -depth * 0.5);
+    g.rotateY(-Math.PI / 2);
+    // Normalize extruded UVs to world-meter scale so armor textures tile cleanly
+    const uv = g.attributes.uv as THREE.BufferAttribute;
+    for (let i = 0; i < uv.count; i++) {
+      uv.setXY(i, uv.getX(i) * 0.42, uv.getY(i) * 0.42);
+    }
+    this.pushGeo(mat, g, x, y, z);
+  }
+
+  /**
+   * Extrudes a 2D top-down plan silhouette [(x, forwardDist = -z), ...] upward along +Y!
+   * Ideal for sculpted welded arrowhead MBT turrets & faceted unmanned IFV combat modules!
+   */
+  addPlanProfile(
+    mat: THREE.Material,
+    pts: Array<[number, number]>,
+    height: number,
+    x = 0,
+    y = 0,
+    z = 0,
+    bevel = 0.04
+  ): void {
+    const shape = new THREE.Shape();
+    shape.moveTo(pts[0][0], pts[0][1]);
+    for (let i = 1; i < pts.length; i++) {
+      shape.lineTo(pts[i][0], pts[i][1]);
+    }
+    shape.closePath();
+    const depth = Math.max(0.04, height - bevel * 2);
+    const g = new THREE.ExtrudeGeometry(shape, {
+      depth,
+      bevelEnabled: bevel > 0,
+      bevelThickness: bevel,
+      bevelSize: bevel,
+      bevelSegments: 1,
+      curveSegments: 1,
+    });
+    g.rotateX(-Math.PI / 2);
+    g.translate(0, bevel, 0);
+    const uv = g.attributes.uv as THREE.BufferAttribute;
+    for (let i = 0; i < uv.count; i++) {
+      uv.setXY(i, uv.getX(i) * 0.48, uv.getY(i) * 0.48);
+    }
+    this.pushGeo(mat, g, x, y, z);
+  }
+
+  flush(parent: THREE.Object3D, castShadow: boolean, disposableGeos: THREE.BufferGeometry[]): THREE.Mesh[] {
+    const out: THREE.Mesh[] = [];
+    for (const [mat, geos] of this.buckets.entries()) {
+      if (geos.length === 0) continue;
+      const merged = mergeGeometries(geos, false);
+      for (const g of geos) g.dispose();
+      if (!merged) continue;
+      disposableGeos.push(merged);
+      const mesh = new THREE.Mesh(merged, mat);
+      mesh.castShadow = castShadow && !mat.transparent;
+      mesh.receiveShadow = !mat.transparent;
+      parent.add(mesh);
+      out.push(mesh);
+    }
+    this.buckets.clear();
+    return out;
+  }
 }
 
 export interface VehicleRaycastHit {
@@ -211,6 +698,14 @@ export interface VehicleRaycastHit {
   normal: THREE.Vector3;
   localZ: number;
   rearHit: boolean;
+  part: 'hull' | 'turret';
+}
+
+export interface VehicleActorCollisionResult {
+  collided: boolean;
+  groundedOnRoof: boolean;
+  normalX: number;
+  normalZ: number;
 }
 
 export interface VehicleDamageResult {
@@ -220,10 +715,225 @@ export interface VehicleDamageResult {
   rearCrit: boolean;
 }
 
+export interface VehicleCameraPose {
+  position: THREE.Vector3;
+  lookTarget: THREE.Vector3;
+  direction: THREE.Vector3;
+  fellBackToFirstPerson: boolean;
+}
+
 function normalizeAngle(a: number): number {
   while (a > Math.PI) a -= Math.PI * 2;
   while (a < -Math.PI) a += Math.PI * 2;
   return a;
+}
+
+/**
+ * Reusable exact OBB raycast helper shared by both live MilitaryVehicle (hull & turret) and persistent VehicleWreck cover!
+ */
+function raycastYawAlignedBox(
+  origin: THREE.Vector3,
+  dir: THREE.Vector3,
+  maxDist: number,
+  pos: THREE.Vector3,
+  yaw: number,
+  halfW: number,
+  halfL: number,
+  height: number,
+  minY = 0.12,
+  part: 'hull' | 'turret' = 'hull'
+): VehicleRaycastHit | null {
+  const cx = pos.x;
+  const cy = pos.y + (minY + height) * 0.5;
+  const cz = pos.z;
+  const rx = cx - origin.x;
+  const ry = cy - origin.y;
+  const rz = cz - origin.z;
+  const proj = rx * dir.x + ry * dir.y + rz * dir.z;
+  const boundR = Math.hypot(halfW, halfL, (height - minY) * 0.5) + 0.6;
+  if (proj < -boundR || proj > maxDist + boundR) return null;
+  const perpSq = rx * rx + ry * ry + rz * rz - proj * proj;
+  if (perpSq > boundR * boundR) return null;
+
+  const c = Math.cos(-yaw);
+  const s = Math.sin(-yaw);
+  const ox = (origin.x - pos.x) * c + (origin.z - pos.z) * s;
+  const oy = origin.y - pos.y;
+  const oz = -(origin.x - pos.x) * s + (origin.z - pos.z) * c;
+
+  const dx = dir.x * c + dir.z * s;
+  const dy = dir.y;
+  const dz = -dir.x * s + dir.z * c;
+
+  const minX = -halfW;
+  const maxX = halfW;
+  const maxY = height;
+  const minZ = -halfL;
+  const maxZ = halfL;
+
+  const invDx = Math.abs(dx) > 1e-8 ? 1 / dx : 1e12;
+  const invDy = Math.abs(dy) > 1e-8 ? 1 / dy : 1e12;
+  const invDz = Math.abs(dz) > 1e-8 ? 1 / dz : 1e12;
+
+  let t1 = (minX - ox) * invDx;
+  let t2 = (maxX - ox) * invDx;
+  let nx = -1;
+  if (t1 > t2) {
+    const tmp = t1;
+    t1 = t2;
+    t2 = tmp;
+    nx = 1;
+  }
+  let tmin = t1;
+  let tmax = t2;
+  let hitNx = nx;
+  let hitNy = 0;
+  let hitNz = 0;
+
+  t1 = (minY - oy) * invDy;
+  t2 = (maxY - oy) * invDy;
+  let ny = -1;
+  if (t1 > t2) {
+    const tmp = t1;
+    t1 = t2;
+    t2 = tmp;
+    ny = 1;
+  }
+  if (t1 > tmin) {
+    tmin = t1;
+    hitNx = 0;
+    hitNy = ny;
+    hitNz = 0;
+  }
+  if (t2 < tmax) tmax = t2;
+  if (tmin > tmax) return null;
+
+  t1 = (minZ - oz) * invDz;
+  t2 = (maxZ - oz) * invDz;
+  let nz = -1;
+  if (t1 > t2) {
+    const tmp = t1;
+    t1 = t2;
+    t2 = tmp;
+    nz = 1;
+  }
+  if (t1 > tmin) {
+    tmin = t1;
+    hitNx = 0;
+    hitNy = 0;
+    hitNz = nz;
+  }
+  if (t2 < tmax) tmax = t2;
+  if (tmin > tmax || tmin < 0.05 || tmin > maxDist) return null;
+
+  const localHitZ = oz + dz * tmin;
+  const rearHit = localHitZ > halfL * 0.42;
+
+  const cw = Math.cos(yaw);
+  const sw = Math.sin(yaw);
+  const worldNx = hitNx * cw + hitNz * sw;
+  const worldNz = -hitNx * sw + hitNz * cw;
+
+  return {
+    distance: tmin,
+    point: new THREE.Vector3().copy(origin).addScaledVector(dir, tmin),
+    normal: new THREE.Vector3(worldNx, hitNy, worldNz).normalize(),
+    localZ: localHitZ,
+    rearHit,
+    part,
+  };
+}
+
+function getVehicleMass(type: VehicleType): number {
+  return type === 'tank' ? 46 : type === 'ifv' ? 16 : 5.5;
+}
+
+/**
+ * Exact 2D Oriented Bounding Box Separating Axis Theorem (SAT) collision between two vehicles!
+ * Handles rectangular hull profiles, vertical bridge/wadi separation, mass-weighted pushout,
+ * momentum transfer, and realistic suspension shock jolts.
+ */
+function resolveVehicleVsVehicleOBB(a: MilitaryVehicle, b: MilitaryVehicle): boolean {
+  if (Math.abs(a.pos.y - b.pos.y) > 2.8) return false;
+  const dx = a.pos.x - b.pos.x;
+  const dz = a.pos.z - b.pos.z;
+  const broadR = a.spec.halfL + b.spec.halfL + 1.5;
+  if (dx * dx + dz * dz > broadR * broadR) return false;
+
+  const arx = Math.cos(a.yaw);
+  const arz = -Math.sin(a.yaw);
+  const afx = -Math.sin(a.yaw);
+  const afz = -Math.cos(a.yaw);
+
+  const brx = Math.cos(b.yaw);
+  const brz = -Math.sin(b.yaw);
+  const bfx = -Math.sin(b.yaw);
+  const bfz = -Math.cos(b.yaw);
+
+  const axes: Array<[number, number]> = [
+    [arx, arz],
+    [afx, afz],
+    [brx, brz],
+    [bfx, bfz],
+  ];
+
+  let minOverlap = Infinity;
+  let mtvX = 0;
+  let mtvZ = 0;
+
+  for (let i = 0; i < 4; i++) {
+    const ux = axes[i][0];
+    const uz = axes[i][1];
+    const centerProj = dx * ux + dz * uz;
+    const projA =
+      a.spec.halfW * Math.abs(arx * ux + arz * uz) +
+      a.spec.halfL * Math.abs(afx * ux + afz * uz);
+    const projB =
+      b.spec.halfW * Math.abs(brx * ux + brz * uz) +
+      b.spec.halfL * Math.abs(bfx * ux + bfz * uz);
+    const overlap = projA + projB - Math.abs(centerProj);
+    if (overlap <= 0) return false;
+    if (overlap < minOverlap) {
+      minOverlap = overlap;
+      const sign = centerProj >= 0 ? 1 : -1;
+      mtvX = ux * sign;
+      mtvZ = uz * sign;
+    }
+  }
+
+  const invA = 1 / getVehicleMass(a.type);
+  const invB = 1 / getVehicleMass(b.type);
+  const invSum = invA + invB;
+  const wA = invA / invSum;
+  const wB = invB / invSum;
+
+  a.pos.x += mtvX * minOverlap * wA;
+  a.pos.z += mtvZ * minOverlap * wA;
+  b.pos.x -= mtvX * minOverlap * wB;
+  b.pos.z -= mtvZ * minOverlap * wB;
+
+  const relVn = (a.vel.x - b.vel.x) * mtvX + (a.vel.z - b.vel.z) * mtvZ;
+  if (relVn < 0) {
+    const restitution = 0.16;
+    const j = (-(1 + restitution) * relVn) / invSum;
+    a.vel.x += mtvX * j * invA;
+    a.vel.z += mtvZ * j * invA;
+    b.vel.x -= mtvX * j * invB;
+    b.vel.z -= mtvZ * j * invB;
+
+    a.speed = a.vel.x * afx + a.vel.z * afz;
+    a.latSpeed = a.vel.x * arx + a.vel.z * arz;
+    b.speed = b.vel.x * bfx + b.vel.z * bfz;
+    b.latSpeed = b.vel.x * brx + b.vel.z * brz;
+
+    const impactMag = Math.min(0.6, Math.abs(relVn) * 0.04);
+    if (impactMag > 0.08) {
+      a.applyCollisionShock(mtvX, mtvZ, impactMag * wA * 1.4);
+      b.applyCollisionShock(-mtvX, -mtvZ, impactMag * wB * 1.4);
+    }
+  }
+
+  return true;
 }
 
 export class MilitaryVehicle {
@@ -236,12 +946,20 @@ export class MilitaryVehicle {
   readonly turretGroup = new THREE.Group();
   readonly gunPivot = new THREE.Group();
   readonly muzzleNode = new THREE.Object3D();
+  /** Exact 3D optical aperture mounted on gunPivot — guaranteed unobstructed across all pitches & slopes! */
+  readonly gunnerOpticNode = new THREE.Object3D();
 
   private cache: VehicleAssetCache;
-  private wheels: THREE.Object3D[] = [];
+  private leftWheels: THREE.Object3D[] = [];
+  private rightWheels: THREE.Object3D[] = [];
+  private steerPivots: THREE.Group[] = [];
+  private antennas: THREE.Group[] = [];
+  private headlightMeshes: THREE.Mesh[] = [];
+  private brakeLightMeshes: THREE.Mesh[] = [];
   private teamStripeMeshes: THREE.Mesh[] = [];
   private barrelGroup = new THREE.Group();
-  private muzzleFlashMesh: THREE.Mesh;
+  private atgmPodGroup: THREE.Group | null = null;
+  private muzzleFlashGroup = new THREE.Group();
   private muzzleFlashTimer = 0;
 
   readonly pos = new THREE.Vector3();
@@ -249,11 +967,42 @@ export class MilitaryVehicle {
   yaw = 0;
   hullPitch = 0;
   hullRoll = 0;
+  /** Longitudinal forward speed in hull local frame (m/s). */
   speed = 0;
+  /** Lateral tire/track slip velocity in hull local frame (m/s). */
+  latSpeed = 0;
+  /** Hull angular yaw velocity (rad/s, negative = turning right). */
+  yawRate = 0;
+  /** Current automatic transmission gear: -1 = R, 0 = N, 1..gearCount = forward. */
+  gear = 0;
+  /** Normalized live engine RPM (0..1) for sound & HUD telemetry. */
+  rpmRatio = 0.14;
+  handbrakeActive = false;
+  drifting = false;
+  onPavedSurface = false;
 
   turretYaw = 0;
   turretPitch = 0;
+  private turretYawRate = 0;
   barrelRecoil = 0;
+  atgmRecoil = 0;
+
+  // Dynamic suspension, steering, recoil chassis rock & whip antenna oscillation states!
+  steerAngle = 0;
+  suspPitch = 0;
+  suspRoll = 0;
+  suspBounceY = 0;
+  private suspPitchVel = 0;
+  private suspRollVel = 0;
+  private suspVertY = 0;
+  private suspVertVel = 0;
+  private prevGroundY = 0;
+  antennaPitch = 0;
+  antennaRoll = 0;
+  private antennaPitchVel = 0;
+  private antennaRollVel = 0;
+  private idlePhase = 0;
+  private brakingActive = false;
 
   hp: number;
   readonly maxHp: number;
@@ -264,6 +1013,10 @@ export class MilitaryVehicle {
   driverId: string | null = null;
   driverIsBot = false;
   driverName = '';
+  lastDriverId: string | null = null;
+  lastDriverName = '';
+  lastDriverTeam: Team | null = null;
+  ghostCoastTimer = 0;
 
   weaponSlot: 'primary' | 'secondary' = 'primary';
   primaryAmmo: number;
@@ -272,15 +1025,17 @@ export class MilitaryVehicle {
   secondaryCooldown = 0;
 
   smokeAccum = 0;
+  dustAccum = 0;
   engineSoundAccum = 0;
   abandonedTimer = 0;
   repairing = false;
   spottedTimer = 0;
   fireVisibleTimer = 0;
 
-  // Scratch vectors
-  private tmpPos = new THREE.Vector3();
-  private tmpNormal = new THREE.Vector3();
+  // Scratch vectors for zero-GC camera math
+  private camTmpA = new THREE.Vector3();
+  private camTmpB = new THREE.Vector3();
+  private camTmpC = new THREE.Vector3();
 
   constructor(spawnDef: VehicleSpawnDef, cache: VehicleAssetCache, castShadow: boolean) {
     this.id = spawnDef.id;
@@ -295,25 +1050,34 @@ export class MilitaryVehicle {
 
     this.root.add(this.hullGroup);
     this.hullGroup.add(this.turretGroup);
-    this.turretGroup.position.set(0, this.spec.turretY, this.type === 'buggy' ? 0.15 : -0.15);
+    const turretZ = this.type === 'buggy' ? 0.08 : this.type === 'ifv' ? -0.22 : -0.18;
+    this.turretGroup.position.set(0, this.spec.turretY, turretZ);
     this.turretGroup.add(this.gunPivot);
     this.gunPivot.add(this.barrelGroup);
+    this.gunPivot.add(this.gunnerOpticNode);
 
-    const flashGeo = new THREE.SphereGeometry(this.type === 'tank' ? 0.72 : this.type === 'ifv' ? 0.36 : 0.22, 6, 6);
-    const flashMat = new THREE.MeshBasicMaterial({ color: 0xffd25a });
-    cache.disposableGeos.push(flashGeo);
-    this.muzzleFlashMesh = new THREE.Mesh(flashGeo, flashMat);
-    this.muzzleFlashMesh.visible = false;
-    this.muzzleNode.add(this.muzzleFlashMesh);
+    // Crisp multi-plane additive star muzzle flash
+    const flashSize = this.type === 'tank' ? 2.15 : this.type === 'ifv' ? 1.08 : 0.68;
+    const planeGeo = new THREE.PlaneGeometry(flashSize, flashSize);
+    cache.disposableGeos.push(planeGeo);
+    const f1 = new THREE.Mesh(planeGeo, cache.muzzleFlashMat);
+    const f2 = new THREE.Mesh(planeGeo, cache.muzzleFlashMat);
+    f2.rotation.y = Math.PI / 2;
+    const f3 = new THREE.Mesh(planeGeo, cache.muzzleFlashMat);
+    f3.rotation.x = Math.PI / 2;
+    this.muzzleFlashGroup.add(f1, f2, f3);
+    this.muzzleFlashGroup.visible = false;
+    this.muzzleNode.add(this.muzzleFlashGroup);
 
     if (this.type === 'tank') this.buildTankMesh(castShadow);
     else if (this.type === 'ifv') this.buildIfvMesh(castShadow);
     else this.buildBuggyMesh(castShadow);
 
     this.setVisualTeam(this.team);
+    this.updateLightsVisual();
   }
 
-  private addPart(
+  private addDynamicPart(
     parent: THREE.Object3D,
     geo: THREE.BufferGeometry,
     mat: THREE.Material,
@@ -337,125 +1101,716 @@ export class MilitaryVehicle {
     return m;
   }
 
+  /**
+   * Detailed real-world military wheel/roadwheel assembly (batched into just 2–3 draw calls per wheel):
+   * deep-lugged rubber tire, recessed armored dish rim, central hub cap / CTIS protector, & radial spokes!
+   */
+  private addDetailedWheel(
+    x: number,
+    y: number,
+    z: number,
+    radius: number,
+    width: number,
+    isLeft: boolean,
+    steerable: boolean,
+    style: 'tank_road' | 'tank_sprocket' | 'ctis_ifv' | 'hmmwv_offroad',
+    castShadow: boolean
+  ): void {
+    const c = this.cache;
+    const mount = new THREE.Group();
+    mount.position.set(x, y, z);
+    this.hullGroup.add(mount);
+    if (steerable) this.steerPivots.push(mount);
+
+    const spinGroup = new THREE.Group();
+    mount.add(spinGroup);
+
+    const wb = new VehiclePartBatcher();
+    const outSign = isLeft ? -1 : 1;
+
+    if (style === 'tank_road') {
+      // T-90M dual-rubberized stamped steel road wheel with 6 radial stiffening ribs & central hubcap (2 draw calls!)
+      wb.addCyl(c.rubberMat, radius, radius, width * 0.44, 14, -width * 0.25, 0, 0, 0, 0, Math.PI / 2);
+      wb.addCyl(c.rubberMat, radius, radius, width * 0.44, 14, width * 0.25, 0, 0, 0, 0, Math.PI / 2);
+      wb.addCyl(c.rubberMat, radius * 0.28, radius * 0.34, width + 0.08, 8, 0, 0, 0, 0, 0, Math.PI / 2);
+      wb.addCyl(c.hullDesertMat, radius * 0.78, radius * 0.78, width + 0.02, 12, 0, 0, 0, 0, 0, Math.PI / 2);
+      for (let a = 0; a < 3; a++) {
+        wb.addBox(c.rubberMat, width + 0.05, radius * 1.38, radius * 0.13, 0, 0, 0, (a * Math.PI) / 3, 0, 0);
+      }
+    } else if (style === 'tank_sprocket') {
+      // Toothed drive sprocket / idler drum (2 draw calls!)
+      wb.addCyl(c.steelDarkMat, radius * 0.96, radius * 0.96, width, 12, 0, 0, 0, 0, 0, Math.PI / 2);
+      wb.addCyl(c.rimMat, radius * 0.54, radius * 0.54, width + 0.08, 10, 0, 0, 0, 0, 0, Math.PI / 2);
+      for (let a = 0; a < 4; a++) {
+        wb.addBox(c.rimMat, width + 0.04, radius * 2.12, radius * 0.14, 0, 0, 0, (a * Math.PI) / 4, 0, 0);
+      }
+    } else {
+      // BTR-82A CTIS / HMMWV 37" MT/R deep-tread armored off-road wheel
+      wb.addCyl(c.rubberMat, radius, radius, width, 14, 0, 0, 0, 0, 0, Math.PI / 2);
+      // Aggressive shoulder tread lugs around circumference (8 lugs)
+      for (let k = 0; k < 8; k++) {
+        const ang = (k / 8) * Math.PI * 2;
+        wb.addBox(
+          c.trackMat,
+          width * 0.94,
+          0.08,
+          radius * 0.24,
+          0,
+          Math.sin(ang) * (radius - 0.01),
+          Math.cos(ang) * (radius - 0.01),
+          -ang,
+          0,
+          0
+        );
+      }
+      const rimColor = style === 'ctis_ifv' ? c.hullMat : c.hullDesertMat;
+      wb.addCyl(rimColor, radius * 0.58, radius * 0.58, width + 0.03, 12, 0, 0, 0, 0, 0, Math.PI / 2);
+      // Recessed dish face + CTIS/portal armored hubcap + lug ring
+      wb.addCyl(c.steelDarkMat, radius * 0.28, radius * 0.34, width + 0.1, 8, outSign * 0.02, 0, 0, 0, 0, Math.PI / 2);
+      wb.addBox(c.rimMat, width + 0.06, radius * 0.96, radius * 0.13, 0, 0, 0);
+      wb.addBox(c.rimMat, width + 0.06, radius * 0.13, radius * 0.96, 0, 0, 0);
+    }
+
+    wb.flush(spinGroup, castShadow, this.cache.disposableGeos);
+
+    if (isLeft) this.leftWheels.push(spinGroup);
+    else this.rightWheels.push(spinGroup);
+  }
+
+  private addWhipAntenna(parent: THREE.Object3D, x: number, y: number, z: number, height: number): void {
+    const pivot = new THREE.Group();
+    pivot.position.set(x, y, z);
+    parent.add(pivot);
+    this.addDynamicPart(pivot, new THREE.CylinderGeometry(0.05, 0.072, 0.15, 6), this.cache.steelDarkMat, 0, 0.075, 0, false);
+    this.addDynamicPart(
+      pivot,
+      new THREE.CylinderGeometry(0.011, 0.024, height, 5),
+      this.cache.rubberMat,
+      0,
+      height * 0.5 + 0.1,
+      0,
+      false
+    );
+    this.antennas.push(pivot);
+  }
+
+  // =========================================================================
+  // MODEL 1: T-90M «PRORYV» MAIN BATTLE TANK (MBT «TUX-90M»)
+  // =========================================================================
   private buildTankMesh(castShadow: boolean): void {
     const c = this.cache;
-    // Lower armored chassis + sloped front glacis (nose at -Z!)
-    this.addPart(this.hullGroup, new THREE.BoxGeometry(3.45, 1.08, 6.2), c.hullDesertMat, 0, 1.02, 0.0, castShadow);
-    this.addPart(this.hullGroup, new THREE.BoxGeometry(3.35, 0.72, 1.45), c.hullDesertMat, 0, 1.08, -3.15, castShadow, -0.45);
-    // Twin armored track sponsons + road wheels
-    this.addPart(this.hullGroup, new THREE.BoxGeometry(0.68, 0.96, 6.45), c.trackMat, -1.78, 0.56, 0, castShadow);
-    this.addPart(this.hullGroup, new THREE.BoxGeometry(0.68, 0.96, 6.45), c.trackMat, 1.78, 0.56, 0, castShadow);
-    this.addPart(this.hullGroup, new THREE.BoxGeometry(0.84, 0.34, 6.55), c.hullMat, -1.76, 1.15, 0, castShadow);
-    this.addPart(this.hullGroup, new THREE.BoxGeometry(0.84, 0.34, 6.55), c.hullMat, 1.76, 1.15, 0, castShadow);
-    // Spinning track road wheels
-    for (const wz of [-2.4, -1.2, 0.0, 1.2, 2.4]) {
-      const wGeo = new THREE.CylinderGeometry(0.42, 0.42, 0.72, 10);
-      wGeo.rotateZ(Math.PI / 2);
-      const wL = this.addPart(this.hullGroup, wGeo, c.steelDarkMat, -1.8, 0.44, wz, false);
-      const wR = this.addPart(this.hullGroup, wGeo.clone(), c.steelDarkMat, 1.8, 0.44, wz, false);
-      this.wheels.push(wL, wR);
+    const hb = new VehiclePartBatcher();
+
+    // 1. Extruded Real-World Sloped T-90M Hull Tub (low, wide, sharp 68° glacis, undercut nose!)
+    hb.addSideProfile(
+      c.hullDesertMat,
+      [
+        [-3.52, 1.06], // front glacis beak
+        [-2.25, 1.54], // upper glacis crest
+        [1.15, 1.54], // main hull roof
+        [1.38, 1.62], // raised engine deck step
+        [3.12, 1.6], // rear deck
+        [3.35, 1.32], // rear upper bevel
+        [3.24, 0.62], // rear lower hull
+        [2.72, 0.44], // rear belly
+        [-2.62, 0.44], // flat belly pan
+        [-3.25, 0.64], // lower front glacis base
+      ],
+      3.16,
+      0,
+      0,
+      0,
+      0.04
+    );
+
+    // Upper glacis V-shaped «Relikt» ERA brick array (2 tiered rows of angled reactive tiles!)
+    for (const gx of [-1.14, -0.57, 0, 0.57, 1.14]) {
+      hb.addBox(c.eraMat, 0.53, 0.16, 0.72, gx, 1.34, -2.86, -0.36, 0, 0);
+      hb.addBox(c.eraMat, 0.53, 0.14, 0.55, gx, 1.14, -3.32, -0.36, 0, 0);
     }
-    // Headlights, rear exhaust deck & team ID stripes
-    this.addPart(this.hullGroup, new THREE.BoxGeometry(0.42, 0.24, 0.14), c.lampMat, -1.15, 1.32, -3.55, false);
-    this.addPart(this.hullGroup, new THREE.BoxGeometry(0.42, 0.24, 0.14), c.lampMat, 1.15, 1.32, -3.55, false);
-    this.addPart(this.hullGroup, new THREE.BoxGeometry(2.6, 0.25, 1.25), c.steelDarkMat, 0, 1.62, 2.25, false);
-    this.addPart(this.hullGroup, new THREE.BoxGeometry(0.28, 0.22, 0.14), c.tailLampMat, -1.25, 1.25, 3.12, false);
-    this.addPart(this.hullGroup, new THREE.BoxGeometry(0.28, 0.22, 0.14), c.tailLampMat, 1.25, 1.25, 3.12, false);
-    this.addPart(this.hullGroup, new THREE.BoxGeometry(0.14, 0.26, 4.2), c.stripeNeutralMat, -2.2, 1.16, 0, false, 0, 0, 0, true);
-    this.addPart(this.hullGroup, new THREE.BoxGeometry(0.14, 0.26, 4.2), c.stripeNeutralMat, 2.2, 1.16, 0, false, 0, 0, 0, true);
+    // Lower front glacis armored dozer/mine-blade lip + V-wave splash breaker + tow shackles & draped tow cable
+    hb.addBox(c.hullAccentMat, 3.05, 0.22, 0.16, 0, 0.62, -3.44, 0.55, 0, 0);
+    hb.addBox(c.steelDarkMat, 1.85, 0.08, 0.08, 0, 1.44, -2.54, 0, 0, 0);
+    for (const sx of [-1.08, 1.08]) {
+      hb.addBox(c.steelDarkMat, 0.22, 0.2, 0.38, sx, 0.88, -3.64);
+      hb.addCyl(c.steelBrightMat, 0.04, 0.04, 0.28, 6, sx, 0.88, -3.78, 0, 0, Math.PI / 2);
+    }
+    hb.addCyl(c.steelBrightMat, 0.032, 0.032, 2.24, 6, 0, 0.82, -3.66, 0, 0, Math.PI / 2); // braided front tow cable
 
-    // Armored Turret + ERA Cheek Plates + Commander Cupola + Radio Antenna
-    this.addPart(this.turretGroup, new THREE.BoxGeometry(2.65, 0.88, 3.35), c.hullDesertMat, 0, 0.12, 0.15, castShadow);
-    this.addPart(this.turretGroup, new THREE.BoxGeometry(2.45, 0.65, 1.1), c.hullMat, 0, 0.08, -1.6, castShadow, -0.32);
-    this.addPart(this.turretGroup, new THREE.CylinderGeometry(0.46, 0.5, 0.34, 10), c.steelDarkMat, 0.65, 0.68, 0.55, castShadow);
-    this.addPart(this.turretGroup, new THREE.BoxGeometry(2.74, 0.2, 1.6), c.stripeNeutralMat, 0, 0.38, 0.55, false, 0, 0, 0, true);
-    this.addPart(this.turretGroup, new THREE.CylinderGeometry(0.03, 0.04, 2.2, 5), c.steelDarkMat, -0.95, 1.5, 1.35, false);
+    // Recessed Driver Centerline Hatch + Triple Emerald Vision Periscope Block
+    hb.addBox(c.hullAccentMat, 0.82, 0.14, 0.52, 0, 1.59, -2.02);
+    for (const px of [-0.22, 0, 0.22]) {
+      hb.addBox(c.steelDarkMat, 0.18, 0.16, 0.18, px, 1.66, -2.26);
+      hb.addBox(c.opticLensMat, 0.13, 0.08, 0.04, px, 1.67, -2.35);
+    }
 
-    // 125mm Smoothbore Main Cannon + Thermal Sleeve + Bore Evacuator + Coaxial MG
-    this.gunPivot.position.set(0, 0.1, -1.65);
-    this.addPart(this.barrelGroup, new THREE.BoxGeometry(0.75, 0.52, 0.72), c.steelDarkMat, 0, 0, -0.15, castShadow);
-    this.addPart(this.barrelGroup, new THREE.CylinderGeometry(0.11, 0.14, 4.6, 10), c.steelDarkMat, 0, 0, -2.5, castShadow, Math.PI / 2);
-    this.addPart(this.barrelGroup, new THREE.CylinderGeometry(0.18, 0.18, 0.72, 10), c.hullMat, 0, 0, -2.1, castShadow, Math.PI / 2);
-    this.addPart(this.barrelGroup, new THREE.CylinderGeometry(0.045, 0.045, 1.25, 6), c.trackMat, 0.36, -0.05, -0.8, false, Math.PI / 2);
-    this.muzzleNode.position.set(0, 0, -4.85);
+    // Contoured Track Assemblies, Rubber Mudflaps, Relikt ERA Side Skirts & Rear Engine Slat/Cage Armor!
+    for (const side of [-1, 1] as const) {
+      const sx = side * 1.72;
+      const isLeft = side < 0;
+      // Continuous armored track belt loop (bottom, top, angled front idler & rear sprocket ramps)
+      hb.addBox(c.trackMat, 0.68, 0.12, 5.45, sx, 0.09, 0.0);
+      hb.addBox(c.trackMat, 0.68, 0.12, 6.45, sx, 0.96, 0.0);
+      hb.addBox(c.trackMat, 0.68, 0.12, 1.02, sx, 0.48, -3.02, -0.78, 0, 0);
+      hb.addBox(c.trackMat, 0.68, 0.12, 1.02, sx, 0.48, 3.02, 0.78, 0, 0);
+      // Heavy armored top sponson fenders + hinged rubberized front & rear mudflaps
+      hb.addBox(c.hullDesertMat, 0.88, 0.18, 6.95, sx, 1.15, 0.0);
+      hb.addBox(c.rubberMat, 0.84, 0.42, 0.08, sx, 0.88, -3.52, -0.25, 0, 0);
+      hb.addBox(c.rubberMat, 0.84, 0.38, 0.08, sx, 0.86, 3.52, 0.22, 0, 0);
+      // Forward thick Relikt modular ERA side skirt panels (4 heavy armored modules)
+      for (const ez of [-2.42, -1.48, -0.54, 0.4]) {
+        hb.addBox(c.eraMat, 0.16, 0.56, 0.88, sx + side * 0.46, 0.9, ez);
+        hb.addBox(c.rubberMat, 0.08, 0.24, 0.88, sx + side * 0.46, 0.5, ez); // lower flexible rubber skirt
+      }
+      // Rear Anti-RPG Slat / Cage Bar Armor over Engine Compartment (signature T-90M feature!)
+      const cageX = sx + side * 0.48;
+      hb.addBox(c.steelDarkMat, 0.08, 0.62, 0.08, cageX, 0.88, 1.05);
+      hb.addBox(c.steelDarkMat, 0.08, 0.62, 0.08, cageX, 0.88, 2.08);
+      hb.addBox(c.steelDarkMat, 0.08, 0.62, 0.08, cageX, 0.88, 3.12);
+      for (let bar = 0; bar < 5; bar++) {
+        hb.addBox(c.steelBrightMat, 0.05, 0.04, 2.15, cageX + side * 0.03, 0.62 + bar * 0.125, 2.08);
+      }
+      // 3 Upper track return rollers
+      for (const rz of [-1.7, 0.0, 1.7]) {
+        hb.addCyl(c.steelDarkMat, 0.11, 0.11, 0.56, 8, sx, 0.82, rz, 0, 0, Math.PI / 2);
+      }
+      // 6 Dual-Rubberized Road Wheels + Front Idler + Rear Toothed Drive Sprocket (= 8 per side, 16 total!)
+      for (const wz of [-2.35, -1.41, -0.47, 0.47, 1.41, 2.35]) {
+        this.addDetailedWheel(sx, 0.44, wz, 0.39, 0.62, isLeft, false, 'tank_road', false);
+      }
+      this.addDetailedWheel(sx, 0.72, -3.14, 0.34, 0.6, isLeft, false, 'tank_sprocket', false);
+      this.addDetailedWheel(sx, 0.72, 3.14, 0.36, 0.6, isLeft, false, 'tank_sprocket', false);
+
+      // Headlight brush-guard cage on front fenders
+      hb.addBox(c.steelDarkMat, 0.44, 0.28, 0.24, side * 1.38, 1.35, -3.38);
+    }
+
+    // Rear Engine Radiator Deck Louvers, Circular Fan Cover, Left Exhaust Port, Twin Fuel Drums & Unditching Log!
+    hb.addBox(c.louverMat, 2.55, 0.1, 1.62, 0, 1.66, 2.12);
+    hb.addCyl(c.steelDarkMat, 0.52, 0.56, 0.14, 12, 0, 1.68, 1.68); // cooling fan hatch
+    // Authentic T-90 left-rear armored exhaust port
+    hb.addBox(c.steelDarkMat, 0.26, 0.34, 0.92, -1.68, 1.38, 2.28);
+    hb.addBox(c.rubberMat, 0.1, 0.22, 0.72, -1.8, 1.38, 2.28);
+    // Twin 200L external cylindrical fuel drums in mounting brackets
+    for (const dx of [-0.76, 0.76]) {
+      hb.addCyl(c.hullMat, 0.3, 0.3, 1.12, 12, dx, 1.3, 3.44, 0, 0, Math.PI / 2);
+      hb.addBox(c.steelDarkMat, 0.08, 0.64, 0.42, dx - 0.38, 1.24, 3.36);
+      hb.addBox(c.steelDarkMat, 0.08, 0.64, 0.42, dx + 0.38, 1.24, 3.36);
+    }
+    // Iconic Russian Wooden Self-Recovery Unditching Log strapped under rear drums!
+    hb.addCyl(c.woodLogMat, 0.14, 0.15, 2.86, 10, 0, 0.84, 3.46, 0, 0, Math.PI / 2);
+    hb.addBox(c.steelDarkMat, 0.08, 0.32, 0.32, -1.02, 0.84, 3.46);
+    hb.addBox(c.steelDarkMat, 0.08, 0.32, 0.32, 1.02, 0.84, 3.46);
+
+    hb.flush(this.hullGroup, castShadow, c.disposableGeos);
+
+    // Dynamic lights & team identification stripes on hull
+    this.headlightMeshes.push(
+      this.addDynamicPart(this.hullGroup, new THREE.BoxGeometry(0.32, 0.18, 0.08), c.lampOffMat, -1.38, 1.35, -3.51, false),
+      this.addDynamicPart(this.hullGroup, new THREE.BoxGeometry(0.32, 0.18, 0.08), c.lampOffMat, 1.38, 1.35, -3.51, false)
+    );
+    this.brakeLightMeshes.push(
+      this.addDynamicPart(this.hullGroup, new THREE.BoxGeometry(0.28, 0.16, 0.1), c.brakeOffMat, -1.42, 1.28, 3.42, false),
+      this.addDynamicPart(this.hullGroup, new THREE.BoxGeometry(0.28, 0.16, 0.1), c.brakeOffMat, 1.42, 1.28, 3.42, false)
+    );
+    this.addDynamicPart(this.hullGroup, new THREE.BoxGeometry(0.1, 0.18, 3.9), c.stripeNeutralMat, -2.23, 1.18, -0.3, false, 0, 0, 0, true);
+    this.addDynamicPart(this.hullGroup, new THREE.BoxGeometry(0.1, 0.18, 3.9), c.stripeNeutralMat, 2.23, 1.18, -0.3, false, 0, 0, 0, true);
+
+    // 2. T-90M Welded Arrowhead Turret (Extruded sharp wedge profile + Relikt ERA chevrons + bustle + chain net!)
+    const tb = new VehiclePartBatcher();
+    tb.addPlanProfile(
+      c.hullDesertMat,
+      [
+        [-0.58, 1.56], // front mantlet left
+        [0.58, 1.56], // front mantlet right
+        [1.42, 0.65], // right arrowhead cheek
+        [1.38, -0.82], // right side
+        [1.04, -1.48], // rear right taper
+        [-1.04, -1.48], // rear left taper
+        [-1.38, -0.82], // left side
+        [-1.42, 0.65], // left arrowhead cheek
+      ],
+      0.74,
+      0,
+      0.02,
+      0,
+      0.045
+    );
+    // Angled Relikt ERA Chevron Cheek Armor Modules (unmistakable T-90M sharp wedge!)
+    for (const side of [-1, 1] as const) {
+      tb.addBox(c.eraMat, 1.12, 0.64, 0.36, side * 0.94, 0.36, -1.24, -0.18, side * -0.58, 0);
+      tb.addBox(c.eraMat, 0.72, 0.54, 0.24, side * 1.38, 0.36, -0.36, 0, side * -0.16, 0);
+      // Roof ERA anti-top-attack tiles
+      tb.addBox(c.eraMat, 0.84, 0.12, 1.05, side * 0.62, 0.79, -0.52, -0.08, side * -0.22, 0);
+    }
+    // Rear Bustle Blowout Ammunition Box + Side Stowage Rails + Hanging Anti-RPG Chain/Net Skirt!
+    tb.addBox(c.hullAccentMat, 2.16, 0.56, 0.96, 0, 0.4, 1.84);
+    tb.addBox(c.eraMat, 2.02, 0.08, 0.82, 0, 0.71, 1.84); // blowout roof panels
+    // Hanging vertical anti-RPG steel chain bars beneath turret rear & sides
+    for (let k = -6; k <= 6; k++) {
+      tb.addBox(c.steelDarkMat, 0.035, 0.28, 0.035, k * 0.16, 0.04, 2.28);
+    }
+    for (const side of [-1, 1] as const) {
+      for (let k = 0; k < 5; k++) {
+        tb.addBox(c.steelDarkMat, 0.035, 0.26, 0.035, side * 1.12, 0.04, 1.35 + k * 0.22);
+      }
+    }
+
+    // 12x 902B «Tucha» 81mm Smoke Grenade Dischargers (6 fanned tubes per turret cheek on armored brackets!)
+    for (const side of [-1, 1] as const) {
+      tb.addBox(c.hullAccentMat, 0.18, 0.14, 0.68, side * 1.38, 0.54, -0.58, 0, side * -0.35, 0);
+      for (let k = 0; k < 6; k++) {
+        const row = k < 3 ? 0 : 1;
+        const col = k % 3;
+        tb.addCyl(
+          c.steelDarkMat,
+          0.048,
+          0.048,
+          0.36,
+          6,
+          side * (1.42 + col * 0.05),
+          0.56 + row * 0.11 + col * 0.03,
+          -0.84 + col * 0.18,
+          -0.62 - row * 0.14,
+          side * (-0.36 - col * 0.12),
+          0
+        );
+      }
+    }
+
+    // PNM-U «Sosna-U» Main Gunner Thermal Sight (left-front roof with armored hood & emerald coated lens!)
+    tb.addBox(c.hullAccentMat, 0.44, 0.36, 0.54, -0.56, 0.92, -0.68);
+    tb.addBox(c.steelDarkMat, 0.36, 0.24, 0.1, -0.56, 0.92, -0.95);
+    tb.addBox(c.opticLensMat, 0.28, 0.18, 0.04, -0.56, 0.92, -0.99);
+    // Hinged armored shutter doors folded open beside Sosna-U aperture
+    tb.addBox(c.eraMat, 0.05, 0.28, 0.16, -0.78, 0.92, -0.98, 0, 0.4, 0);
+    tb.addBox(c.eraMat, 0.05, 0.28, 0.16, -0.34, 0.92, -0.98, 0, -0.4, 0);
+
+    // PK PAN Commander Panoramic Thermal Sight (left-rear roof pedestal + rotating turret head!)
+    tb.addCyl(c.hullAccentMat, 0.22, 0.26, 0.28, 10, -0.46, 0.9, 0.46);
+    tb.addBox(c.steelDarkMat, 0.34, 0.26, 0.38, -0.46, 1.12, 0.46);
+    tb.addBox(c.opticAmberMat, 0.24, 0.1, 0.05, -0.46, 1.13, 0.26);
+
+    // Commander Cupola + UDP T05BV-1 12.7mm Kord Remote Weapon Station (right turret roof!)
+    tb.addCyl(c.hullAccentMat, 0.44, 0.48, 0.24, 12, 0.62, 0.86, 0.34);
+    tb.addCyl(c.steelDarkMat, 0.4, 0.4, 0.07, 12, 0.62, 1.0, 0.34);
+    // Kord 12.7mm RWS cradle, receiver, ammo box & heavy barrel
+    tb.addBox(c.steelDarkMat, 0.26, 0.22, 0.28, 0.62, 1.12, 0.24);
+    tb.addBox(c.steelDarkMat, 0.14, 0.16, 0.66, 0.62, 1.24, 0.02);
+    tb.addBox(c.hullMat, 0.18, 0.2, 0.28, 0.78, 1.22, 0.06); // 12.7mm ammo box
+    tb.addCyl(c.rubberMat, 0.026, 0.034, 1.05, 6, 0.62, 1.26, -0.78, Math.PI / 2, 0, 0);
+
+    // Crosswind Meteorological Sensor Mast on rear turret deck
+    tb.addCyl(c.steelBrightMat, 0.024, 0.032, 0.56, 6, 0.12, 1.0, 1.22);
+    tb.addCyl(c.steelDarkMat, 0.065, 0.065, 0.08, 8, 0.12, 1.28, 1.22);
+
+    tb.flush(this.turretGroup, castShadow, c.disposableGeos);
+
+    // Team IFF stripe on turret bustle sides
+    this.addDynamicPart(this.turretGroup, new THREE.BoxGeometry(2.24, 0.16, 0.78), c.stripeNeutralMat, 0, 0.46, 1.84, false, 0, 0, 0, true);
+
+    // Twin flexible whip radio antennas on outer rear bustle corners (keeps screen center 100% clear!)
+    this.addWhipAntenna(this.turretGroup, -1.08, 0.7, 1.88, 1.52);
+    this.addWhipAntenna(this.turretGroup, 1.08, 0.7, 1.88, 1.25);
+
+    // 3. 125mm 2A46M-5 Smoothbore Main Cannon + Thermal Sleeve + Clamp Bands + Bore Evacuator + MRS!
+    this.gunPivot.position.set(0, 0.34, -1.56);
+    const bb = new VehiclePartBatcher();
+    bb.addBox(c.hullAccentMat, 0.84, 0.54, 0.66, 0, 0, -0.14); // heavy armored mantlet
+    bb.addBox(c.rubberMat, 0.92, 0.58, 0.14, 0, 0, 0.18); // canvas dust mantlet seal
+    bb.addCyl(c.hullDesertMat, 0.145, 0.168, 1.58, 12, 0, 0, -1.12, Math.PI / 2); // rear thermal sleeve
+    bb.addCyl(c.steelBrightMat, 0.16, 0.16, 0.06, 12, 0, 0, -0.74, Math.PI / 2); // sleeve clamp 1
+    bb.addCyl(c.steelBrightMat, 0.155, 0.155, 0.06, 12, 0, 0, -1.48, Math.PI / 2); // sleeve clamp 2
+    bb.addCyl(c.eraMat, 0.198, 0.198, 0.84, 12, 0, 0, -2.28, Math.PI / 2); // cylindrical bore evacuator (эжектор)
+    bb.addCyl(c.hullDesertMat, 0.118, 0.136, 1.75, 12, 0, 0, -3.52, Math.PI / 2); // forward thermal sleeve
+    bb.addCyl(c.steelBrightMat, 0.132, 0.132, 0.055, 12, 0, 0, -3.12, Math.PI / 2); // sleeve clamp 3
+    bb.addCyl(c.steelDarkMat, 0.104, 0.114, 0.55, 12, 0, 0, -4.6, Math.PI / 2); // bare gunsteel tip
+    bb.addCyl(c.rubberMat, 0.122, 0.116, 0.16, 10, 0, 0, -4.88, Math.PI / 2); // muzzle crown
+    bb.addBox(c.steelBrightMat, 0.038, 0.14, 0.04, 0, 0.15, -4.82); // MRS muzzle reference mirror
+    // Coaxial 7.62mm PKTM barrel beside mantlet
+    bb.addCyl(c.rubberMat, 0.036, 0.036, 1.22, 6, 0.34, -0.04, -0.82, Math.PI / 2);
+    bb.flush(this.barrelGroup, castShadow, c.disposableGeos);
+
+    this.muzzleNode.position.set(0, 0, -5.06);
     this.barrelGroup.add(this.muzzleNode);
+
+    // Unobstructed Sosna-U optical aperture mounted at the exact emerald thermal sight face!
+    this.gunnerOpticNode.position.set(-0.54, 0.58, -0.62);
   }
 
+  // =========================================================================
+  // MODEL 2: BTR-82A / VPK-7829 «BUMERANG» 8x8 AMPHIBIOUS IFV («BASH-80»)
+  // =========================================================================
   private buildIfvMesh(castShadow: boolean): void {
     const c = this.cache;
-    // Sloped 8x8 Amphibious IFV Hull
-    this.addPart(this.hullGroup, new THREE.BoxGeometry(3.05, 1.22, 5.7), c.hullMat, 0, 1.12, 0.05, castShadow);
-    this.addPart(this.hullGroup, new THREE.BoxGeometry(2.85, 0.85, 1.2), c.hullMat, 0, 1.1, -2.85, castShadow, -0.5);
-    this.addPart(this.hullGroup, new THREE.BoxGeometry(2.1, 0.34, 0.24), c.glassMat, 0, 1.56, -2.55, false);
-    this.addPart(this.hullGroup, new THREE.BoxGeometry(0.38, 0.22, 0.14), c.lampMat, -1.02, 1.15, -3.22, false);
-    this.addPart(this.hullGroup, new THREE.BoxGeometry(0.38, 0.22, 0.14), c.lampMat, 1.02, 1.15, -3.22, false);
-    this.addPart(this.hullGroup, new THREE.BoxGeometry(0.14, 0.24, 3.8), c.stripeNeutralMat, -1.56, 1.48, 0.2, false, 0, 0, 0, true);
-    this.addPart(this.hullGroup, new THREE.BoxGeometry(0.14, 0.24, 3.8), c.stripeNeutralMat, 1.56, 1.48, 0.2, false, 0, 0, 0, true);
+    const hb = new VehiclePartBatcher();
 
-    // 8 Heavy Armored Tires (4 per side)
-    for (const wz of [-2.05, -0.7, 0.7, 2.05]) {
-      const wGeo = new THREE.CylinderGeometry(0.56, 0.56, 0.44, 12);
-      wGeo.rotateZ(Math.PI / 2);
-      const wL = this.addPart(this.hullGroup, wGeo, c.trackMat, -1.62, 0.56, wz, castShadow);
-      const wR = this.addPart(this.hullGroup, wGeo.clone(), c.trackMat, 1.62, 0.56, wz, castShadow);
-      this.wheels.push(wL, wR);
+    // 1. Authentic Boat-Shaped Amphibious 8x8 Hull (faceted nose prow + undercut keel + sloped roof!)
+    hb.addSideProfile(
+      c.hullMat,
+      [
+        [-3.28, 1.14], // sharp amphibious boat-nose prow
+        [-2.24, 1.72], // steep front upper glacis
+        [1.92, 1.74], // flat roof deck
+        [2.98, 1.56], // sloped rear engine deck
+        [3.12, 1.02], // stern transom
+        [2.78, 0.56], // rear belly ramp
+        [-2.35, 0.56], // flat amphibious hull keel
+        [-3.18, 0.94], // sharply undercut lower prow
+      ],
+      2.66,
+      0,
+      0,
+      0,
+      0.04
+    );
+
+    // Sloped tumblehome armored side skirts & flared mudguard wheel-arch brows!
+    for (const side of [-1, 1] as const) {
+      hb.addBox(c.hullMat, 0.36, 0.62, 5.15, side * 1.4, 1.38, 0.08, 0, 0, side * 0.28);
+      // Flared mudguard brows over all 4 axles
+      for (const wz of [-2.05, -0.68, 0.68, 2.05]) {
+        hb.addBox(c.hullAccentMat, 0.48, 0.1, 1.18, side * 1.54, 1.19, wz);
+        // Suspension axle strut connecting hull keel to wheel hub
+        hb.addCyl(c.steelDarkMat, 0.08, 0.08, 0.52, 6, side * 1.25, 0.58, wz, 0, 0, Math.PI / 2);
+      }
+      // Side armored infantry firing ports (embrasures) & vision blocks
+      for (const fz of [-1.25, -0.2, 0.85]) {
+        hb.addCyl(c.steelDarkMat, 0.09, 0.11, 0.12, 8, side * 1.54, 1.46, fz, 0, 0, Math.PI / 2);
+        hb.addBox(c.glassMat, 0.06, 0.12, 0.26, side * 1.51, 1.62, fz);
+      }
+      // Side stowage pannier box + pioneer shovel/tow-bar + side armored exhaust manifold with heat shield
+      hb.addBox(c.hullAccentMat, 0.24, 0.34, 1.45, side * 1.55, 1.48, 1.92);
+      hb.addCyl(c.steelDarkMat, 0.085, 0.085, 1.62, 8, side * 1.44, 1.68, 1.85, Math.PI / 2);
+      hb.addBox(c.louverMat, 0.14, 0.18, 1.42, side * 1.52, 1.68, 1.85);
+      // Headlight brush guards on front prow corners
+      hb.addBox(c.steelDarkMat, 0.4, 0.24, 0.2, side * 1.06, 1.24, -3.22);
     }
 
-    // Low-Profile Autocannon Turret + Side ATGM Launcher Pod
-    this.addPart(this.turretGroup, new THREE.BoxGeometry(1.95, 0.72, 2.25), c.hullDesertMat, 0, 0.15, 0.0, castShadow);
-    this.addPart(this.turretGroup, new THREE.BoxGeometry(2.04, 0.18, 1.4), c.stripeNeutralMat, 0, 0.35, 0.1, false, 0, 0, 0, true);
-    this.addPart(this.turretGroup, new THREE.BoxGeometry(0.48, 0.44, 1.35), c.steelDarkMat, 1.18, 0.28, -0.1, castShadow); // ATGM pod
+    // Folding Front Amphibious Trim Vane (волноотражательный щиток) + Twin Hydraulic Struts + Tow Hooks
+    hb.addBox(c.hazardMat, 2.52, 0.38, 0.09, 0, 1.18, -3.44, -0.32, 0, 0);
+    hb.addCyl(c.steelBrightMat, 0.035, 0.035, 0.42, 6, -0.82, 1.12, -3.26, 0.8, 0, 0);
+    hb.addCyl(c.steelBrightMat, 0.035, 0.035, 0.42, 6, 0.82, 1.12, -3.26, 0.8, 0, 0);
+    hb.addBox(c.steelDarkMat, 0.18, 0.18, 0.32, -0.96, 0.94, -3.34);
+    hb.addBox(c.steelDarkMat, 0.18, 0.18, 0.32, 0.96, 0.94, -3.34);
 
-    // 30mm Rapid Autocannon Barrel
-    this.gunPivot.position.set(0, 0.18, -1.05);
-    this.addPart(this.barrelGroup, new THREE.CylinderGeometry(0.075, 0.095, 3.2, 8), c.steelDarkMat, 0, 0, -1.65, castShadow, Math.PI / 2);
-    this.muzzleNode.position.set(0, 0, -3.3);
+    // Armored Driver & Commander Twin Windshields with Hinged Raised Eyebrow Visors + Periscopes!
+    for (const wx of [-0.56, 0.56]) {
+      hb.addBox(c.steelDarkMat, 0.86, 0.34, 0.16, wx, 1.52, -2.56, -0.52, 0, 0);
+      hb.addBox(c.glassMat, 0.72, 0.22, 0.08, wx, 1.54, -2.62, -0.52, 0, 0);
+      hb.addBox(c.eraMat, 0.88, 0.08, 0.34, wx, 1.72, -2.58, -0.15, 0, 0); // flip-up armored visor brow
+      hb.addBox(c.steelDarkMat, 0.24, 0.16, 0.22, wx, 1.82, -2.02); // roof periscope hood
+      hb.addBox(c.opticLensMat, 0.16, 0.08, 0.04, wx, 1.83, -2.14);
+    }
+
+    // Rear Twin Armored Infantry Doors + Engine Intake Louvers + Shrouded Twin Amphibious Hydro-Jets!
+    hb.addBox(c.louverMat, 2.15, 0.1, 1.25, 0, 1.72, 2.08);
+    hb.addBox(c.hullAccentMat, 1.06, 0.98, 0.14, -0.58, 1.16, 3.12);
+    hb.addBox(c.hullAccentMat, 1.06, 0.98, 0.14, 0.58, 1.16, 3.12);
+    hb.addBox(c.steelDarkMat, 0.12, 0.42, 0.16, 0, 1.18, 3.16); // door latch bar
+    for (const jx of [-0.88, 0.88]) {
+      hb.addCyl(c.steelDarkMat, 0.24, 0.28, 0.44, 10, jx, 0.76, 3.18, Math.PI / 2);
+      hb.addCyl(c.rubberMat, 0.17, 0.17, 0.46, 8, jx, 0.76, 3.2, Math.PI / 2);
+      hb.addBox(c.steelBrightMat, 0.04, 0.34, 0.16, jx, 0.76, 3.4); // hydro-jet steering rudder
+    }
+
+    hb.flush(this.hullGroup, castShadow, c.disposableGeos);
+
+    // Dynamic lights & team stripes
+    this.headlightMeshes.push(
+      this.addDynamicPart(this.hullGroup, new THREE.BoxGeometry(0.3, 0.16, 0.08), c.lampOffMat, -1.06, 1.24, -3.33, false),
+      this.addDynamicPart(this.hullGroup, new THREE.BoxGeometry(0.3, 0.16, 0.08), c.lampOffMat, 1.06, 1.24, -3.33, false)
+    );
+    this.brakeLightMeshes.push(
+      this.addDynamicPart(this.hullGroup, new THREE.BoxGeometry(0.28, 0.16, 0.1), c.brakeOffMat, -1.2, 1.48, 3.14, false),
+      this.addDynamicPart(this.hullGroup, new THREE.BoxGeometry(0.28, 0.16, 0.1), c.brakeOffMat, 1.2, 1.48, 3.14, false)
+    );
+    this.addDynamicPart(this.hullGroup, new THREE.BoxGeometry(0.1, 0.2, 3.6), c.stripeNeutralMat, -1.56, 1.56, -0.1, false, 0, 0, 0, true);
+    this.addDynamicPart(this.hullGroup, new THREE.BoxGeometry(0.1, 0.2, 3.6), c.stripeNeutralMat, 1.56, 1.56, -0.1, false, 0, 0, 0, true);
+
+    // 8 Heavy Armored CTIS Wheels (front 2 axles = 4 wheels physically steer!)
+    const axleZs = [-2.05, -0.68, 0.68, 2.05];
+    for (let ai = 0; ai < axleZs.length; ai++) {
+      const wz = axleZs[ai];
+      const steerable = ai < 2;
+      this.addDetailedWheel(-1.58, 0.56, wz, 0.56, 0.44, true, steerable, 'ctis_ifv', castShadow);
+      this.addDetailedWheel(1.58, 0.56, wz, 0.56, 0.44, false, steerable, 'ctis_ifv', castShadow);
+    }
+
+    // 2. Bumerang-BM / BPPU Faceted Low-Profile Autocannon Combat Module!
+    const tb = new VehiclePartBatcher();
+    tb.addPlanProfile(
+      c.hullMat,
+      [
+        [-0.48, 1.18],
+        [0.48, 1.18],
+        [1.04, 0.46],
+        [0.98, -0.78],
+        [0.72, -1.16],
+        [-0.72, -1.16],
+        [-0.98, -0.78],
+        [-1.04, 0.46],
+      ],
+      0.64,
+      0,
+      0.02,
+      0,
+      0.04
+    );
+    // Applique cheek armor + roof commander panoramic hatch
+    tb.addBox(c.eraMat, 0.72, 0.48, 0.16, -0.76, 0.34, -0.82, -0.2, 0.62, 0);
+    tb.addBox(c.eraMat, 0.72, 0.48, 0.16, 0.76, 0.34, -0.82, -0.2, -0.62, 0);
+    tb.addCyl(c.hullAccentMat, 0.32, 0.36, 0.18, 10, 0.34, 0.74, 0.32);
+    // Stabilized Gunner Electro-Optical Thermal & Laser Sight Pod (left turret roof!)
+    tb.addBox(c.steelDarkMat, 0.4, 0.34, 0.48, -0.52, 0.82, -0.34);
+    tb.addBox(c.opticLensMat, 0.24, 0.14, 0.05, -0.52, 0.84, -0.59);
+    tb.addBox(c.opticAmberMat, 0.08, 0.08, 0.05, -0.36, 0.84, -0.59);
+    // 6x 81mm «Tucha» Smoke Grenade Dischargers (3 per side)
+    for (const side of [-1, 1] as const) {
+      for (let k = 0; k < 3; k++) {
+        tb.addCyl(
+          c.steelDarkMat,
+          0.048,
+          0.048,
+          0.34,
+          6,
+          side * (0.98 + k * 0.04),
+          0.42 + k * 0.06,
+          -0.68 + k * 0.2,
+          -0.58,
+          side * -0.4,
+          0
+        );
+      }
+    }
+    tb.flush(this.turretGroup, castShadow, c.disposableGeos);
+
+    this.addDynamicPart(this.turretGroup, new THREE.BoxGeometry(1.98, 0.16, 1.18), c.stripeNeutralMat, 0, 0.42, 0.1, false, 0, 0, 0, true);
+    this.addWhipAntenna(this.turretGroup, -0.82, 0.66, 0.94, 1.48);
+
+    // Side Twin-Tube «Kornet-EM» ATGM Pod (elevation yoke + twin launch tubes + flared nozzles!)
+    const atgm = new THREE.Group();
+    atgm.position.set(1.18, 0.36, -0.1);
+    this.turretGroup.add(atgm);
+    const ab = new VehiclePartBatcher();
+    ab.addBox(c.steelDarkMat, 0.26, 0.14, 0.24, -0.22, -0.02, 0); // mounting yoke
+    ab.addBox(c.hullAccentMat, 0.48, 0.46, 1.18, 0, 0, 0); // armored pod shroud
+    ab.addCyl(c.hullDesertMat, 0.095, 0.095, 1.62, 10, -0.1, 0.11, -0.04, Math.PI / 2);
+    ab.addCyl(c.hullDesertMat, 0.095, 0.095, 1.62, 10, 0.1, -0.11, -0.04, Math.PI / 2);
+    ab.addCyl(c.steelDarkMat, 0.115, 0.095, 0.18, 8, -0.1, 0.11, 0.8, Math.PI / 2); // rear exhaust flare
+    ab.addCyl(c.steelDarkMat, 0.115, 0.095, 0.18, 8, 0.1, -0.11, 0.8, Math.PI / 2);
+    ab.addCone(c.missileTipMat, 0.084, 0.2, 8, -0.1, 0.11, -0.92, -Math.PI / 2);
+    ab.addCone(c.missileTipMat, 0.084, 0.2, 8, 0.1, -0.11, -0.92, -Math.PI / 2);
+    ab.flush(atgm, castShadow, c.disposableGeos);
+    this.atgmPodGroup = atgm;
+
+    // 3. 30mm 2A72 / 2A42 Dual-Feed Autocannon + Twin Recoil Cylinders + Cooling Shroud + Double-Baffle Brake!
+    this.gunPivot.position.set(0, 0.32, -1.12);
+    const bb = new VehiclePartBatcher();
+    bb.addBox(c.steelDarkMat, 0.48, 0.34, 0.56, 0, 0, -0.16);
+    bb.addCyl(c.steelBrightMat, 0.055, 0.055, 0.85, 8, -0.16, -0.05, -0.58, Math.PI / 2); // recoil buffer L
+    bb.addCyl(c.steelBrightMat, 0.055, 0.055, 0.85, 8, 0.16, -0.05, -0.58, Math.PI / 2); // recoil buffer R
+    bb.addCyl(c.hullAccentMat, 0.095, 0.11, 1.24, 10, 0, 0, -0.95, Math.PI / 2); // ventilated cradle shroud
+    bb.addCyl(c.steelDarkMat, 0.058, 0.072, 1.98, 10, 0, 0, -2.42, Math.PI / 2); // 30mm slender barrel
+    // Iconic 2A42/2A72 slotted double-baffle muzzle brake
+    bb.addBox(c.rubberMat, 0.17, 0.14, 0.34, 0, 0, -3.44);
+    bb.addBox(c.steelBrightMat, 0.19, 0.04, 0.06, 0, 0.06, -3.36);
+    bb.addBox(c.steelBrightMat, 0.19, 0.04, 0.06, 0, 0.06, -3.52);
+    // Coaxial 7.62mm PKTM barrel
+    bb.addCyl(c.rubberMat, 0.028, 0.028, 1.02, 6, 0.24, 0.02, -0.78, Math.PI / 2);
+    bb.flush(this.barrelGroup, castShadow, c.disposableGeos);
+
+    this.muzzleNode.position.set(0, 0, -3.68);
     this.barrelGroup.add(this.muzzleNode);
+
+    // Unobstructed stabilized thermal optic aperture aligned with the roof thermal sight lens!
+    this.gunnerOpticNode.position.set(-0.48, 0.56, -0.56);
   }
 
+  // =========================================================================
+  // MODEL 3: HMMWV M1151 UP-ARMORED RECON GUN-TRUCK («SUDO-4x4»)
+  // =========================================================================
   private buildBuggyMesh(castShadow: boolean): void {
     const c = this.cache;
-    // Fast Tactical Gun-Truck / Armored Recon Buggy
-    this.addPart(this.hullGroup, new THREE.BoxGeometry(2.35, 0.72, 4.4), c.hullDesertMat, 0, 0.85, 0, castShadow);
-    this.addPart(this.hullGroup, new THREE.BoxGeometry(2.25, 0.52, 1.45), c.hullMat, 0, 1.05, -1.45, castShadow); // engine hood
-    this.addPart(this.hullGroup, new THREE.BoxGeometry(2.45, 0.36, 0.28), c.steelDarkMat, 0, 0.82, -2.28, castShadow); // front bullbar
-    this.addPart(this.hullGroup, new THREE.BoxGeometry(1.95, 0.55, 0.12), c.glassMat, 0, 1.56, -0.78, false, -0.22); // windshield
-    // Roll cage posts & roof ring
-    for (const [rx, rz] of [
-      [-1.05, -0.68],
-      [1.05, -0.68],
-      [-1.05, 1.35],
-      [1.05, 1.35],
-    ]) {
-      this.addPart(this.hullGroup, new THREE.CylinderGeometry(0.06, 0.06, 1.12, 6), c.steelDarkMat, rx, 1.65, rz, false);
-    }
-    this.addPart(this.hullGroup, new THREE.BoxGeometry(2.15, 0.12, 2.2), c.steelDarkMat, 0, 2.15, 0.32, castShadow);
-    this.addPart(this.hullGroup, new THREE.BoxGeometry(0.32, 0.2, 0.12), c.lampMat, -0.82, 1.02, -2.22, false);
-    this.addPart(this.hullGroup, new THREE.BoxGeometry(0.32, 0.2, 0.12), c.lampMat, 0.82, 1.02, -2.22, false);
-    this.addPart(this.hullGroup, new THREE.BoxGeometry(0.12, 0.22, 3.0), c.stripeNeutralMat, -1.21, 0.98, 0.15, false, 0, 0, 0, true);
-    this.addPart(this.hullGroup, new THREE.BoxGeometry(0.12, 0.22, 3.0), c.stripeNeutralMat, 1.21, 0.98, 0.15, false, 0, 0, 0, true);
+    const hb = new VehiclePartBatcher();
 
-    // 4 Oversized Off-Road Tires
-    for (const [wx, wz] of [
-      [-1.26, -1.45],
-      [1.26, -1.45],
-      [-1.26, 1.45],
-      [1.26, 1.45],
-    ]) {
-      const wGeo = new THREE.CylinderGeometry(0.56, 0.56, 0.42, 12);
-      wGeo.rotateZ(Math.PI / 2);
-      const wheel = this.addPart(this.hullGroup, wGeo, c.trackMat, wx, 0.56, wz, castShadow);
-      this.wheels.push(wheel);
+    // 1. Iconic Wide Low-Slung HMMWV M1151 Chassis, Sloped Clamshell Hood & Armored Cab!
+    // Lower armored belly tub & rock-slider sills
+    hb.addBox(c.hullAccentMat, 2.18, 0.36, 4.46, 0, 0.66, 0.02);
+    // Main wide body flanks with flared boxy wheel-arch wells
+    hb.addBox(c.hullDesertMat, 2.26, 0.56, 4.42, 0, 1.06, 0.02);
+    // Iconic wide sloped HMMWV clamshell hood
+    hb.addSideProfile(
+      c.hullDesertMat,
+      [
+        [-2.28, 1.18],
+        [-2.2, 1.34],
+        [-0.78, 1.44],
+        [-0.78, 1.18],
+      ],
+      2.18,
+      0,
+      0,
+      0,
+      0.03
+    );
+    // Recessed central hood radiator intake louver grille + twin hood latches
+    hb.addBox(c.louverMat, 1.08, 0.08, 0.78, 0, 1.41, -1.52, 0.07, 0, 0);
+    hb.addBox(c.steelDarkMat, 0.14, 0.12, 0.2, -1.04, 1.34, -0.98);
+    hb.addBox(c.steelDarkMat, 0.14, 0.12, 0.2, 1.04, 1.34, -0.98);
+
+    // Signature 7-Slot Armored HMMWV Front Grille + Recessed Round Military Headlamps + Turn Signals
+    hb.addBox(c.steelDarkMat, 1.24, 0.44, 0.12, 0, 1.08, -2.26);
+    for (let s = -3; s <= 3; s++) {
+      hb.addBox(c.hullDesertMat, 0.07, 0.38, 0.15, s * 0.16, 1.08, -2.27);
+    }
+    hb.addBox(c.turnSignalMat, 0.18, 0.09, 0.08, -0.96, 1.24, -2.28);
+    hb.addBox(c.turnSignalMat, 0.18, 0.09, 0.08, 0.96, 1.24, -2.28);
+
+    // Heavy-Duty Angled Tubular Front Brush Guard (кенгурятник) + Recovery Winch + Tow Shackles
+    hb.addBox(c.steelDarkMat, 2.38, 0.24, 0.24, 0, 0.78, -2.38);
+    hb.addBox(c.steelDarkMat, 0.08, 0.56, 0.08, -0.78, 1.06, -2.44, -0.14, 0, 0);
+    hb.addBox(c.steelDarkMat, 0.08, 0.56, 0.08, 0.78, 1.06, -2.44, -0.14, 0, 0);
+    hb.addCyl(c.steelDarkMat, 0.045, 0.045, 2.18, 8, 0, 1.32, -2.46, 0, 0, Math.PI / 2);
+    hb.addCyl(c.steelDarkMat, 0.04, 0.04, 1.56, 8, 0, 1.08, -2.46, 0, 0, Math.PI / 2);
+    hb.addCyl(c.steelBrightMat, 0.14, 0.14, 0.52, 10, 0, 0.88, -2.48, 0, 0, Math.PI / 2); // winch drum
+    hb.addBox(c.steelDarkMat, 0.16, 0.16, 0.26, -0.94, 0.82, -2.54);
+    hb.addBox(c.steelDarkMat, 0.16, 0.16, 0.26, 0.94, 0.82, -2.54);
+
+    // Armored Crew Cab: Split Twin Ballistic Windshields + Armored Doors + Side Mirrors + Roof Deck!
+    hb.addBox(c.hullDesertMat, 2.16, 0.12, 1.88, 0, 1.92, 0.18); // armored cab roof
+    // Front split windshield frame + center mullion + wiper blades + tinted armored panes
+    hb.addBox(c.hullAccentMat, 2.14, 0.58, 0.12, 0, 1.66, -0.74, -0.16, 0, 0);
+    hb.addBox(c.glassMat, 0.86, 0.42, 0.14, -0.49, 1.66, -0.74, -0.16, 0, 0);
+    hb.addBox(c.glassMat, 0.86, 0.42, 0.14, 0.49, 1.66, -0.74, -0.16, 0, 0);
+    hb.addBox(c.steelDarkMat, 0.03, 0.34, 0.04, -0.45, 1.64, -0.82, -0.16, 0, 0.48); // wiper L
+    hb.addBox(c.steelDarkMat, 0.03, 0.34, 0.04, 0.52, 1.64, -0.82, -0.16, 0, 0.48); // wiper R
+    // Iconic Right-Side Raised Desert Snorkel Air Intake with Mushroom Cap!
+    hb.addCyl(c.rubberMat, 0.065, 0.072, 0.82, 8, 1.16, 1.64, -0.76, -0.12, 0, 0);
+    hb.addCyl(c.steelDarkMat, 0.11, 0.08, 0.14, 10, 1.16, 2.04, -0.82);
+
+    // Up-Armored Side Doors (front + rear crew doors with thick ballistic windows, hinges, mirrors & step rails)
+    for (const side of [-1, 1] as const) {
+      // A, B, C armored pillars
+      hb.addBox(c.hullDesertMat, 0.14, 0.62, 0.14, side * 1.04, 1.64, -0.72);
+      hb.addBox(c.hullDesertMat, 0.14, 0.62, 0.18, side * 1.04, 1.64, 0.18);
+      hb.addBox(c.hullDesertMat, 0.14, 0.62, 0.22, side * 1.04, 1.64, 1.02);
+      // Lower up-armored steel door plates (contrasting armor appliqué!)
+      hb.addBox(c.eraMat, 0.12, 0.56, 1.72, side * 1.14, 1.12, 0.16);
+      // Ballistic glass door windows (front & rear doors)
+      hb.addBox(c.glassMat, 0.1, 0.38, 0.68, side * 1.06, 1.64, -0.26);
+      hb.addBox(c.glassMat, 0.1, 0.38, 0.64, side * 1.06, 1.64, 0.6);
+      // External side mirrors & tubular rock-slider step bars
+      hb.addBox(c.steelDarkMat, 0.16, 0.24, 0.06, side * 1.24, 1.54, -0.76);
+      hb.addCyl(c.steelDarkMat, 0.042, 0.042, 1.78, 6, side * 1.22, 0.62, 0.15, Math.PI / 2);
     }
 
-    // 360-degree Roof-Mounted .50cal Heavy Machine Gun + Gun Shield
-    this.addPart(this.turretGroup, new THREE.CylinderGeometry(0.45, 0.48, 0.16, 10), c.steelDarkMat, 0, 0.28, 0, false);
-    this.addPart(this.turretGroup, new THREE.BoxGeometry(0.75, 0.45, 0.08), c.hullMat, 0, 0.52, -0.35, castShadow);
-    this.gunPivot.position.set(0, 0.54, -0.15);
-    this.addPart(this.barrelGroup, new THREE.BoxGeometry(0.22, 0.22, 0.72), c.steelDarkMat, 0, 0, -0.2, false);
-    this.addPart(this.barrelGroup, new THREE.CylinderGeometry(0.04, 0.05, 1.65, 6), c.trackMat, 0, 0.02, -1.15, false, Math.PI / 2);
-    this.muzzleNode.position.set(0, 0.02, -2.02);
+    // Rear Slant-Back Cargo Deck + Swing-Arm Spare Wheel + NATO Red Jerrycan + Ammo Crate + Rear Bumper!
+    hb.addSideProfile(
+      c.hullDesertMat,
+      [
+        [1.06, 1.92],
+        [2.24, 1.32],
+        [2.24, 1.14],
+        [1.06, 1.14],
+      ],
+      2.06,
+      0,
+      0,
+      0,
+      0.03
+    );
+    // Swing-arm spare off-road tire on rear tailgate
+    hb.addCyl(c.rubberMat, 0.45, 0.45, 0.32, 12, 0.08, 1.32, 2.34, Math.PI / 2 - 0.18, 0, 0);
+    hb.addCyl(c.hullDesertMat, 0.26, 0.26, 0.34, 10, 0.08, 1.32, 2.34, Math.PI / 2 - 0.18, 0, 0);
+    // NATO red fuel jerrycan & strapped wooden ammo box on rear deck
+    hb.addBox(c.jerrycanMat, 0.28, 0.46, 0.4, -0.76, 1.56, 1.84);
+    hb.addBox(c.crateMat, 0.64, 0.38, 0.48, 0.66, 1.52, 1.78);
+    hb.addBox(c.steelDarkMat, 2.32, 0.22, 0.2, 0, 0.78, 2.32); // rear steel bumper
+
+    // Visible Heavy-Duty Double-Wishbone Coil-Over Suspension Struts & Portal Axles!
+    for (const [sx, sz] of [
+      [-1.02, -1.48],
+      [1.02, -1.48],
+      [-1.02, 1.48],
+      [1.02, 1.48],
+    ]) {
+      hb.addCyl(c.hazardMat, 0.072, 0.072, 0.62, 8, sx, 0.72, sz, 0, 0, sx < 0 ? 0.24 : -0.24);
+      hb.addCyl(c.steelDarkMat, 0.065, 0.065, 0.54, 6, sx * 0.96, 0.56, sz, 0, 0, Math.PI / 2);
+    }
+
+    hb.flush(this.hullGroup, castShadow, c.disposableGeos);
+
+    // Dynamic lights & team stripes
+    this.headlightMeshes.push(
+      this.addDynamicPart(this.hullGroup, new THREE.CylinderGeometry(0.11, 0.11, 0.08, 10), c.lampOffMat, -0.82, 1.06, -2.28, false, Math.PI / 2),
+      this.addDynamicPart(this.hullGroup, new THREE.CylinderGeometry(0.11, 0.11, 0.08, 10), c.lampOffMat, 0.82, 1.06, -2.28, false, Math.PI / 2)
+    );
+    this.brakeLightMeshes.push(
+      this.addDynamicPart(this.hullGroup, new THREE.BoxGeometry(0.3, 0.16, 0.1), c.brakeOffMat, -0.94, 1.04, 2.28, false),
+      this.addDynamicPart(this.hullGroup, new THREE.BoxGeometry(0.3, 0.16, 0.1), c.brakeOffMat, 0.94, 1.04, 2.28, false)
+    );
+    this.addDynamicPart(this.hullGroup, new THREE.BoxGeometry(0.1, 0.18, 2.85), c.stripeNeutralMat, -1.22, 1.02, 0.12, false, 0, 0, 0, true);
+    this.addDynamicPart(this.hullGroup, new THREE.BoxGeometry(0.1, 0.18, 2.85), c.stripeNeutralMat, 1.22, 1.02, 0.12, false, 0, 0, 0, true);
+    this.addWhipAntenna(this.hullGroup, -1.06, 1.34, 2.14, 1.48);
+
+    // 4 Oversized 37" MT/R Deep-Tread Off-Road Wheels (front 2 physically steer!)
+    this.addDetailedWheel(-1.26, 0.56, -1.48, 0.56, 0.44, true, true, 'hmmwv_offroad', castShadow);
+    this.addDetailedWheel(1.26, 0.56, -1.48, 0.56, 0.44, false, true, 'hmmwv_offroad', castShadow);
+    this.addDetailedWheel(-1.26, 0.56, 1.48, 0.56, 0.44, true, false, 'hmmwv_offroad', castShadow);
+    this.addDetailedWheel(1.26, 0.56, 1.48, 0.56, 0.44, false, false, 'hmmwv_offroad', castShadow);
+
+    // 2. M1151 OGPK 360-Degree Armored Roof Turret + Transparent Ballistic-Glass Viewport Shield!
+    const tb = new VehiclePartBatcher();
+    tb.addCyl(c.steelDarkMat, 0.56, 0.6, 0.14, 14, 0, 0.08, 0); // armored roof ring
+    // Lower armored steel gun shield panels (front + angled side cheeks)
+    tb.addBox(c.hullDesertMat, 0.88, 0.34, 0.07, 0, 0.34, -0.44);
+    tb.addBox(c.eraMat, 0.42, 0.34, 0.07, -0.58, 0.34, -0.26, 0, 0.72, 0);
+    tb.addBox(c.eraMat, 0.42, 0.34, 0.07, 0.58, 0.34, -0.26, 0, -0.72, 0);
+    // Upper OGPK armored window frames around transparent ballistic-glass viewports!
+    tb.addBox(c.steelDarkMat, 0.92, 0.05, 0.07, 0, 0.74, -0.44); // top brow bar
+    tb.addBox(c.steelDarkMat, 0.06, 0.24, 0.07, -0.43, 0.62, -0.44);
+    tb.addBox(c.steelDarkMat, 0.06, 0.24, 0.07, 0.43, 0.62, -0.44);
+    tb.addBox(c.ballisticGlassMat, 0.8, 0.22, 0.04, 0, 0.62, -0.44); // transparent armored glass!
+    tb.addBox(c.ballisticGlassMat, 0.34, 0.22, 0.04, -0.58, 0.62, -0.26, 0, 0.72, 0);
+    tb.addBox(c.ballisticGlassMat, 0.34, 0.22, 0.04, 0.58, 0.62, -0.26, 0, -0.72, 0);
+    tb.addBox(c.steelDarkMat, 0.42, 0.05, 0.07, -0.58, 0.74, -0.26, 0, 0.72, 0);
+    tb.addBox(c.steelDarkMat, 0.42, 0.05, 0.07, 0.58, 0.74, -0.26, 0, -0.72, 0);
+    tb.flush(this.turretGroup, castShadow, c.disposableGeos);
+
+    // 3. Detailed M2HB .50cal Browning Heavy Machine Gun (receiver, ammo can, brass belt, cooling jacket, spade grips!)
+    this.gunPivot.position.set(0, 0.52, -0.14);
+    const bb = new VehiclePartBatcher();
+    bb.addBox(c.steelDarkMat, 0.22, 0.22, 0.8, 0, 0, -0.18); // riveted steel receiver
+    bb.addBox(c.steelBrightMat, 0.18, 0.05, 0.58, 0, 0.12, -0.16); // top feed cover
+    bb.addBox(c.hullMat, 0.24, 0.28, 0.34, -0.25, -0.04, -0.16); // 100-rd .50cal olive ammo box
+    bb.addBox(c.brassMat, 0.14, 0.04, 0.16, -0.14, 0.08, -0.16, 0, 0, 0.38); // gleaming brass ammo belt!
+    // Twin rear spade grips + butterfly trigger
+    bb.addCyl(c.rubberMat, 0.024, 0.024, 0.22, 6, -0.09, -0.02, 0.28);
+    bb.addCyl(c.rubberMat, 0.024, 0.024, 0.22, 6, 0.09, -0.02, 0.28);
+    bb.addBox(c.steelBrightMat, 0.18, 0.04, 0.06, 0, 0.06, 0.26);
+    // Heavy perforated barrel support jacket + long flanged .50cal barrel + conical flash hider
+    bb.addCyl(c.hullAccentMat, 0.062, 0.068, 0.62, 10, 0, 0.02, -0.84, Math.PI / 2);
+    bb.addCyl(c.steelDarkMat, 0.032, 0.042, 1.18, 8, 0, 0.02, -1.64, Math.PI / 2);
+    bb.addCone(c.rubberMat, 0.052, 0.16, 8, 0, 0.02, -2.26, Math.PI / 2); // conical flash suppressor
+    bb.flush(this.barrelGroup, castShadow, c.disposableGeos);
+
+    this.muzzleNode.position.set(0, 0.02, -2.38);
     this.barrelGroup.add(this.muzzleNode);
+
+    // Unobstructed gunner sight mounted cleanly IN FRONT of the OGPK shield & ABOVE the M2HB barrel!
+    this.gunnerOpticNode.position.set(0, 0.38, -0.62);
+  }
+
+  private updateLightsVisual(): void {
+    const headMat = this.driverId ? this.cache.lampOnMat : this.cache.lampOffMat;
+    for (let i = 0; i < this.headlightMeshes.length; i++) {
+      this.headlightMeshes[i].material = headMat;
+    }
+    const tailMat = this.brakingActive || this.handbrakeActive ? this.cache.brakeOnMat : this.cache.brakeOffMat;
+    for (let i = 0; i < this.brakeLightMeshes.length; i++) {
+      this.brakeLightMeshes[i].material = tailMat;
+    }
   }
 
   setVisualTeam(team: Team | null): void {
@@ -474,29 +1829,62 @@ export class MilitaryVehicle {
   setCastShadow(enabled: boolean): void {
     this.root.traverse((obj) => {
       const mesh = obj as THREE.Mesh;
-      if (mesh.isMesh && mesh !== this.muzzleFlashMesh) {
-        mesh.castShadow = enabled;
+      if (mesh.isMesh && mesh.parent !== this.muzzleFlashGroup) {
+        const mat = mesh.material as THREE.Material;
+        mesh.castShadow = enabled && !mat.transparent;
       }
     });
   }
 
   resetToSpawn(collision: CollisionWorld, flagOwner?: Team | null): void {
-    const sy = collision.sampleFloorHeight(this.spawnDef.x, collision.sampleTerrainHeight(this.spawnDef.x, this.spawnDef.z) + 4, this.spawnDef.z, 1.2).y;
+    const sy = collision.sampleFloorHeight(
+      this.spawnDef.x,
+      collision.sampleTerrainHeight(this.spawnDef.x, this.spawnDef.z) + 4,
+      this.spawnDef.z,
+      1.2
+    ).y;
     this.pos.set(this.spawnDef.x, sy, this.spawnDef.z);
     this.vel.set(0, 0, 0);
     this.yaw = this.spawnDef.yaw;
     this.turretYaw = this.spawnDef.yaw;
     this.turretPitch = 0;
+    this.turretYawRate = 0;
     this.hullPitch = 0;
     this.hullRoll = 0;
     this.speed = 0;
+    this.latSpeed = 0;
+    this.yawRate = 0;
+    this.gear = 0;
+    this.rpmRatio = 0.14;
+    this.handbrakeActive = false;
+    this.drifting = false;
+    this.onPavedSurface = false;
     this.barrelRecoil = 0;
+    this.atgmRecoil = 0;
+    this.steerAngle = 0;
+    this.suspPitch = 0;
+    this.suspRoll = 0;
+    this.suspBounceY = 0;
+    this.suspPitchVel = 0;
+    this.suspRollVel = 0;
+    this.suspVertY = 0;
+    this.suspVertVel = 0;
+    this.prevGroundY = sy;
+    this.antennaPitch = 0;
+    this.antennaRoll = 0;
+    this.antennaPitchVel = 0;
+    this.antennaRollVel = 0;
+    this.brakingActive = false;
     this.hp = this.maxHp;
     this.alive = true;
     this.respawnTimer = 0;
     this.driverId = null;
     this.driverIsBot = false;
     this.driverName = '';
+    this.lastDriverId = null;
+    this.lastDriverName = '';
+    this.lastDriverTeam = null;
+    this.ghostCoastTimer = 0;
     this.weaponSlot = 'primary';
     this.primaryAmmo = this.spec.primaryAmmo;
     this.primaryCooldown = 0;
@@ -509,6 +1897,7 @@ export class MilitaryVehicle {
     const initialTeam: Team | null =
       this.spawnDef.owner === 'flag' ? (flagOwner ?? null) : this.spawnDef.owner;
     this.setVisualTeam(initialTeam);
+    this.updateLightsVisual();
     this.root.visible = true;
     this.syncTransforms();
   }
@@ -517,22 +1906,53 @@ export class MilitaryVehicle {
     this.driverId = driverId;
     this.driverName = driverName;
     this.driverIsBot = isBot;
+    this.lastDriverId = driverId;
+    this.lastDriverName = driverName;
+    this.lastDriverTeam = team;
+    this.ghostCoastTimer = 0;
     this.abandonedTimer = 0;
     this.setVisualTeam(team);
+    this.updateLightsVisual();
   }
 
   disembark(): void {
+    if (this.driverId && Math.hypot(this.speed, this.latSpeed) > 1.2) {
+      this.lastDriverId = this.driverId;
+      this.lastDriverName = this.driverName;
+      this.lastDriverTeam = this.team;
+      this.ghostCoastTimer = 14.0;
+    } else {
+      this.ghostCoastTimer = 0;
+    }
     this.driverId = null;
     this.driverIsBot = false;
     this.driverName = '';
+    this.brakingActive = false;
+    this.handbrakeActive = false;
+    this.drifting = false;
+    this.updateLightsVisual();
   }
 
-  triggerMuzzleVisual(recoilMag = 0.55): void {
-    this.barrelRecoil = Math.min(0.75, recoilMag);
-    this.muzzleFlashTimer = this.type === 'tank' ? 0.095 : 0.055;
-    this.muzzleFlashMesh.visible = true;
-    this.muzzleFlashMesh.scale.setScalar(0.85 + Math.random() * 0.45);
+  triggerMuzzleVisual(recoilMag = 0.55, isAtgm = false): void {
+    if (isAtgm) {
+      this.atgmRecoil = 0.34;
+    } else {
+      this.barrelRecoil = Math.min(0.82, recoilMag);
+    }
+    this.muzzleFlashTimer = this.type === 'tank' ? 0.1 : 0.06;
+    this.muzzleFlashGroup.visible = true;
+    this.muzzleFlashGroup.rotation.z = Math.random() * Math.PI * 2;
+    this.muzzleFlashGroup.scale.setScalar(0.88 + Math.random() * 0.42);
     this.fireVisibleTimer = 3.2;
+
+    // Physical recoil chassis rocking projected onto hull axes from turret angle!
+    const rockStrength = this.type === 'tank' ? (recoilMag > 0.3 ? 1.55 : 0.14) : this.type === 'ifv' ? 0.38 : 0.09;
+    const relTurret = normalizeAngle(this.turretYaw - this.yaw);
+    this.suspPitchVel += Math.cos(relTurret) * rockStrength;
+    this.suspRollVel += Math.sin(relTurret) * rockStrength * 0.92;
+    this.suspVertVel -= rockStrength * 0.18;
+    this.antennaPitchVel -= Math.cos(relTurret) * rockStrength * 3.0;
+    this.antennaRollVel -= Math.sin(relTurret) * rockStrength * 3.0;
   }
 
   canFirePrimary(): boolean {
@@ -545,7 +1965,7 @@ export class MilitaryVehicle {
     if (this.primaryAmmo <= 0) {
       this.primaryReloadTimer = this.spec.primaryReloadSec;
     }
-    this.triggerMuzzleVisual(this.type === 'tank' ? 0.65 : this.type === 'ifv' ? 0.24 : 0.1);
+    this.triggerMuzzleVisual(this.type === 'tank' ? 0.72 : this.type === 'ifv' ? 0.24 : 0.09, false);
   }
 
   canFireSecondary(): boolean {
@@ -554,11 +1974,24 @@ export class MilitaryVehicle {
 
   consumeSecondaryShot(): void {
     this.secondaryCooldown = this.spec.secondaryCooldownSec;
-    this.triggerMuzzleVisual(this.type === 'ifv' ? 0.28 : 0.06);
+    this.triggerMuzzleVisual(this.type === 'ifv' ? 0.32 : 0.06, this.type === 'ifv');
+  }
+
+  getGearLabel(): string {
+    if (this.gear < 0) return 'R';
+    if (this.gear === 0) return 'N';
+    return String(this.gear);
   }
 
   /**
-   * Steps vehicle driving physics, terrain pitch/roll conformance, turret tracking, and collision pushout.
+   * Realistic military vehicle driving physics:
+   * - Automatic multi-gear engine torque curve + aerodynamic & rolling drag
+   * - True surface traction (paved concrete/asphalt vs loose desert sand/snow)
+   * - Real longitudinal slope gravity (uphill load, downhill coasting, automatic hill-hold)
+   * - Differential tracked steering with rotational inertia (Tank) vs Ackermann speed-sensitive
+   *   4-wheel/2-wheel steering + lateral tire slip/drift + tactical handbrake (IFV / HMMWV)
+   * - True lateral G-force body roll, braking nose-dive, vertical bump/landing shock absorption,
+   *   and 2-axis gyro-stabilized turret slew inertia!
    */
   updatePhysics(
     dt: number,
@@ -568,126 +2001,376 @@ export class MilitaryVehicle {
     desiredTurretYaw: number | null,
     desiredTurretPitch: number | null,
     collision: CollisionWorld,
-    allVehicles: MilitaryVehicle[]
+    allVehicles: MilitaryVehicle[],
+    handbrake = false
   ): void {
     if (!this.alive) return;
+    const clampedDt = Math.min(0.08, Math.max(0.001, dt));
 
-    this.spottedTimer = Math.max(0, this.spottedTimer - dt);
-    this.fireVisibleTimer = Math.max(0, this.fireVisibleTimer - dt);
-    this.primaryCooldown = Math.max(0, this.primaryCooldown - dt);
-    this.secondaryCooldown = Math.max(0, this.secondaryCooldown - dt);
-    this.barrelRecoil *= Math.exp(-dt * 9.5);
+    this.spottedTimer = Math.max(0, this.spottedTimer - clampedDt);
+    this.fireVisibleTimer = Math.max(0, this.fireVisibleTimer - clampedDt);
+    this.primaryCooldown = Math.max(0, this.primaryCooldown - clampedDt);
+    this.secondaryCooldown = Math.max(0, this.secondaryCooldown - clampedDt);
+    this.barrelRecoil *= Math.exp(-clampedDt * (this.type === 'tank' ? 4.4 : 11.5));
+    this.atgmRecoil *= Math.exp(-clampedDt * 7.5);
+    this.idlePhase += clampedDt * (this.driverId ? 20 + this.rpmRatio * 24 : 0);
 
     if (this.muzzleFlashTimer > 0) {
-      this.muzzleFlashTimer -= dt;
-      if (this.muzzleFlashTimer <= 0) this.muzzleFlashMesh.visible = false;
+      this.muzzleFlashTimer -= clampedDt;
+      if (this.muzzleFlashTimer <= 0) this.muzzleFlashGroup.visible = false;
     }
 
     if (this.primaryReloadTimer > 0) {
-      this.primaryReloadTimer -= dt;
+      this.primaryReloadTimer -= clampedDt;
       if (this.primaryReloadTimer <= 0) {
         this.primaryAmmo = this.spec.primaryAmmo;
         this.primaryReloadTimer = 0;
       }
     }
 
-    // Longitudinal speed dynamics
-    const maxFwd = this.spec.maxSpeed * (boost ? this.spec.boostMult : 1.0);
-    if (Math.abs(throttle) > 0.05) {
-      const targetSpd = throttle > 0 ? maxFwd * throttle : -this.spec.reverseSpeed * Math.abs(throttle);
-      const braking = (throttle > 0 && this.speed < -0.5) || (throttle < 0 && this.speed > 0.5);
-      const rate = braking ? this.spec.brake : this.spec.accel;
-      if (this.speed < targetSpd) this.speed = Math.min(targetSpd, this.speed + rate * dt);
-      else this.speed = Math.max(targetSpd, this.speed - rate * dt);
+    // 1. Sample surface type beneath vehicle for real paved-road vs loose-sand/snow traction!
+    const centerFloor = collision.sampleFloorHeight(this.pos.x, this.pos.y + 0.6, this.pos.z, this.spec.radius * 0.5);
+    this.onPavedSurface = centerFloor.surface === 'concrete' || centerFloor.surface === 'metal';
+    const surfaceSpeedMult = this.onPavedSurface ? 1.0 : this.spec.offroadSpeedMult;
+    const baseLatGrip = this.onPavedSurface ? this.spec.lateralGripRoad : this.spec.lateralGripOffroad;
+    const rollingMult = this.onPavedSurface ? 1.0 : this.type === 'tank' ? 1.15 : 1.48;
+
+    // Handbrake applies on wheeled vehicles (primarily HMMWV tactical powerslide)
+    const useHandbrake = Boolean(handbrake && this.driverId && !this.spec.pivotInPlace);
+    const prevHandbrake = this.handbrakeActive;
+    this.handbrakeActive = useHandbrake;
+
+    // Decompose existing world horizontal velocity into current hull basis (preserves real inertia!)
+    const prevFwdX = -Math.sin(this.yaw);
+    const prevFwdZ = -Math.cos(this.yaw);
+    const prevRightX = Math.cos(this.yaw);
+    const prevRightZ = -Math.sin(this.yaw);
+    let vLong = this.vel.x * prevFwdX + this.vel.z * prevFwdZ;
+    let vLat = this.vel.x * prevRightX + this.vel.z * prevRightZ;
+    const prevSpeed = vLong;
+
+    // 2. Smooth speed-sensitive steering rack angle
+    const absSpd = Math.abs(vLong);
+    const speedNorm = Math.min(1, absSpd / Math.max(1, this.spec.maxSpeed));
+    const speedSteerAuthority = 1 - speedNorm * (1 - this.spec.highSpeedSteerScale);
+    const maxSteerNow = this.spec.maxSteerRad * speedSteerAuthority;
+    const targetSteerAngle = -steer * maxSteerNow;
+    const steerRackSpeed = this.type === 'buggy' ? 11.5 : this.type === 'ifv' ? 8.2 : 9.0;
+    this.steerAngle += (targetSteerAngle - this.steerAngle) * Math.min(1, clampedDt * steerRackSpeed);
+
+    // 3. Hull Yaw Dynamics (Tracked differential inertia vs Ackermann wheeled kinematics!)
+    let targetYawRate = 0;
+    if (this.spec.pivotInPlace) {
+      // Tracked MBT: counter-rotating neutral turn when stationary; progressive differential steer at speed
+      const highSpdDamp = 1 - speedNorm * 0.24;
+      const revSign = vLong < -0.9 ? -1 : 1;
+      targetYawRate = -steer * this.spec.turnRate * highSpdDamp * revSign;
     } else {
-      // Natural rolling drag (stops cleanly on hills when unoccupied!)
-      const drag = this.driverId ? 7.5 : 15.0;
-      if (Math.abs(this.speed) <= drag * dt) this.speed = 0;
-      else this.speed -= Math.sign(this.speed) * drag * dt;
+      // Ackermann bicycle model: yawRate = vLong * tan(steerAngle) / wheelbase
+      // Note: steerAngle < 0 (turning right) produces negative yawRate (clockwise right!)
+      const effectiveSpeed = Math.abs(vLong) > 0.25 ? vLong : 0;
+      let ackermannRate = (effectiveSpeed * Math.tan(this.steerAngle)) / Math.max(1.5, this.spec.wheelbase);
+      // Handbrake oversteer kick on HMMWV when steering at speed!
+      if (useHandbrake && Math.abs(steer) > 0.1 && absSpd > 4.5) {
+        ackermannRate *= 1.48;
+      }
+      // Subtle low-speed tight-maneuver assist on 8x8 IFV so bots & players never wedge in tight yards
+      if (this.type === 'ifv' && Math.abs(steer) > 0.05 && absSpd < 2.2) {
+        const assistSign = vLong < -0.35 ? -1 : 1;
+        const lowAssist = -steer * 0.58 * (1 - absSpd / 2.2) * assistSign;
+        ackermannRate += lowAssist;
+      }
+      targetYawRate = Math.max(-this.spec.turnRate * 1.25, Math.min(this.spec.turnRate * 1.25, ackermannRate));
     }
 
-    // Hull steering (Tanks/IFVs pivot cleanly in place; Buggy steers proportional to rolling velocity!)
-    if (Math.abs(steer) > 0.01) {
-      if (this.spec.pivotInPlace) {
-        const turnSign = this.speed < -1.0 ? -1 : 1;
-        this.yaw = normalizeAngle(this.yaw - steer * this.spec.turnRate * turnSign * dt);
+    const yawAlpha = 1 - Math.exp(-this.spec.yawAccel * clampedDt);
+    this.yawRate += (targetYawRate - this.yawRate) * yawAlpha;
+    if (Math.abs(steer) < 0.02 && Math.abs(this.yawRate) < 0.015) this.yawRate = 0;
+
+    // Integrate hull yaw & rotate existing world velocity vector into the NEW hull frame!
+    // Rotating the basis automatically transfers forward momentum into real lateral slip (centripetal inertia!)
+    const prevYaw = this.yaw;
+    this.yaw = normalizeAngle(this.yaw + this.yawRate * clampedDt);
+    const dYaw = normalizeAngle(this.yaw - prevYaw);
+    if (Math.abs(dYaw) > 1e-6) {
+      const cd = Math.cos(dYaw);
+      const sd = Math.sin(dYaw);
+      // Express world velocity in newly rotated hull frame
+      const newLong = vLong * cd - vLat * sd;
+      const newLat = vLong * sd + vLat * cd;
+      vLong = newLong;
+      vLat = newLat;
+    }
+
+    // 4. Longitudinal Engine Torque Curve, Automatic Gears, Slope Gravity, Braking & Drag!
+    const maxFwd = this.spec.maxSpeed * surfaceSpeedMult * (boost ? this.spec.boostMult : 1.0);
+    const maxRev = this.spec.reverseSpeed * surfaceSpeedMult;
+    const hasThrottle = Math.abs(throttle) > 0.05;
+    let braking = false;
+
+    // Longitudinal gravity force along sloped hull (hullPitch > 0 = uphill -> pulls backward!)
+    const slopeAccel = -9.81 * Math.sin(this.hullPitch) * this.spec.slopeGravityMult;
+
+    if (useHandbrake) {
+      braking = absSpd > 0.4;
+      const hbDecel = this.spec.brake * 0.68;
+      if (Math.abs(vLong) <= hbDecel * clampedDt) vLong = 0;
+      else vLong -= Math.sign(vLong) * hbDecel * clampedDt;
+      vLong += slopeAccel * 0.25 * clampedDt;
+    } else if (hasThrottle) {
+      const opposing = (throttle > 0 && vLong < -0.65) || (throttle < 0 && vLong > 0.65);
+      if (opposing) {
+        // Service hydraulic brakes engage first before reversing gear!
+        braking = true;
+        const decel = this.spec.brake * (this.onPavedSurface ? 1.0 : 0.84);
+        if (Math.abs(vLong) <= decel * clampedDt) vLong = 0;
+        else vLong -= Math.sign(vLong) * decel * clampedDt;
+        vLong += slopeAccel * 0.35 * clampedDt;
+      } else if (throttle > 0) {
+        // Forward drive with realistic multi-gear torque curve (strong low-end launch, tapering near top speed!)
+        const spdRatio = Math.max(0, Math.min(1.2, vLong / Math.max(1, maxFwd)));
+        const torqueMult = Math.max(0.28, 1.32 - spdRatio * 0.78) * (boost ? 1.18 : 1.0);
+        const driveAccel = this.spec.accel * torqueMult * throttle * (this.onPavedSurface ? 1.0 : 0.92);
+        const drag = this.spec.rollingDrag * rollingMult + this.spec.aeroDrag * vLong * Math.abs(vLong);
+        const trackTurnScrub =
+          this.spec.pivotInPlace && Math.abs(steer) > 0.1 && vLong > 2.0 ? Math.abs(steer) * 3.4 : 0;
+        vLong += (driveAccel + slopeAccel - Math.sign(vLong || 1) * (drag + trackTurnScrub)) * clampedDt;
+        if (vLong > maxFwd) {
+          vLong += (maxFwd - vLong) * Math.min(1, clampedDt * 4.5);
+        }
       } else {
-        const speedFactor = Math.min(1, Math.abs(this.speed) / 4.2);
-        const turnSign = this.speed < -0.2 ? -1 : 1;
-        this.yaw = normalizeAngle(this.yaw - steer * this.spec.turnRate * speedFactor * turnSign * dt);
+        // Reverse gear
+        braking = false;
+        const revRatio = Math.max(0, Math.min(1.2, -vLong / Math.max(1, maxRev)));
+        const revTorque = Math.max(0.35, 1.15 - revRatio * 0.65);
+        const revAccel = -this.spec.accel * 0.78 * revTorque * Math.abs(throttle);
+        const drag = this.spec.rollingDrag * rollingMult;
+        vLong += (revAccel + slopeAccel + (vLong < 0 ? drag : 0)) * clampedDt;
+        if (vLong < -maxRev) {
+          vLong += (-maxRev - vLong) * Math.min(1, clampedDt * 5.0);
+        }
+      }
+    } else {
+      // Coasting with realistic rolling resistance, aerodynamic drag & slope gravity!
+      if (!this.driverId) {
+        if (this.ghostCoastTimer > 0) {
+          this.ghostCoastTimer = Math.max(0, this.ghostCoastTimer - clampedDt);
+        }
+        // Unoccupied vehicle rolls freely in neutral when bailed out on the move (classic C4-Jeep coasting!)
+        if (Math.abs(vLong) < 0.42 && Math.abs(slopeAccel) < 4.5) {
+          vLong = 0;
+          this.ghostCoastTimer = 0;
+        } else {
+          const coastScale = this.type === 'buggy' ? 0.68 : this.type === 'ifv' ? 0.85 : 1.18;
+          const coastDrag = this.spec.rollingDrag * rollingMult * coastScale;
+          const aero = this.spec.aeroDrag * vLong * Math.abs(vLong);
+          const nextLong = vLong + (slopeAccel - Math.sign(vLong || 1) * (coastDrag + Math.abs(aero))) * clampedDt;
+          if (Math.sign(nextLong) !== Math.sign(vLong) && Math.abs(slopeAccel) < 2.2) {
+            vLong = 0;
+            this.ghostCoastTimer = 0;
+          } else {
+            vLong = nextLong;
+          }
+        }
+      } else if (Math.abs(vLong) < 0.45 && Math.abs(slopeAccel) < 4.5) {
+        // Automatic hill-hold when parked on moderate slopes so gunners can aim steadily!
+        vLong = 0;
+      } else {
+        const engineBrake = (this.type === 'tank' ? 4.4 : 2.8) + this.spec.rollingDrag * rollingMult;
+        const aero = this.spec.aeroDrag * vLong * Math.abs(vLong);
+        const nextLong = vLong + (slopeAccel - Math.sign(vLong) * (engineBrake + Math.abs(aero))) * clampedDt;
+        // Don't oscillate sign from coasting drag on flat ground
+        if (Math.sign(nextLong) !== Math.sign(vLong) && Math.abs(slopeAccel) < 2.2) vLong = 0;
+        else vLong = nextLong;
       }
     }
 
-    // Forward vector: (-sin(yaw), -cos(yaw))
-    const fwdX = -Math.sin(this.yaw);
-    const fwdZ = -Math.cos(this.yaw);
-    this.vel.x = fwdX * this.speed;
-    this.vel.z = fwdZ * this.speed;
-    this.vel.y -= 24.0 * dt;
-
-    // Resolve against terrain, bridges, ramps, walls & perimeter bounds!
-    const preX = this.pos.x;
-    const preZ = this.pos.z;
-    const moveRes = collision.resolveCharacterMove(this.pos, this.vel, this.spec.radius, this.spec.height, dt);
-    if (moveRes.hitWall) {
-      // Dampen speed cleanly on head-on wall impact while allowing gentle wall scraping
-      const actualMove = Math.hypot(this.pos.x - preX, this.pos.z - preZ) / Math.max(0.001, dt);
-      this.speed = Math.sign(this.speed) * Math.min(Math.abs(this.speed), actualMove + 1.2);
+    if (braking !== this.brakingActive || prevHandbrake !== this.handbrakeActive) {
+      this.brakingActive = braking;
+      this.updateLightsVisual();
     }
 
-    // Vehicle-vs-vehicle elastic separation (prevents tanks overlapping inside each other!)
+    // 5. Lateral Tire / Track Slip Damping (Pacejka-like progressive grip saturation!)
+    const effLatGrip = useHandbrake ? baseLatGrip * 0.24 : baseLatGrip;
+    const slipSoftness = this.type === 'tank' ? 0.03 : this.type === 'ifv' ? 0.08 : 0.14;
+    const gripFactor = 1 / (1 + Math.abs(vLat) * slipSoftness);
+    vLat *= Math.exp(-effLatGrip * gripFactor * clampedDt);
+    if (Math.abs(vLat) < 0.02) vLat = 0;
+
+    // Slight lateral gravity creep only on extreme side-slopes while sliding
+    const sideSlopeAccel = -9.81 * Math.sin(this.hullRoll) * (this.type === 'tank' ? 0.08 : 0.22);
+    if (Math.abs(vLong) > 1.2 || Math.abs(vLat) > 0.5) {
+      vLat += sideSlopeAccel * clampedDt;
+    }
+
+    this.speed = vLong;
+    this.latSpeed = vLat;
+    this.drifting = Math.abs(vLat) > (this.type === 'buggy' ? 2.4 : 3.2) && absSpd > 5.0;
+
+    // Update automatic gear & live engine RPM ratio (for HUD & engine audio cadence!)
+    if (!this.driverId) {
+      this.gear = 0;
+      this.rpmRatio = 0.0;
+    } else if (vLong < -0.5 || (throttle < -0.1 && vLong <= 0.5)) {
+      this.gear = -1;
+      this.rpmRatio = Math.min(1, 0.22 + (Math.abs(vLong) / Math.max(1, maxRev)) * 0.72);
+    } else if (Math.abs(vLong) < 0.35 && !hasThrottle) {
+      this.gear = 0;
+      this.rpmRatio = 0.16;
+    } else {
+      const norm = Math.max(0, Math.min(0.999, Math.abs(vLong) / Math.max(1, this.spec.maxSpeed)));
+      const gIdx = Math.min(this.spec.gearCount, Math.max(1, Math.floor(norm * this.spec.gearCount) + 1));
+      this.gear = gIdx;
+      const gearFloor = (gIdx - 1) / this.spec.gearCount;
+      const gearSpan = 1 / this.spec.gearCount;
+      const inGearProg = Math.max(0, Math.min(1, (norm - gearFloor) / gearSpan));
+      const loadBump = hasThrottle ? 0.18 : 0;
+      this.rpmRatio = Math.min(1, 0.24 + inGearProg * 0.58 + loadBump + (boost ? 0.12 : 0));
+    }
+
+    // 6. Reconstruct world horizontal velocity from (vLong, vLat) & resolve collisions!
+    const fwdX = -Math.sin(this.yaw);
+    const fwdZ = -Math.cos(this.yaw);
+    const rightX = Math.cos(this.yaw);
+    const rightZ = -Math.sin(this.yaw);
+    this.vel.x = fwdX * vLong + rightX * vLat;
+    this.vel.z = fwdZ * vLong + rightZ * vLat;
+    const preVy = this.vel.y;
+    this.vel.y -= 24.0 * clampedDt;
+
+    const preX = this.pos.x;
+    const preZ = this.pos.z;
+    const moveRes = collision.resolveCharacterMove(this.pos, this.vel, this.spec.radius, this.spec.height, clampedDt);
+    if (moveRes.hitWall) {
+      const actualVx = (this.pos.x - preX) / clampedDt;
+      const actualVz = (this.pos.z - preZ) / clampedDt;
+      const impactDrop = Math.hypot(this.vel.x - actualVx, this.vel.z - actualVz);
+      this.speed = actualVx * fwdX + actualVz * fwdZ;
+      this.latSpeed = actualVx * rightX + actualVz * rightZ;
+      this.vel.x = fwdX * this.speed + rightX * this.latSpeed;
+      this.vel.z = fwdZ * this.speed + rightZ * this.latSpeed;
+      // Physical collision bump jolt into chassis suspension!
+      if (impactDrop > 2.5) {
+        this.suspPitchVel -= Math.sign(prevSpeed || 1) * Math.min(0.65, impactDrop * 0.045);
+      }
+    }
+
+    // Landing / vertical bump shock absorption into spring-damper suspension!
+    if (moveRes.grounded && preVy < -2.2) {
+      this.suspVertVel += Math.max(-2.2, preVy * 0.24);
+    }
+    const groundDelta = this.pos.y - this.prevGroundY;
+    this.prevGroundY = this.pos.y;
+    if (Math.abs(groundDelta) > 0.015 && absSpd > 2.0) {
+      this.suspVertVel -= Math.max(-1.2, Math.min(1.2, (groundDelta / clampedDt) * 0.08));
+    }
+
+    // Vehicle-vs-vehicle exact 2D OBB SAT collision with mass-weighted momentum transfer!
     for (let i = 0; i < allVehicles.length; i++) {
       const other = allVehicles[i];
       if (other === this || !other.alive) continue;
-      const dx = this.pos.x - other.pos.x;
-      const dz = this.pos.z - other.pos.z;
-      const minDist = this.spec.radius + other.spec.radius;
-      const dSq = dx * dx + dz * dz;
-      if (dSq < minDist * minDist && dSq > 1e-6) {
-        const d = Math.sqrt(dSq);
-        const overlap = (minDist - d) * 0.55;
-        const nx = dx / d;
-        const nz = dz / d;
-        this.pos.x += nx * overlap;
-        this.pos.z += nz * overlap;
-        other.pos.x -= nx * overlap * 0.45;
-        other.pos.z -= nz * overlap * 0.45;
-        this.speed *= 0.82;
+      if (resolveVehicleVsVehicleOBB(this, other)) {
+        other.syncTransforms();
       }
     }
 
-    // 4-Corner Terrain/Bridge Conformance for realistic hull pitch & roll!
-    const rightX = Math.cos(this.yaw);
-    const rightZ = -Math.sin(this.yaw);
+    // 7. 4-Corner Terrain/Bridge Conformance (with corrected right-handed roll sign!)
     const sampleY = (ox: number, oz: number) =>
-      collision.sampleFloorHeight(this.pos.x + ox, this.pos.y + 0.8, this.pos.z + oz, 0.5).y;
-    const hFront = sampleY(fwdX * this.spec.halfL * 0.85, fwdZ * this.spec.halfL * 0.85);
-    const hBack = sampleY(-fwdX * this.spec.halfL * 0.85, -fwdZ * this.spec.halfL * 0.85);
-    const hRight = sampleY(rightX * this.spec.halfW * 0.85, rightZ * this.spec.halfW * 0.85);
-    const hLeft = sampleY(-rightX * this.spec.halfW * 0.85, -rightZ * this.spec.halfW * 0.85);
+      collision.sampleFloorHeight(this.pos.x + ox, this.pos.y + 0.85, this.pos.z + oz, 0.5).y;
+    const hFront = sampleY(fwdX * this.spec.halfL * 0.84, fwdZ * this.spec.halfL * 0.84);
+    const hBack = sampleY(-fwdX * this.spec.halfL * 0.84, -fwdZ * this.spec.halfL * 0.84);
+    const hRight = sampleY(rightX * this.spec.halfW * 0.84, rightZ * this.spec.halfW * 0.84);
+    const hLeft = sampleY(-rightX * this.spec.halfW * 0.84, -rightZ * this.spec.halfW * 0.84);
 
-    const targetPitch = Math.max(-0.34, Math.min(0.34, Math.atan2(hFront - hBack, this.spec.halfL * 1.7)));
-    const targetRoll = Math.max(-0.28, Math.min(0.28, Math.atan2(hLeft - hRight, this.spec.halfW * 1.7)));
-    const alignAlpha = Math.min(1, dt * 8.5);
+    // +X pitch raises front (-Z); +Z roll raises right (+X) -> atan2(hRight - hLeft)!
+    const targetPitch = Math.max(-0.34, Math.min(0.34, Math.atan2(hFront - hBack, this.spec.halfL * 1.68)));
+    const targetRoll = Math.max(-0.28, Math.min(0.28, Math.atan2(hRight - hLeft, this.spec.halfW * 1.68)));
+    const alignAlpha = Math.min(1, clampedDt * 8.5);
     this.hullPitch += (targetPitch - this.hullPitch) * alignAlpha;
     this.hullRoll += (targetRoll - this.hullRoll) * alignAlpha;
 
-    // Spin wheels proportionally to forward distance traveled
-    const wheelDelta = (this.speed * dt) / 0.55;
-    for (let i = 0; i < this.wheels.length; i++) {
-      this.wheels[i].rotation.x -= wheelDelta;
+    // 8. Spring-Damper Suspension Weight Transfer (accel squat, braking nose-dive, REAL lateral-G roll!)
+    const longAccel = (this.speed - prevSpeed) / clampedDt;
+    const latCentripetalG = this.speed * -this.yawRate; // positive when turning right at forward speed -> rolls left (+Z)
+    const suspStiff = this.type === 'buggy' ? 36 : this.type === 'ifv' ? 30 : 25;
+    const suspDamp = this.type === 'buggy' ? 6.6 : 6.4;
+    const targetSuspPitch = Math.max(
+      -0.095,
+      Math.min(0.095, longAccel * (this.type === 'buggy' ? 0.0038 : this.type === 'ifv' ? 0.003 : 0.0026))
+    );
+    const targetSuspRoll = Math.max(
+      -0.13,
+      Math.min(0.13, latCentripetalG * (this.type === 'buggy' ? 0.0072 : this.type === 'ifv' ? 0.0044 : 0.0024))
+    );
+    this.suspPitchVel += ((targetSuspPitch - this.suspPitch) * suspStiff - this.suspPitchVel * suspDamp) * clampedDt;
+    this.suspRollVel += ((targetSuspRoll - this.suspRoll) * suspStiff - this.suspRollVel * suspDamp) * clampedDt;
+    this.suspPitch = Math.max(-0.16, Math.min(0.16, this.suspPitch + this.suspPitchVel * clampedDt));
+    this.suspRoll = Math.max(-0.16, Math.min(0.16, this.suspRoll + this.suspRollVel * clampedDt));
+
+    // Vertical suspension spring-damper for crests & landings
+    const vertStiff = this.type === 'buggy' ? 44 : 36;
+    const vertDamp = this.type === 'buggy' ? 7.0 : 7.8;
+    this.suspVertVel += (-this.suspVertY * vertStiff - this.suspVertVel * vertDamp) * clampedDt;
+    this.suspVertY = Math.max(-0.22, Math.min(0.22, this.suspVertY + this.suspVertVel * clampedDt));
+
+    const idleVib = this.driverId ? Math.sin(this.idlePhase) * (this.type === 'tank' ? 0.012 : 0.008) : 0;
+    const roadRumble =
+      absSpd > 1.5
+        ? Math.sin(this.idlePhase * 0.65) * Math.min(0.032, absSpd * (this.onPavedSurface ? 0.0009 : 0.0018))
+        : 0;
+    this.suspBounceY = this.suspVertY + idleVib + roadRumble;
+
+    // 9. Flexible Whip Radio Antenna 2D Spring Oscillation (driven by true longitudinal & lateral G!)
+    const antTargetPitch = Math.max(-0.4, Math.min(0.4, -longAccel * 0.022 - this.speed * 0.008));
+    const antTargetRoll = Math.max(-0.36, Math.min(0.36, -latCentripetalG * 0.018 - steer * 0.06));
+    this.antennaPitchVel += ((antTargetPitch - this.antennaPitch) * 28 - this.antennaPitchVel * 4.4) * clampedDt;
+    this.antennaRollVel += ((antTargetRoll - this.antennaRoll) * 28 - this.antennaRollVel * 4.4) * clampedDt;
+    this.antennaPitch = Math.max(-0.52, Math.min(0.52, this.antennaPitch + this.antennaPitchVel * clampedDt));
+    this.antennaRoll = Math.max(-0.52, Math.min(0.52, this.antennaRoll + this.antennaRollVel * clampedDt));
+
+    // 10. Differential Track Spin on Tank, Realistic Wheel Roll (Rear Locks on Buggy Handbrake!)
+    const wheelRadius = this.type === 'tank' ? 0.4 : 0.56;
+    const diffRate = this.type === 'tank' ? -this.yawRate * 2.4 : 0;
+    const leftDelta = ((this.speed + diffRate) * clampedDt) / wheelRadius;
+    const rightDelta = ((this.speed - diffRate) * clampedDt) / wheelRadius;
+    for (let i = 0; i < this.leftWheels.length; i++) {
+      // Lock rear wheels visually during Buggy handbrake powerslide!
+      if (useHandbrake && this.type === 'buggy' && i >= 1) continue;
+      this.leftWheels[i].rotation.x -= leftDelta;
+    }
+    for (let i = 0; i < this.rightWheels.length; i++) {
+      if (useHandbrake && this.type === 'buggy' && i >= 1) continue;
+      this.rightWheels[i].rotation.x -= rightDelta;
     }
 
-    // Smooth independent turret slewing & gun elevation
+    // 11. Stabilized Turret Slew Inertia & Gun Elevation Envelope!
     if (desiredTurretYaw !== null) {
       const diff = normalizeAngle(desiredTurretYaw - this.turretYaw);
-      const maxStep = this.spec.turretTurnRate * dt;
-      if (Math.abs(diff) <= maxStep) this.turretYaw = desiredTurretYaw;
-      else this.turretYaw = normalizeAngle(this.turretYaw + Math.sign(diff) * maxStep);
+      // Smooth braking curve so heavy turrets accelerate & settle cleanly onto target with zero overshoot
+      const desiredRate = Math.max(
+        -this.spec.turretTurnRate,
+        Math.min(this.spec.turretTurnRate, diff * (this.type === 'tank' ? 8.5 : 12.0))
+      );
+      const maxAccelStep = this.spec.turretYawAccel * clampedDt;
+      const rateDelta = desiredRate - this.turretYawRate;
+      if (Math.abs(rateDelta) <= maxAccelStep) this.turretYawRate = desiredRate;
+      else this.turretYawRate += Math.sign(rateDelta) * maxAccelStep;
+
+      const stepYaw = this.turretYawRate * clampedDt;
+      if (Math.abs(diff) <= Math.abs(stepYaw) && Math.sign(diff) === Math.sign(stepYaw)) {
+        this.turretYaw = desiredTurretYaw;
+        this.turretYawRate = 0;
+      } else {
+        this.turretYaw = normalizeAngle(this.turretYaw + stepYaw);
+      }
+    } else {
+      this.turretYawRate *= Math.exp(-clampedDt * 12);
     }
+
     if (desiredTurretPitch !== null) {
-      const clampedPitch = Math.max(-0.15, Math.min(0.45, desiredTurretPitch));
-      this.turretPitch += (clampedPitch - this.turretPitch) * Math.min(1, dt * 10);
+      const clampedPitch = Math.max(this.spec.minGunPitch, Math.min(this.spec.maxGunPitch, desiredTurretPitch));
+      const pitchSpeed = this.type === 'tank' ? 9.0 : 12.5;
+      this.turretPitch += (clampedPitch - this.turretPitch) * Math.min(1, clampedDt * pitchSpeed);
     }
 
     this.syncTransforms();
@@ -697,17 +2380,57 @@ export class MilitaryVehicle {
     this.root.position.copy(this.pos);
     this.root.rotation.order = 'YXZ';
     this.root.rotation.y = this.yaw;
+
+    const totalPitch = this.hullPitch + this.suspPitch;
+    const totalRoll = this.hullRoll + this.suspRoll;
+    this.hullGroup.position.y = this.suspBounceY;
     this.hullGroup.rotation.order = 'XYZ';
-    this.hullGroup.rotation.x = this.hullPitch;
-    this.hullGroup.rotation.z = this.hullRoll;
-    this.turretGroup.rotation.y = normalizeAngle(this.turretYaw - this.yaw);
-    this.gunPivot.rotation.x = this.turretPitch;
+    this.hullGroup.rotation.x = totalPitch;
+    this.hullGroup.rotation.z = totalRoll;
+
+    for (let i = 0; i < this.steerPivots.length; i++) {
+      this.steerPivots[i].rotation.y = this.steerAngle;
+    }
+    for (let i = 0; i < this.antennas.length; i++) {
+      this.antennas[i].rotation.x = this.antennaPitch;
+      this.antennas[i].rotation.z = this.antennaRoll;
+    }
+
+    const relYaw = normalizeAngle(this.turretYaw - this.yaw);
+    this.turretGroup.rotation.y = relYaw;
+
+    // 2-Axis Gyro-Stabilizer: compensate hull pitch & roll along turret axis so the 3D barrel AND
+    // gunnerOpticNode stay locked on true world turretPitch across slopes, ramps, and recoil bumps!
+    const hullTiltSin = Math.max(
+      -0.88,
+      Math.min(0.88, -Math.sin(relYaw) * Math.sin(totalRoll) + Math.cos(relYaw) * Math.sin(totalPitch) * Math.cos(totalRoll))
+    );
+    const hullTiltRad = Math.asin(hullTiltSin);
+    const localGunPitch = Math.max(
+      this.spec.minGunPitch - 0.14,
+      Math.min(this.spec.maxGunPitch + 0.16, this.turretPitch - hullTiltRad)
+    );
+    this.gunPivot.rotation.x = localGunPitch;
+
     this.barrelGroup.position.z = this.barrelRecoil;
+    if (this.atgmPodGroup) {
+      this.atgmPodGroup.position.z = -0.1 + this.atgmRecoil;
+    }
   }
 
-  /**
-   * Applies incoming ballistic or explosive damage respecting vehicle armor tier and rear-armor crits!
-   */
+  getDustEmitterPositions(): [THREE.Vector3, THREE.Vector3] {
+    const fwdX = -Math.sin(this.yaw);
+    const fwdZ = -Math.cos(this.yaw);
+    const rightX = Math.cos(this.yaw);
+    const rightZ = -Math.sin(this.yaw);
+    const back = this.spec.halfL * 0.88;
+    const side = this.spec.halfW * 0.82;
+    return [
+      new THREE.Vector3(this.pos.x - fwdX * back - rightX * side, this.pos.y + 0.28, this.pos.z - fwdZ * back - rightZ * side),
+      new THREE.Vector3(this.pos.x - fwdX * back + rightX * side, this.pos.y + 0.28, this.pos.z - fwdZ * back + rightZ * side),
+    ];
+  }
+
   takeDamage(
     rawAmount: number,
     isSmallArms: boolean,
@@ -737,124 +2460,192 @@ export class MilitaryVehicle {
       this.respawnTimer = this.spawnDef.respawnSec;
       this.root.visible = false;
       this.speed = 0;
+      this.latSpeed = 0;
+      this.yawRate = 0;
       return { appliedDamage: applied, destroyed: true, ricochet: false, rearCrit };
     }
     return { appliedDamage: applied, destroyed: false, ricochet: false, rearCrit };
   }
 
+  getHullDeckHeight(): number {
+    return this.type === 'tank' ? 1.62 : this.type === 'ifv' ? 1.78 : 1.94;
+  }
+
+  applyCollisionShock(worldNx: number, worldNz: number, magnitude: number): void {
+    const fwdX = -Math.sin(this.yaw);
+    const fwdZ = -Math.cos(this.yaw);
+    const rightX = Math.cos(this.yaw);
+    const rightZ = -Math.sin(this.yaw);
+    const fwdDot = worldNx * fwdX + worldNz * fwdZ;
+    const rightDot = worldNx * rightX + worldNz * rightZ;
+    this.suspPitchVel += fwdDot * magnitude;
+    this.suspRollVel -= rightDot * magnitude;
+  }
+
   /**
-   * Exact oriented bounding box (OBB) raycast in vehicle yaw-aligned space for crisp hit detection!
+   * Solid oriented bounding box (OBB) collision between an on-foot soldier/bot and this vehicle!
+   * Blocks walking through tracks/hull/bumpers AND lets soldiers jump onto and ride atop the hull deck.
+   */
+  resolveActorCollision(
+    actorPos: THREE.Vector3,
+    actorVel: THREE.Vector3,
+    actorRadius: number,
+    actorHeight: number,
+    dt = 0.016
+  ): VehicleActorCollisionResult {
+    if (!this.alive) return { collided: false, groundedOnRoof: false, normalX: 0, normalZ: 0 };
+
+    const deckH = this.getHullDeckHeight();
+    const ly = actorPos.y - this.pos.y;
+    if (ly + actorHeight <= 0.12 || ly >= deckH + 0.24) {
+      return { collided: false, groundedOnRoof: false, normalX: 0, normalZ: 0 };
+    }
+
+    const dx = actorPos.x - this.pos.x;
+    const dz = actorPos.z - this.pos.z;
+    const broadR = this.spec.halfL + actorRadius + 0.8;
+    if (dx * dx + dz * dz > broadR * broadR) {
+      return { collided: false, groundedOnRoof: false, normalX: 0, normalZ: 0 };
+    }
+
+    const c = Math.cos(-this.yaw);
+    const s = Math.sin(-this.yaw);
+    const lx = dx * c + dz * s;
+    const lz = -dx * s + dz * c;
+
+    // 1. Walkable armored roof deck (soldiers can jump onto tanks/IFVs/HMMWVs & ride atop them!)
+    if (
+      ly >= deckH - 0.56 &&
+      actorVel.y <= 0.65 &&
+      Math.abs(lx) <= this.spec.halfW + actorRadius * 0.55 &&
+      Math.abs(lz) <= this.spec.halfL + actorRadius * 0.55
+    ) {
+      actorPos.y = this.pos.y + deckH;
+      actorVel.y = Math.max(0, actorVel.y);
+      if (dt > 0 && (Math.abs(this.vel.x) > 0.05 || Math.abs(this.vel.z) > 0.05)) {
+        actorPos.x += this.vel.x * dt;
+        actorPos.z += this.vel.z * dt;
+      }
+      return { collided: true, groundedOnRoof: true, normalX: 0, normalZ: 0 };
+    }
+
+    // 2. Horizontal OBB pushout against hull sides/front/rear
+    const closestX = Math.max(-this.spec.halfW, Math.min(lx, this.spec.halfW));
+    const closestZ = Math.max(-this.spec.halfL, Math.min(lz, this.spec.halfL));
+    const ox = lx - closestX;
+    const oz = lz - closestZ;
+    const distSq = ox * ox + oz * oz;
+
+    if (distSq >= actorRadius * actorRadius) {
+      return { collided: false, groundedOnRoof: false, normalX: 0, normalZ: 0 };
+    }
+
+    let nlx = 0;
+    let nlz = 0;
+    let push = 0;
+    if (distSq > 1e-8) {
+      const dist = Math.sqrt(distSq);
+      nlx = ox / dist;
+      nlz = oz / dist;
+      push = actorRadius - dist;
+    } else {
+      const penLeft = Math.abs(lx + this.spec.halfW);
+      const penRight = Math.abs(this.spec.halfW - lx);
+      const penFront = Math.abs(lz + this.spec.halfL);
+      const penBack = Math.abs(this.spec.halfL - lz);
+      const minPen = Math.min(penLeft, penRight, penFront, penBack);
+      if (minPen === penLeft) {
+        nlx = -1;
+        push = penLeft + actorRadius;
+      } else if (minPen === penRight) {
+        nlx = 1;
+        push = penRight + actorRadius;
+      } else if (minPen === penFront) {
+        nlz = -1;
+        push = penFront + actorRadius;
+      } else {
+        nlz = 1;
+        push = penBack + actorRadius;
+      }
+    }
+
+    const cw = Math.cos(this.yaw);
+    const sw = Math.sin(this.yaw);
+    const nwx = nlx * cw + nlz * sw;
+    const nwz = -nlx * sw + nlz * cw;
+
+    actorPos.x += nwx * push;
+    actorPos.z += nwz * push;
+
+    const relVn = (actorVel.x - this.vel.x) * nwx + (actorVel.z - this.vel.z) * nwz;
+    if (relVn < 0) {
+      actorVel.x -= nwx * relVn;
+      actorVel.z -= nwz * relVn;
+    }
+
+    return { collided: true, groundedOnRoof: false, normalX: nwx, normalZ: nwz };
+  }
+
+  /**
+   * Two-part exact OBB raycast: checks BOTH the lower armored hull AND the independently rotated
+   * turret box so bullets, rockets, and sticky C4 attach flush onto real hull & turret armor plates!
    */
   raycastHitbox(origin: THREE.Vector3, dir: THREE.Vector3, maxDist: number): VehicleRaycastHit | null {
     if (!this.alive) return null;
 
-    // Fast broad-phase sphere reject
-    const cx = this.pos.x;
-    const cy = this.pos.y + this.spec.height * 0.5;
-    const cz = this.pos.z;
-    const rx = cx - origin.x;
-    const ry = cy - origin.y;
-    const rz = cz - origin.z;
-    const proj = rx * dir.x + ry * dir.y + rz * dir.z;
-    const boundR = this.spec.halfL + 1.4;
-    if (proj < -boundR || proj > maxDist + boundR) return null;
-    const perpSq = rx * rx + ry * ry + rz * rz - proj * proj;
-    if (perpSq > boundR * boundR) return null;
+    const deckH = this.getHullDeckHeight();
+    const hullHit = raycastYawAlignedBox(
+      origin,
+      dir,
+      maxDist,
+      this.pos,
+      this.yaw,
+      this.spec.halfW,
+      this.spec.halfL,
+      deckH,
+      0.12,
+      'hull'
+    );
 
-    // Transform ray into hull local XZ frame (rotate by -yaw)
-    const c = Math.cos(-this.yaw);
-    const s = Math.sin(-this.yaw);
-    const ox = (origin.x - this.pos.x) * c + (origin.z - this.pos.z) * s;
-    const oy = origin.y - this.pos.y;
-    const oz = -(origin.x - this.pos.x) * s + (origin.z - this.pos.z) * c;
+    this.root.updateMatrixWorld(true);
+    const turretCenter = this.turretGroup.getWorldPosition(this.camTmpA);
+    const tHalfW = this.type === 'tank' ? 1.44 : this.type === 'ifv' ? 1.06 : 0.68;
+    const tHalfL = this.type === 'tank' ? 1.88 : this.type === 'ifv' ? 1.24 : 0.62;
+    const tHeight = this.type === 'tank' ? 0.96 : this.type === 'ifv' ? 0.78 : 0.76;
+    const turretHit = raycastYawAlignedBox(
+      origin,
+      dir,
+      hullHit ? hullHit.distance : maxDist,
+      turretCenter,
+      this.turretYaw,
+      tHalfW,
+      tHalfL,
+      tHeight,
+      0.0,
+      'turret'
+    );
 
-    const dx = dir.x * c + dir.z * s;
-    const dy = dir.y;
-    const dz = -dir.x * s + dir.z * c;
-
-    const minX = -this.spec.halfW;
-    const maxX = this.spec.halfW;
-    const minY = 0.15;
-    const maxY = this.spec.height;
-    const minZ = -this.spec.halfL;
-    const maxZ = this.spec.halfL;
-
-    const invDx = Math.abs(dx) > 1e-8 ? 1 / dx : 1e12;
-    const invDy = Math.abs(dy) > 1e-8 ? 1 / dy : 1e12;
-    const invDz = Math.abs(dz) > 1e-8 ? 1 / dz : 1e12;
-
-    let t1 = (minX - ox) * invDx;
-    let t2 = (maxX - ox) * invDx;
-    let nx = -1;
-    if (t1 > t2) {
-      const tmp = t1;
-      t1 = t2;
-      t2 = tmp;
-      nx = 1;
+    if (turretHit) {
+      // Evaluate rear-armor crit relative to the hull's rear engine deck direction
+      const c = Math.cos(-this.yaw);
+      const s = Math.sin(-this.yaw);
+      const hullLocalZ = -(turretHit.point.x - this.pos.x) * s + (turretHit.point.z - this.pos.z) * c;
+      turretHit.localZ = hullLocalZ;
+      turretHit.rearHit = hullLocalZ > this.spec.halfL * 0.42;
+      return turretHit;
     }
-    let tmin = t1;
-    let tmax = t2;
-    let hitNx = nx;
-    let hitNy = 0;
-    let hitNz = 0;
 
-    t1 = (minY - oy) * invDy;
-    t2 = (maxY - oy) * invDy;
-    let ny = -1;
-    if (t1 > t2) {
-      const tmp = t1;
-      t1 = t2;
-      t2 = tmp;
-      ny = 1;
-    }
-    if (t1 > tmin) {
-      tmin = t1;
-      hitNx = 0;
-      hitNy = ny;
-      hitNz = 0;
-    }
-    if (t2 < tmax) tmax = t2;
-    if (tmin > tmax) return null;
-
-    t1 = (minZ - oz) * invDz;
-    t2 = (maxZ - oz) * invDz;
-    let nz = -1;
-    if (t1 > t2) {
-      const tmp = t1;
-      t1 = t2;
-      t2 = tmp;
-      nz = 1;
-    }
-    if (t1 > tmin) {
-      tmin = t1;
-      hitNx = 0;
-      hitNy = 0;
-      hitNz = nz;
-    }
-    if (t2 < tmax) tmax = t2;
-    if (tmin > tmax || tmin < 0.05 || tmin > maxDist) return null;
-
-    const localHitZ = oz + dz * tmin;
-    const rearHit = localHitZ > this.spec.halfL * 0.42;
-
-    // Rotate local normal back to world (+yaw)
-    const cw = Math.cos(this.yaw);
-    const sw = Math.sin(this.yaw);
-    const worldNx = hitNx * cw + hitNz * sw;
-    const worldNz = -hitNx * sw + hitNz * cw;
-
-    return {
-      distance: tmin,
-      point: this.tmpPos.copy(origin).addScaledVector(dir, tmin).clone(),
-      normal: this.tmpNormal.set(worldNx, hitNy, worldNz).normalize().clone(),
-      localZ: localHitZ,
-      rearHit,
-    };
+    return hullHit;
   }
 
   getMuzzleWorldPos(out = new THREE.Vector3()): THREE.Vector3 {
     this.root.updateMatrixWorld(true);
     return this.muzzleNode.getWorldPosition(out);
+  }
+
+  getTurretPivotWorldPos(out = new THREE.Vector3()): THREE.Vector3 {
+    this.root.updateMatrixWorld(true);
+    return this.gunPivot.getWorldPosition(out);
   }
 
   getGunForwardDir(out = new THREE.Vector3()): THREE.Vector3 {
@@ -864,14 +2655,116 @@ export class MilitaryVehicle {
       .normalize();
   }
 
+  /**
+   * Returns the exact world-space position of the vehicle's forward-mounted optical aperture!
+   * Because gunnerOpticNode is anchored on gunPivot ahead of all turret cheeks/shields and clear of
+   * the barrel, 1st-person and 2.5x FCS optics NEVER clip into the vehicle mesh on any slope or pitch!
+   */
   getGunnerEyePos(out = new THREE.Vector3()): THREE.Vector3 {
-    const fwdX = -Math.sin(this.turretYaw);
-    const fwdZ = -Math.cos(this.turretYaw);
-    return out.set(
-      this.pos.x + fwdX * this.spec.gunEyeForward,
-      this.pos.y + this.spec.turretY + (this.type === 'buggy' ? 0.68 : 0.56),
-      this.pos.z + fwdZ * this.spec.gunEyeForward
-    );
+    this.root.updateMatrixWorld(true);
+    return this.gunnerOpticNode.getWorldPosition(out);
+  }
+
+  /**
+   * Computes exact unobstructed 1st-person / 2.5x Gunner Optics camera pose.
+   */
+  computeFirstPersonCameraPose(out?: VehicleCameraPose): VehicleCameraPose {
+    const res: VehicleCameraPose = out ?? {
+      position: new THREE.Vector3(),
+      lookTarget: new THREE.Vector3(),
+      direction: new THREE.Vector3(),
+      fellBackToFirstPerson: false,
+    };
+    this.getGunnerEyePos(res.position);
+    this.getGunForwardDir(res.direction);
+    res.lookTarget.copy(res.position).addScaledVector(res.direction, 120);
+    res.fellBackToFirstPerson = false;
+    return res;
+  }
+
+  /**
+   * Computes slope-aware, wall-safe 3rd-person Armored Chase Camera pose engineered so the vehicle
+   * silhouette stays framed comfortably in the lower third of the viewport and NEVER occludes the
+   * center crosshair across all look pitches, turret angles, terrain slopes, or wall pullbacks!
+   */
+  computeThirdPersonCameraPose(
+    lookYaw: number,
+    lookPitch: number,
+    collision: CollisionWorld,
+    out?: VehicleCameraPose
+  ): VehicleCameraPose {
+    const res: VehicleCameraPose = out ?? {
+      position: new THREE.Vector3(),
+      lookTarget: new THREE.Vector3(),
+      direction: new THREE.Vector3(),
+      fellBackToFirstPerson: false,
+    };
+
+    this.root.updateMatrixWorld(true);
+    const turretWorld = this.turretGroup.getWorldPosition(this.camTmpA);
+    const totalPitch = this.hullPitch + this.suspPitch;
+    const totalRoll = this.hullRoll + this.suspRoll;
+    const slopeLift =
+      Math.abs(Math.sin(totalPitch)) * this.spec.halfL * 0.55 +
+      Math.abs(Math.sin(totalRoll)) * this.spec.halfW * 0.45;
+    const vehicleSolidTopY = turretWorld.y + this.spec.turretRoofHeight + slopeLift;
+
+    const clampedPitch = Math.max(-0.36, Math.min(0.42, lookPitch));
+    const cp = Math.cos(clampedPitch);
+    const sp = Math.sin(clampedPitch);
+    const fwdX = -Math.sin(lookYaw);
+    const fwdZ = -Math.cos(lookYaw);
+
+    res.direction.set(fwdX * cp, sp, fwdZ * cp).normalize();
+
+    const pivot = this.camTmpB.set(turretWorld.x, vehicleSolidTopY + this.spec.camPivotClearance, turretWorld.z);
+    const dist = this.spec.cameraDist;
+    const horizDist = dist * Math.max(0.84, cp);
+
+    // Elevate gracefully when aiming down so center ray stays cleanly ABOVE the turret & long cannon tip;
+    // Clamp floor when aiming up so the camera NEVER dips behind the turret roof or whip antennas!
+    const pitchLift = sp < 0 ? -sp * dist * 0.86 : -sp * dist * 0.28;
+    const desiredCamY = Math.max(vehicleSolidTopY + 1.28, pivot.y + 1.08 + pitchLift);
+
+    const rawOffset = this.camTmpC.set(-fwdX * horizDist, desiredCamY - pivot.y, -fwdZ * horizDist);
+    const rawLen = rawOffset.length();
+    const offsetDir = rawOffset.clone().divideScalar(Math.max(0.001, rawLen));
+
+    const camHit = collision.raycast(pivot, offsetDir, rawLen);
+    const actualDist = camHit ? Math.max(0.4, camHit.distance - 0.55) : rawLen;
+    res.position.copy(pivot).addScaledVector(offsetDir, actualDist);
+
+    const minFloorY = collision.sampleTerrainHeight(res.position.x, res.position.z) + 1.15;
+    if (res.position.y < minFloorY) {
+      res.position.y = minFloorY;
+    }
+
+    // Verify center crosshair ray from camera stays strictly clear above the vehicle's upper silhouette
+    // (including long gun barrel reach when aiming steeply downward or squeezed against a wall/roof!)
+    const barrelReach = this.type === 'tank' ? 6.8 : this.type === 'ifv' ? 5.0 : 3.2;
+    const distToFrontBarrel = actualDist * Math.hypot(offsetDir.x, offsetDir.z) + barrelReach;
+    const rayYAtFront = res.position.y + (sp / Math.max(0.25, cp)) * distToFrontBarrel;
+    const minBarrelClearY = turretWorld.y + 0.72 + Math.max(0, Math.sin(this.turretPitch) * barrelReach);
+
+    if (rayYAtFront < minBarrelClearY && sp < -0.05) {
+      const neededLift = minBarrelClearY - rayYAtFront + 0.25;
+      const roofHit = collision.raycast(res.position, new THREE.Vector3(0, 1, 0), neededLift + 0.45);
+      const allowedLift = roofHit ? Math.max(0, roofHit.distance - 0.35) : neededLift;
+      res.position.y += allowedLift;
+    }
+
+    // If trapped tight against a wall/low ceiling where camera would clip inside the turret silhouette,
+    // cleanly switch to the unobstructed forward gunner optic view for this frame!
+    const distHorizToTurret = Math.hypot(res.position.x - turretWorld.x, res.position.z - turretWorld.z);
+    if (res.position.y < vehicleSolidTopY + 0.55 || (distHorizToTurret < this.spec.halfL * 0.75 && res.position.y < vehicleSolidTopY + 1.05)) {
+      this.computeFirstPersonCameraPose(res);
+      res.fellBackToFirstPerson = true;
+      return res;
+    }
+
+    res.lookTarget.copy(res.position).addScaledVector(res.direction, 120);
+    res.fellBackToFirstPerson = false;
+    return res;
   }
 
   getSafeExitPosition(collision: CollisionWorld, out = new THREE.Vector3()): THREE.Vector3 {
@@ -904,20 +2797,26 @@ export class MilitaryVehicle {
     cameraMode: 'third' | 'first',
     opticsActive: boolean,
     opticsRange: number | null,
-    lang?: Language
+    lang?: Language,
+    gunReticle?: { x: number; y: number; visible: boolean; aligned: boolean }
   ): VehicleHudState {
     const vt = getVehicleText(this.type, lang);
     const reloadProg =
       this.primaryReloadTimer > 0
         ? Math.max(0, Math.min(1, 1 - this.primaryReloadTimer / Math.max(0.1, this.spec.primaryReloadSec)))
         : 0;
+    const totalSpeedMs = Math.hypot(this.speed, this.latSpeed);
     return {
       id: this.id,
       type: this.type,
       name: vt.name,
       hp: Math.ceil(this.hp),
       maxHp: this.maxHp,
-      speedKmh: Math.round(Math.abs(this.speed) * 3.6),
+      speedKmh: Math.round(totalSpeedMs * 3.6),
+      gearLabel: this.getGearLabel(),
+      rpmRatio: this.rpmRatio,
+      handbrake: this.handbrakeActive,
+      drifting: this.drifting,
       weaponSlot: this.weaponSlot,
       primaryName: vt.primaryWeapon,
       primaryAmmo: this.primaryAmmo,
@@ -932,10 +2831,379 @@ export class MilitaryVehicle {
       opticsRange,
       turretRelYaw: normalizeAngle(this.turretYaw - this.yaw),
       repairing: this.repairing,
+      gunReticleX: gunReticle?.x ?? 0,
+      gunReticleY: gunReticle?.y ?? 0,
+      gunReticleVisible: gunReticle?.visible ?? false,
+      gunAligned: gunReticle?.aligned ?? true,
+    };
+  }
+
+  getPartCounts(): { wheels: number; steerPivots: number; antennas: number; meshes: number } {
+    let meshes = 0;
+    this.root.traverse((o) => {
+      if ((o as THREE.Mesh).isMesh) meshes++;
+    });
+    return {
+      wheels: this.leftWheels.length + this.rightWheels.length,
+      steerPivots: this.steerPivots.length,
+      antennas: this.antennas.length,
+      meshes,
     };
   }
 
   dispose(): void {
-    (this.muzzleFlashMesh.material as THREE.Material).dispose();
+    // Shared materials/geometries are owned by VehicleAssetCache
+  }
+}
+
+// ============================================================================
+// PERSISTENT SCORCHED VEHICLE WRECKS & BALLISTIC TURRET COOK-OFF PHYSICS!
+// ============================================================================
+
+interface FlyingDebrisPiece {
+  mesh: THREE.Object3D;
+  vel: THREE.Vector3;
+  angVel: THREE.Vector3;
+  radius: number;
+  settled: boolean;
+  isTurret: boolean;
+}
+
+export interface WreckSmokeCallback {
+  (pos: THREE.Vector3, burning: boolean, heavyColumn: boolean): void;
+}
+
+export class VehicleWreck {
+  readonly type: VehicleType;
+  readonly spec: VehicleSpec;
+  readonly root = new THREE.Group();
+  readonly hullGroup = new THREE.Group();
+  readonly pos = new THREE.Vector3();
+  readonly yaw: number;
+
+  private emberCore: THREE.Mesh;
+  private emberMat: THREE.MeshBasicMaterial;
+  readonly debris: FlyingDebrisPiece[] = [];
+  private ownGeos: THREE.BufferGeometry[] = [];
+
+  age = 0;
+  readonly maxAge = 24.0;
+  private smokeAccum = 0;
+  private turretSmokeAccum = 0;
+  private secondaryCookoffDone = false;
+
+  constructor(source: MilitaryVehicle, cache: VehicleAssetCache, castShadow: boolean) {
+    this.type = source.type;
+    this.spec = source.spec;
+    this.pos.copy(source.pos);
+    this.yaw = source.yaw;
+
+    // 1. Charred Burned-Out Real-World Hull Wreck (stays at exact impact spot as solid tactical cover!)
+    this.hullGroup.position.copy(this.pos);
+    this.hullGroup.rotation.order = 'YXZ';
+    this.hullGroup.rotation.y = source.yaw;
+    this.hullGroup.rotation.x = source.hullPitch + (Math.random() - 0.5) * 0.08;
+    this.hullGroup.rotation.z = source.hullRoll + (Math.random() - 0.5) * 0.1;
+    this.root.add(this.hullGroup);
+
+    const wb = new VehiclePartBatcher();
+    if (this.type === 'tank') {
+      wb.addSideProfile(
+        cache.wreckCharMat,
+        [
+          [-3.48, 1.02],
+          [-2.2, 1.5],
+          [3.15, 1.54],
+          [3.22, 0.55],
+          [-2.6, 0.44],
+          [-3.22, 0.62],
+        ],
+        3.12,
+        0,
+        0,
+        0,
+        0.04
+      );
+      for (const side of [-1, 1] as const) {
+        wb.addBox(cache.trackMat, 0.68, 0.86, 6.45, side * 1.72, 0.52, 0, 0, 0, side * 0.09);
+        wb.addBox(cache.wreckRustMat, 0.14, 0.5, 3.8, side * 2.15, 0.86, -0.4);
+      }
+      wb.addCyl(cache.wreckRustMat, 0.98, 1.08, 0.24, 12, 0, 1.62, -0.18);
+    } else if (this.type === 'ifv') {
+      wb.addSideProfile(
+        cache.wreckCharMat,
+        [
+          [-3.24, 1.12],
+          [-2.2, 1.68],
+          [2.95, 1.54],
+          [3.08, 0.98],
+          [2.72, 0.54],
+          [-2.32, 0.54],
+          [-3.14, 0.92],
+        ],
+        2.64,
+        0,
+        0,
+        0,
+        0.04
+      );
+      for (const side of [-1, 1] as const) {
+        wb.addBox(cache.trackMat, 0.52, 0.72, 5.4, side * 1.54, 0.48, 0, 0, 0, side * 0.08);
+      }
+      wb.addCyl(cache.wreckRustMat, 0.82, 0.92, 0.22, 12, 0, 1.76, -0.22);
+    } else {
+      wb.addBox(cache.wreckCharMat, 2.24, 0.68, 4.38, 0, 0.96, 0.02);
+      wb.addBox(cache.wreckRustMat, 2.12, 0.36, 1.5, 0, 1.24, -1.48, 0.08, 0, 0);
+      wb.addBox(cache.wreckCharMat, 2.12, 0.66, 1.72, 0, 1.6, 0.18);
+      wb.addCyl(cache.wreckRustMat, 0.58, 0.64, 0.16, 10, 0, 1.94, 0.08);
+    }
+    wb.flush(this.hullGroup, castShadow, this.ownGeos);
+
+    // Glowing molten ammo-rack ember core inside the blown-open turret ring!
+    this.emberMat = cache.wreckEmberMat.clone();
+    const emberGeo = new THREE.CylinderGeometry(
+      this.type === 'buggy' ? 0.44 : 0.76,
+      this.type === 'buggy' ? 0.5 : 0.85,
+      0.26,
+      10
+    );
+    this.ownGeos.push(emberGeo);
+    this.emberCore = new THREE.Mesh(emberGeo, this.emberMat);
+    this.emberCore.position.set(
+      0,
+      this.type === 'tank' ? 1.64 : this.type === 'ifv' ? 1.78 : 1.96,
+      this.type === 'buggy' ? 0.08 : -0.18
+    );
+    this.hullGroup.add(this.emberCore);
+
+    // 2. Iconic Turret Cook-Off / Blow-Off! (Matching T-90M Arrowhead / BTR Epoch / HMMWV OGPK silhouette!)
+    const turretPiece = new THREE.Group();
+    turretPiece.position.set(this.pos.x, this.pos.y + this.spec.turretY + 0.35, this.pos.z);
+    turretPiece.rotation.y = source.turretYaw;
+    const tb = new VehiclePartBatcher();
+    if (this.type === 'tank') {
+      tb.addPlanProfile(
+        cache.wreckCharMat,
+        [
+          [-0.56, 1.52],
+          [0.56, 1.52],
+          [1.38, 0.62],
+          [1.32, -0.82],
+          [0.98, -1.44],
+          [-0.98, -1.44],
+          [-1.32, -0.82],
+          [-1.38, 0.62],
+        ],
+        0.72,
+        0,
+        0,
+        0,
+        0.04
+      );
+      tb.addBox(cache.wreckRustMat, 2.08, 0.52, 0.9, 0, 0.36, 1.76);
+      tb.addCyl(cache.wreckCharMat, 0.11, 0.15, 4.45, 8, 0, 0.3, -3.55, Math.PI / 2);
+    } else if (this.type === 'ifv') {
+      tb.addPlanProfile(
+        cache.wreckCharMat,
+        [
+          [-0.46, 1.14],
+          [0.46, 1.14],
+          [1.0, 0.44],
+          [0.94, -0.76],
+          [0.68, -1.12],
+          [-0.68, -1.12],
+          [-0.94, -0.76],
+          [-1.0, 0.44],
+        ],
+        0.6,
+        0,
+        0,
+        0,
+        0.04
+      );
+      tb.addCyl(cache.wreckCharMat, 0.068, 0.09, 3.1, 8, 0, 0.28, -2.25, Math.PI / 2);
+      tb.addBox(cache.wreckRustMat, 0.46, 0.44, 1.12, 1.12, 0.32, -0.1);
+    } else {
+      tb.addCyl(cache.wreckCharMat, 0.56, 0.58, 0.14, 10, 0, 0.08, 0);
+      tb.addBox(cache.wreckRustMat, 0.86, 0.42, 0.08, 0, 0.36, -0.4);
+      tb.addCyl(cache.wreckCharMat, 0.04, 0.055, 1.75, 6, 0, 0.44, -1.25, Math.PI / 2);
+    }
+    tb.flush(turretPiece, castShadow, this.ownGeos);
+    this.root.add(turretPiece);
+
+    const launchAng = Math.random() * Math.PI * 2;
+    const launchSpeed = this.type === 'tank' ? 4.5 + Math.random() * 4.5 : 3.5 + Math.random() * 4.0;
+    const launchUp = this.type === 'tank' ? 12.5 + Math.random() * 3.8 : 9.8 + Math.random() * 3.2;
+    this.debris.push({
+      mesh: turretPiece,
+      vel: new THREE.Vector3(Math.cos(launchAng) * launchSpeed, launchUp, Math.sin(launchAng) * launchSpeed),
+      angVel: new THREE.Vector3(
+        (Math.random() - 0.5) * 6.5,
+        (Math.random() - 0.5) * 5.0,
+        (Math.random() > 0.5 ? 1 : -1) * (3.2 + Math.random() * 3.5)
+      ),
+      radius: this.type === 'tank' ? 0.72 : 0.52,
+      settled: false,
+      isTurret: true,
+    });
+
+    // 3. Flying Scorched Armor Plates & Detached Wheels!
+    const chunkCount = this.type === 'tank' ? 6 : 5;
+    for (let i = 0; i < chunkCount; i++) {
+      const isWheel = i < 2;
+      const piece = new THREE.Mesh(
+        isWheel ? cache.debrisWheelGeo : cache.debrisPlateGeo,
+        isWheel ? cache.rubberMat : i % 2 === 0 ? cache.wreckCharMat : cache.wreckRustMat
+      );
+      piece.position.set(
+        this.pos.x + (Math.random() - 0.5) * 2.2,
+        this.pos.y + 1.1 + Math.random() * 0.9,
+        this.pos.z + (Math.random() - 0.5) * 2.2
+      );
+      piece.castShadow = castShadow;
+      this.root.add(piece);
+
+      const a = (i / chunkCount) * Math.PI * 2 + Math.random() * 0.5;
+      const spd = 6.5 + Math.random() * 8.5;
+      this.debris.push({
+        mesh: piece,
+        vel: new THREE.Vector3(Math.cos(a) * spd, 7.5 + Math.random() * 6.5, Math.sin(a) * spd),
+        angVel: new THREE.Vector3(
+          (Math.random() - 0.5) * 11,
+          (Math.random() - 0.5) * 9,
+          (Math.random() - 0.5) * 11
+        ),
+        radius: isWheel ? 0.44 : 0.24,
+        settled: false,
+        isTurret: false,
+      });
+    }
+  }
+
+  /**
+   * Advances turret/debris flight physics, fire/smoke column emission, and end-of-life sinking.
+   * Returns false once expired and ready to be removed/disposed.
+   */
+  update(
+    dt: number,
+    collision: CollisionWorld,
+    onSmoke: WreckSmokeCallback,
+    onSecondaryCookoff?: (pos: THREE.Vector3) => void
+  ): boolean {
+    this.age += dt;
+    if (this.age >= this.maxAge) return false;
+
+    // Dramatic secondary ammo-rack flare burst 0.36s after Tank destruction!
+    if (!this.secondaryCookoffDone && this.type === 'tank' && this.age >= 0.36) {
+      this.secondaryCookoffDone = true;
+      onSecondaryCookoff?.(new THREE.Vector3(this.pos.x, this.pos.y + 1.85, this.pos.z));
+    }
+
+    // Step ballistic flight & ground bounce of blown-off turret and armor chunks
+    for (let i = 0; i < this.debris.length; i++) {
+      const d = this.debris[i];
+      if (d.settled) continue;
+      d.vel.y -= 21.5 * dt;
+      d.mesh.position.addScaledVector(d.vel, dt);
+      d.mesh.rotation.x += d.angVel.x * dt;
+      d.mesh.rotation.y += d.angVel.y * dt;
+      d.mesh.rotation.z += d.angVel.z * dt;
+
+      if (d.isTurret) {
+        this.turretSmokeAccum += dt;
+        if (this.turretSmokeAccum >= 0.045) {
+          this.turretSmokeAccum = 0;
+          onSmoke(d.mesh.position, true, false);
+        }
+      }
+
+      const floorY = collision.sampleFloorHeight(d.mesh.position.x, d.mesh.position.y + 1.5, d.mesh.position.z, d.radius).y;
+      if (d.mesh.position.y <= floorY + d.radius) {
+        d.mesh.position.y = floorY + d.radius;
+        if (Math.abs(d.vel.y) > 2.4) {
+          d.vel.y = -d.vel.y * 0.34;
+          d.vel.x *= 0.58;
+          d.vel.z *= 0.58;
+          d.angVel.multiplyScalar(0.55);
+          if (d.isTurret) onSmoke(d.mesh.position, true, false);
+        } else {
+          d.vel.set(0, 0, 0);
+          d.angVel.set(0, 0, 0);
+          d.settled = true;
+        }
+      }
+    }
+
+    // Flickering molten ember core + rising Battlefield black smoke column
+    const burning = this.age < 11.5;
+    const flicker = 0.72 + 0.28 * Math.sin(this.age * 18.0 + this.pos.x);
+    if (burning) {
+      this.emberMat.color.setRGB(1.0 * flicker, 0.36 * flicker, 0.08 * flicker);
+      this.emberCore.visible = true;
+    } else if (this.age < 19.5) {
+      const cool = 1 - (this.age - 11.5) / 8.0;
+      this.emberMat.color.setRGB(0.65 * cool, 0.14 * cool, 0.03 * cool);
+      this.emberCore.visible = cool > 0.08;
+    } else {
+      this.emberCore.visible = false;
+    }
+
+    this.smokeAccum += dt;
+    const smokeInterval = burning ? 0.11 : this.age < 19.5 ? 0.26 : 99;
+    if (this.smokeAccum >= smokeInterval) {
+      this.smokeAccum = 0;
+      onSmoke(new THREE.Vector3(this.pos.x, this.pos.y + 1.45, this.pos.z), burning, true);
+    }
+
+    // Smoothly sink wreck into desert floor during final 3 seconds before cleanup
+    if (this.age > this.maxAge - 3.0) {
+      const sinkT = (this.age - (this.maxAge - 3.0)) / 3.0;
+      this.root.position.y = -sinkT * 2.4;
+    }
+
+    return true;
+  }
+
+  /**
+   * Solid tactical cover: bullets, rockets, and grenades collide cleanly with the scorched hull!
+   */
+  raycastHitbox(origin: THREE.Vector3, dir: THREE.Vector3, maxDist: number): VehicleRaycastHit | null {
+    if (this.age > this.maxAge - 2.2) return null;
+    return raycastYawAlignedBox(
+      origin,
+      dir,
+      maxDist,
+      this.pos,
+      this.yaw,
+      this.spec.halfW * 0.96,
+      this.spec.halfL * 0.95,
+      this.type === 'buggy' ? 1.2 : 1.65
+    );
+  }
+
+  /**
+   * Gently prevents soldiers & live vehicles from clipping through the burned-out hull wreck.
+   */
+  pushOutCircle(actorPos: THREE.Vector3, actorRadius: number): boolean {
+    if (this.age > this.maxAge - 2.2) return false;
+    if (Math.abs(actorPos.y - this.pos.y) > 2.2) return false;
+    const dx = actorPos.x - this.pos.x;
+    const dz = actorPos.z - this.pos.z;
+    const minDist = this.spec.radius * 0.88 + actorRadius;
+    const dSq = dx * dx + dz * dz;
+    if (dSq < minDist * minDist && dSq > 1e-6) {
+      const d = Math.sqrt(dSq);
+      const push = minDist - d;
+      actorPos.x += (dx / d) * push;
+      actorPos.z += (dz / d) * push;
+      return true;
+    }
+    return false;
+  }
+
+  dispose(): void {
+    this.emberMat.dispose();
+    for (const g of this.ownGeos) g.dispose();
+    this.ownGeos.length = 0;
   }
 }

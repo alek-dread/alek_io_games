@@ -201,6 +201,10 @@ export interface VehicleHudState {
   hp: number;
   maxHp: number;
   speedKmh: number;
+  gearLabel: string;
+  rpmRatio: number;
+  handbrake: boolean;
+  drifting: boolean;
   weaponSlot: 'primary' | 'secondary';
   primaryName: string;
   primaryAmmo: number;
@@ -215,6 +219,10 @@ export interface VehicleHudState {
   opticsRange: number | null;
   turretRelYaw: number;
   repairing: boolean;
+  gunReticleX: number;
+  gunReticleY: number;
+  gunReticleVisible: boolean;
+  gunAligned: boolean;
 }
 
 export interface HudSnapshot {

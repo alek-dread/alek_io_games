@@ -642,7 +642,7 @@ export const CLASSES: Record<ClassId, ClassSpec> = {
     slot3Short: 'C4',
     slot3Description: 'Липкая взрывчатка C4: ЛКМ — бросить и прилепить заряд (до 3 шт.), ПКМ — подорвать!',
     slot3MaxAmmo: 3,
-    slot3RechargeSec: 14,
+    slot3RechargeSec: 11,
     passiveName: 'Тяжёлый упор',
     passiveDescription: 'На 22% меньше отдача оружия, 125 HP и +35 стартовой брони.',
     accentColor: '#a3e635',

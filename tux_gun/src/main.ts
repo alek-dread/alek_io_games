@@ -67,7 +67,7 @@ function loadSettings(): GameSettings {
     }
     merged.teamSize =
       typeof merged.teamSize === 'number' && Number.isFinite(merged.teamSize)
-        ? Math.max(3, Math.min(14, Math.round(merged.teamSize)))
+        ? Math.max(0, Math.min(14, Math.round(merged.teamSize)))
         : defaults.teamSize;
     merged.sensitivity =
       typeof merged.sensitivity === 'number' && Number.isFinite(merged.sensitivity)

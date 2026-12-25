@@ -86,6 +86,7 @@ export class HudController {
   private uavBadge = el<HTMLSpanElement>('uav-badge');
   private killFeed = el<HTMLDivElement>('kill-feed');
   private crosshair = el<HTMLDivElement>('crosshair');
+  private vehGunReticle = el<HTMLDivElement>('vehicle-gun-reticle');
   private hitmarker = el<HTMLDivElement>('hitmarker');
 
   private captureBanner = el<HTMLDivElement>('capture-banner');
@@ -109,7 +110,11 @@ export class HudController {
   private weaponPanel = el<HTMLDivElement>('weapon-panel');
   private vehicleHud = el<HTMLDivElement>('vehicle-hud');
   private vehName = el<HTMLElement>('veh-name');
+  private vehGear = el<HTMLSpanElement>('veh-gear');
   private vehSpeed = el<HTMLSpanElement>('veh-speed');
+  private vehRpmFill = el<HTMLDivElement>('veh-rpm-fill');
+  private vehHullIcon = el<HTMLDivElement>('veh-hull-icon');
+  private vehDriftBadge = el<HTMLSpanElement>('veh-drift-badge');
   private vehHpFill = el<HTMLDivElement>('veh-hp-fill');
   private vehHpVal = el<HTMLElement>('veh-hp-val');
   private vehSlot1 = el<HTMLDivElement>('veh-slot-1');
@@ -622,8 +627,12 @@ export class HudController {
     el<HTMLSelectElement>('opt-quality').value = this.settings.quality;
     el<HTMLSelectElement>('opt-difficulty').value = this.settings.difficulty;
     el<HTMLInputElement>('opt-teamsize').value = String(this.settings.teamSize);
-    el<HTMLElement>('val-teamsize').textContent = String(this.settings.teamSize);
-    el<HTMLElement>('val-teamsize2').textContent = String(this.settings.teamSize);
+    const tsWrap = el<HTMLElement>('val-teamsize-wrap');
+    if (this.settings.teamSize === 0) {
+      tsWrap.textContent = t('setTeamSizeZero', undefined, lang);
+    } else {
+      tsWrap.textContent = `${this.settings.teamSize}v${this.settings.teamSize}`;
+    }
     el<HTMLInputElement>('opt-sens').value = String(this.settings.sensitivity);
     el<HTMLElement>('val-sens').textContent = this.settings.sensitivity.toFixed(1);
     el<HTMLInputElement>('opt-fov').value = String(this.settings.fov);
@@ -939,7 +948,20 @@ export class HudController {
       this.weaponPanel.classList.add('hidden');
       this.vehicleHud.classList.remove('hidden');
       this.vehName.textContent = v.name;
+      this.vehGear.textContent = v.gearLabel;
       this.vehSpeed.textContent = `${v.speedKmh} KM/H`;
+      this.vehRpmFill.style.width = `${Math.round(Math.max(0.08, Math.min(1, v.rpmRatio)) * 100)}%`;
+      // Rotate hull silhouette relative to turret pointing straight up!
+      this.vehHullIcon.style.transform = `rotate(${(-v.turretRelYaw).toFixed(3)}rad)`;
+      if (v.handbrake) {
+        this.vehDriftBadge.textContent = t('vehHandbrake');
+        this.vehDriftBadge.classList.remove('hidden');
+      } else if (v.drifting) {
+        this.vehDriftBadge.textContent = t('vehDrift');
+        this.vehDriftBadge.classList.remove('hidden');
+      } else {
+        this.vehDriftBadge.classList.add('hidden');
+      }
       const vPct = Math.max(0, Math.min(100, (v.hp / Math.max(1, v.maxHp)) * 100));
       this.vehHpFill.style.width = `${vPct}%`;
       this.vehHpFill.style.background =
@@ -972,6 +994,15 @@ export class HudController {
       this.vehCamMode.textContent = v.cameraMode === 'third' ? t('vehCamThird') : t('vehCamFirst');
       this.vehRepairBadge.classList.toggle('hidden', !v.repairing);
 
+      // 3rd-Person Projected Gun-Barrel Aim Circle (shows live turret convergence vs camera crosshair!)
+      if (v.gunReticleVisible && !v.opticsActive && v.cameraMode === 'third') {
+        this.vehGunReticle.classList.remove('hidden');
+        this.vehGunReticle.classList.toggle('aligned', v.gunAligned);
+        this.vehGunReticle.style.transform = `translate3d(${v.gunReticleX.toFixed(1)}px, ${v.gunReticleY.toFixed(1)}px, 0) translate(-50%, -50%)`;
+      } else {
+        this.vehGunReticle.classList.add('hidden');
+      }
+
       // Armored Gunner Optics Overlay (2.5x FCS)
       this.vehOpticsOverlay.classList.toggle('hidden', !v.opticsActive);
       if (v.opticsActive) {
@@ -985,6 +1016,7 @@ export class HudController {
       this.weaponPanel.classList.remove('hidden');
       this.vehicleHud.classList.add('hidden');
       this.vehOpticsOverlay.classList.add('hidden');
+      this.vehGunReticle.classList.add('hidden');
     }
 
     // Killstreak slots
@@ -1067,19 +1099,28 @@ export class HudController {
       Boolean(snap.vehicle?.opticsActive) ||
       (!snap.vehicle && !keepShieldCrosshair && snap.adsAlpha > 0.65);
     this.crosshair.classList.toggle('hidden', hideCrosshair);
-    if (snap.activeSlot === 'gadget') {
+    if (snap.vehicle) {
+      this.crosshair.dataset.vehicle = '1';
+      delete this.crosshair.dataset.slot3;
+      this.crosshair.classList.remove('bracing');
+    } else if (snap.activeSlot === 'gadget') {
+      delete this.crosshair.dataset.vehicle;
       this.crosshair.dataset.slot3 = snap.slot3Id;
       this.crosshair.classList.toggle('bracing', snap.slot3Bracing);
     } else {
+      delete this.crosshair.dataset.vehicle;
       delete this.crosshair.dataset.slot3;
       this.crosshair.classList.remove('bracing');
     }
     if (!hideCrosshair) {
-      this.crosshair.style.opacity = keepShieldCrosshair
-        ? '0.92'
-        : String(Math.max(0, Math.min(1, 1 - snap.adsAlpha * 1.55)));
-      const gap =
-        snap.activeSlot === 'gadget'
+      this.crosshair.style.opacity = snap.vehicle
+        ? '0.94'
+        : keepShieldCrosshair
+          ? '0.92'
+          : String(Math.max(0, Math.min(1, 1 - snap.adsAlpha * 1.55)));
+      const gap = snap.vehicle
+        ? 8
+        : snap.activeSlot === 'gadget'
           ? snap.slot3Id === 'shield'
             ? snap.slot3Bracing
               ? 12

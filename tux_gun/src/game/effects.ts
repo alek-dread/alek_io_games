@@ -63,6 +63,23 @@ export interface ActiveGrenade {
 
 export type DeployableKind = 'medbag' | 'ammobox' | 'mine' | 'sensor' | 'c4';
 
+export interface AttachableVehicleTarget {
+  readonly id: string;
+  readonly alive: boolean;
+  readonly root: THREE.Object3D;
+  readonly hullGroup: THREE.Object3D;
+  readonly turretGroup: THREE.Object3D;
+}
+
+export interface C4BlastInfo {
+  pos: THREE.Vector3;
+  attachedVehicleId: string | null;
+  attachedRearHit: boolean;
+  ownerId: string;
+  ownerName: string;
+  team: Team;
+}
+
 export interface ActiveDeployable {
   id: number;
   kind: DeployableKind;
@@ -78,6 +95,11 @@ export interface ActiveDeployable {
   ttl: number;
   age: number;
   tickAccum: number;
+  attachedVehicleId: string | null;
+  attachedPart: 'hull' | 'turret';
+  attachedLocalPos: THREE.Vector3 | null;
+  attachedLocalQuat: THREE.Quaternion | null;
+  attachedRearHit: boolean;
 }
 
 const MAX_TRACERS = 44;
@@ -414,12 +436,65 @@ export class EffectsManager {
     this.shockwaves.push({ mesh: ring, age: 0, maxAge: 0.38, maxScale: 7.5 * scale });
   }
 
-  spawnVehicleSmoke(pos: THREE.Vector3, burning: boolean): void {
-    this.tmpVel.set((Math.random() - 0.5) * 1.4, 2.2 + Math.random() * 1.4, (Math.random() - 0.5) * 1.4);
-    this.spawnOneParticle(pos, this.tmpVel, burning ? 0x26292e : 0x4b5563, 0.85, burning ? 2.4 : 1.7, -1.2);
+  spawnVehicleSmoke(pos: THREE.Vector3, burning: boolean, heavyColumn = false): void {
+    const rise = heavyColumn ? 3.8 + Math.random() * 2.2 : 2.2 + Math.random() * 1.4;
+    const spread = heavyColumn ? 1.9 : 1.3;
+    this.tmpVel.set((Math.random() - 0.5) * spread, rise, (Math.random() - 0.5) * spread);
+    this.spawnOneParticle(
+      pos,
+      this.tmpVel,
+      burning ? 0x1b1e23 : 0x3f4652,
+      heavyColumn ? 1.65 : 0.85,
+      heavyColumn ? 3.2 : burning ? 2.4 : 1.7,
+      heavyColumn ? -1.45 : -1.2
+    );
     if (burning) {
-      this.tmpVel.set((Math.random() - 0.5) * 1.0, 2.6 + Math.random() * 1.2, (Math.random() - 0.5) * 1.0);
-      this.spawnOneParticle(pos, this.tmpVel, Math.random() > 0.4 ? 0xff7b1c : 0xffbe3b, 0.36, 1.5, -0.6);
+      this.tmpVel.set((Math.random() - 0.5) * 1.3, 2.8 + Math.random() * 1.8, (Math.random() - 0.5) * 1.3);
+      this.spawnOneParticle(
+        pos,
+        this.tmpVel,
+        Math.random() > 0.35 ? 0xff6b1a : 0xffc13b,
+        heavyColumn ? 0.48 : 0.36,
+        heavyColumn ? 2.1 : 1.5,
+        -0.75
+      );
+    }
+  }
+
+  /**
+   * Warm desert/alpine wheel & track dust plume kicked up behind moving military vehicles!
+   */
+  spawnVehicleDust(pos: THREE.Vector3, speedRatio: number): void {
+    const col = this.weatherKind === 'dust' ? 0xcab086 : 0xdcebf7;
+    this.tmpVel.set(
+      (Math.random() - 0.5) * 1.6,
+      0.85 + Math.random() * 1.15 * speedRatio,
+      (Math.random() - 0.5) * 1.6
+    );
+    this.spawnOneParticle(pos, this.tmpVel, col, 0.52 + Math.random() * 0.25, 1.4 + speedRatio * 1.4, -0.35);
+  }
+
+  /**
+   * Directional 125mm cannon muzzle overpressure dust & fire blast cloud!
+   */
+  spawnCannonBlast(muzzle: THREE.Vector3, dir: THREE.Vector3, scale = 1.0): void {
+    for (let i = 0; i < Math.round(9 * scale); i++) {
+      const fwd = (5.0 + Math.random() * 7.5) * scale;
+      const spread = (1.6 + Math.random() * 2.8) * scale;
+      this.tmpVel.set(
+        dir.x * fwd + (Math.random() - 0.5) * spread,
+        dir.y * fwd + 0.5 + (Math.random() - 0.5) * spread,
+        dir.z * fwd + (Math.random() - 0.5) * spread
+      );
+      const isFlash = i < 4;
+      this.spawnOneParticle(
+        muzzle,
+        this.tmpVel,
+        isFlash ? 0xffb84d : 0x9ca3af,
+        isFlash ? 0.22 : 0.65,
+        (isFlash ? 1.8 : 2.3) * scale,
+        isFlash ? 0.5 : -0.6
+      );
     }
   }
 
@@ -754,9 +829,117 @@ export class EffectsManager {
       ttl: kind === 'mine' || kind === 'c4' ? 90 : kind === 'sensor' ? 24 : kind === 'ammobox' ? 22 : 18,
       age: 0,
       tickAccum: 0,
+      attachedVehicleId: null,
+      attachedPart: 'hull',
+      attachedLocalPos: null,
+      attachedLocalQuat: null,
+      attachedRearHit: false,
     };
     this.deployables.push(dep);
     return dep;
+  }
+
+  /**
+   * Attaches a sticky C4 brick flush onto a live military vehicle's hull or rotating turret!
+   * Stores exact local position & orientation so the C4 rides along seamlessly as the vehicle drives & turns.
+   */
+  deployGadgetOnVehicle(
+    kind: DeployableKind,
+    vehicle: AttachableVehicleTarget,
+    part: 'hull' | 'turret',
+    worldPos: THREE.Vector3,
+    worldNormal: THREE.Vector3,
+    ownerId: string,
+    ownerName: string,
+    team: Team,
+    rearHit = false
+  ): ActiveDeployable {
+    const dep = this.deployGadget(kind, worldPos, ownerId, ownerName, team, worldNormal);
+    vehicle.root.updateMatrixWorld(true);
+    const parentObj = part === 'turret' ? vehicle.turretGroup : vehicle.hullGroup;
+    const invParentMat = new THREE.Matrix4().copy(parentObj.matrixWorld).invert();
+    const localPos = worldPos.clone().applyMatrix4(invParentMat);
+
+    const parentWorldQuat = new THREE.Quaternion();
+    parentObj.getWorldQuaternion(parentWorldQuat);
+    const localQuat = parentWorldQuat.clone().invert().multiply(dep.group.quaternion);
+
+    dep.attachedVehicleId = vehicle.id;
+    dep.attachedPart = part;
+    dep.attachedLocalPos = localPos;
+    dep.attachedLocalQuat = localQuat;
+    dep.attachedRearHit = rearHit;
+    return dep;
+  }
+
+  /**
+   * Updates world transform of every C4 brick stuck to a moving vehicle hull or rotating turret!
+   */
+  syncAttachedDeployables(vehicles: ReadonlyArray<AttachableVehicleTarget>): void {
+    const worldQuat = new THREE.Quaternion();
+    for (let i = this.deployables.length - 1; i >= 0; i--) {
+      const dep = this.deployables[i];
+      if (!dep.attachedVehicleId || !dep.attachedLocalPos || !dep.attachedLocalQuat) continue;
+
+      let veh: AttachableVehicleTarget | null = null;
+      for (let vi = 0; vi < vehicles.length; vi++) {
+        if (vehicles[vi].id === dep.attachedVehicleId) {
+          veh = vehicles[vi];
+          break;
+        }
+      }
+      if (!veh || !veh.alive) {
+        this.removeDeployableAt(i);
+        continue;
+      }
+
+      veh.root.updateMatrixWorld(true);
+      const parentObj = dep.attachedPart === 'turret' ? veh.turretGroup : veh.hullGroup;
+      dep.pos.copy(dep.attachedLocalPos).applyMatrix4(parentObj.matrixWorld);
+      dep.group.position.copy(dep.pos);
+      parentObj.getWorldQuaternion(worldQuat);
+      dep.group.quaternion.copy(worldQuat).multiply(dep.attachedLocalQuat);
+    }
+  }
+
+  detonateOwnerC4Detailed(ownerId: string): C4BlastInfo[] {
+    const blasts: C4BlastInfo[] = [];
+    for (let i = this.deployables.length - 1; i >= 0; i--) {
+      const d = this.deployables[i];
+      if (d.kind === 'c4' && d.ownerId === ownerId) {
+        blasts.push({
+          pos: d.pos.clone(),
+          attachedVehicleId: d.attachedVehicleId,
+          attachedRearHit: d.attachedRearHit,
+          ownerId: d.ownerId,
+          ownerName: d.ownerName,
+          team: d.team,
+        });
+        this.spawnExplosion(d.pos, 1.95);
+        this.removeDeployableAt(i);
+      }
+    }
+    return blasts;
+  }
+
+  detonateVehicleAttachedC4(vehicleId: string): C4BlastInfo[] {
+    const blasts: C4BlastInfo[] = [];
+    for (let i = this.deployables.length - 1; i >= 0; i--) {
+      const d = this.deployables[i];
+      if (d.kind === 'c4' && d.attachedVehicleId === vehicleId) {
+        blasts.push({
+          pos: d.pos.clone(),
+          attachedVehicleId: d.attachedVehicleId,
+          attachedRearHit: d.attachedRearHit,
+          ownerId: d.ownerId,
+          ownerName: d.ownerName,
+          team: d.team,
+        });
+        this.spawnExplosion(d.pos, 1.75);
+        this.removeDeployableAt(i);
+      }
+    }
+    return blasts;
   }
 
   removeDeployableAt(index: number): void {
@@ -780,16 +963,7 @@ export class EffectsManager {
   }
 
   detonateOwnerC4(ownerId: string): THREE.Vector3[] {
-    const blasts: THREE.Vector3[] = [];
-    for (let i = this.deployables.length - 1; i >= 0; i--) {
-      const d = this.deployables[i];
-      if (d.kind === 'c4' && d.ownerId === ownerId) {
-        blasts.push(d.pos.clone());
-        this.spawnExplosion(d.pos, 1.35);
-        this.removeDeployableAt(i);
-      }
-    }
-    return blasts;
+    return this.detonateOwnerC4Detailed(ownerId).map((b) => b.pos);
   }
 
   throwGrenade(
@@ -1042,17 +1216,20 @@ export class EffectsManager {
         const hit = collision.raycast(g.pos, dir, stepDist + 0.16);
         const endPos = hit ? hit.point : this.tmpVel.copy(g.pos).addScaledVector(g.vel, dt);
 
-        // Allow direct soldier/vehicle hit checks for rockets, shells & throwing knives!
+        // Allow direct soldier/vehicle hit checks for rockets, shells, grenades, UBGL, C4 & throwing knives!
         const directCheck =
           g.kind === 'rpg' ||
           g.kind === 'atgm' ||
           g.kind === 'tank_shell' ||
           g.kind === 'ifv_shell' ||
-          g.kind === 'knife';
+          g.kind === 'knife' ||
+          g.kind === 'c4_flight' ||
+          g.kind === 'frag' ||
+          g.kind === 'ubgl';
         if (directCheck && onProjectileStep && onProjectileStep(g, endPos)) {
           this.root.remove(g.mesh);
           this.grenades.splice(i, 1);
-          if (g.kind !== 'knife') {
+          if (g.kind !== 'knife' && g.kind !== 'c4_flight') {
             const blastScale =
               g.kind === 'tank_shell' ? 1.65 : g.kind === 'ifv_shell' ? 0.68 : 1.45;
             this.spawnExplosion(g.pos, blastScale);

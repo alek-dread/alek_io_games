@@ -39,6 +39,66 @@ const DIFFICULTY_TUNING: Record<
   veteran: { spreadMult: 0.85, reactionSec: 0.24, sightRange: 108, burstCadence: 0.96 },
 };
 
+export interface BotVehicleTuning {
+  vehicleSightRange: number;
+  infantrySightRange: number;
+  reactionSec: number;
+  flankReactionMult: number;
+  aimJitterRad: number;
+  tankShotPauseSec: number;
+  rapidBurstRounds: number;
+  rapidBurstPauseSec: number;
+  atgmMinCooldownSec: number;
+  cruiseThrottle: number;
+  maxBotVehiclesPerTeam: number;
+}
+
+/**
+ * Measured, fair tuning for AI-crewed military vehicles so infantry can flank with RPG/C4
+ * and armored duels remain tactical rather than instant aimbot suppression.
+ */
+export const BOT_VEHICLE_TUNING: Record<Difficulty, BotVehicleTuning> = {
+  easy: {
+    vehicleSightRange: 84,
+    infantrySightRange: 50,
+    reactionSec: 1.65,
+    flankReactionMult: 1.85,
+    aimJitterRad: 0.1,
+    tankShotPauseSec: 2.6,
+    rapidBurstRounds: 3,
+    rapidBurstPauseSec: 1.9,
+    atgmMinCooldownSec: 9.5,
+    cruiseThrottle: 0.56,
+    maxBotVehiclesPerTeam: 2,
+  },
+  normal: {
+    vehicleSightRange: 98,
+    infantrySightRange: 64,
+    reactionSec: 1.15,
+    flankReactionMult: 1.65,
+    aimJitterRad: 0.072,
+    tankShotPauseSec: 1.75,
+    rapidBurstRounds: 4,
+    rapidBurstPauseSec: 1.45,
+    atgmMinCooldownSec: 7.5,
+    cruiseThrottle: 0.64,
+    maxBotVehiclesPerTeam: 3,
+  },
+  veteran: {
+    vehicleSightRange: 116,
+    infantrySightRange: 78,
+    reactionSec: 0.68,
+    flankReactionMult: 1.4,
+    aimJitterRad: 0.046,
+    tankShotPauseSec: 1.05,
+    rapidBurstRounds: 5,
+    rapidBurstPauseSec: 1.0,
+    atgmMinCooldownSec: 5.8,
+    cruiseThrottle: 0.72,
+    maxBotVehiclesPerTeam: 3,
+  },
+};
+
 /**
  * Lightweight A* on our 51-node tactical NavGraph with slight stochastic route jitter
  * so squads flank across Hangar, Radar Hill, Cargo Yard & Bridge instead of stacking!

@@ -11,12 +11,12 @@ import {
 } from '../src/engine/terrain';
 import { CollisionWorld } from '../src/engine/collision';
 import { createTuxAssetCache, createTuxSoldierRig, raycastTuxHitbox } from '../src/entities/tuxModel';
-import { createVehicleAssetCache, MilitaryVehicle } from '../src/entities/vehicles';
+import { createVehicleAssetCache, MilitaryVehicle, VehicleWreck } from '../src/entities/vehicles';
 import { computeBallisticDamage, computeTicketBleed, stepCapturePoints } from '../src/game/conquestRules';
 import { CLASS_IDS, CLASSES, QUALITY_PRESETS, WEAPONS } from '../src/config/weapons';
 import { PlayerController } from '../src/game/player';
 import { EffectsManager } from '../src/game/effects';
-import { findNavPath, findNearestNavNode } from '../src/game/botAI';
+import { BOT_VEHICLE_TUNING, findNavPath, findNearestNavNode } from '../src/game/botAI';
 import type { CapturePointState, WeaponId } from '../src/types';
 import { buildMapById, buildTuxOutpostMap, type NavNode } from '../src/world/mapBuilder';
 import type { TextureLibrary } from '../src/engine/textures';
@@ -1180,11 +1180,26 @@ describe('Map 2: Iron Arc Basin (400×400m Armored Vehicle Warfare)', () => {
     expect(rearHit).not.toBeNull();
     expect(rearHit?.rearHit).toBe(true);
 
-    // Small-arms rounds ricochet harmlessly off heavy Tank armor
+    // Small-arms & rifle-caliber rounds ricochet harmlessly off heavy Tank and armored IFV hulls;
+    // Up-Armored HMMWV strongly resists standard infantry rifle fire!
     const ric = tank.takeDamage(28, true, false, false, false);
     expect(ric.ricochet).toBe(true);
     expect(ric.appliedDamage).toBe(0);
     expect(tank.hp).toBe(tank.maxHp);
+
+    const tankApRic = tank.takeDamage(92, false, true, false, false);
+    expect(tankApRic.ricochet).toBe(true);
+    expect(tankApRic.appliedDamage).toBe(0);
+
+    const ifvSmallArms = ifv.takeDamage(28, true, false, false, false);
+    expect(ifvSmallArms.ricochet).toBe(true);
+    expect(ifvSmallArms.appliedDamage).toBe(0);
+    expect(ifv.hp).toBe(ifv.maxHp);
+
+    const buggySmallArms = buggy.takeDamage(27, true, false, false, false);
+    expect(buggySmallArms.ricochet).toBe(false);
+    expect(buggySmallArms.appliedDamage).toBeLessThanOrEqual(5);
+    buggy.resetToSpawn(map.collision, 'blue');
 
     // Rear-armor RPG hit deals 1.5x critical damage!
     const frontRpg = tank.takeDamage(180, false, false, true, false);
@@ -1209,9 +1224,443 @@ describe('Map 2: Iron Arc Basin (400×400m Armored Vehicle Warfare)', () => {
     const exitPos = buggy.getSafeExitPosition(map.collision);
     expect(Number.isFinite(exitPos.x) && Number.isFinite(exitPos.y) && Number.isFinite(exitPos.z)).toBe(true);
 
+    // Upgraded vehicle model detail & dynamic animations (steering, suspension, cannon recoil rock, antennas)
+    expect(tank.getPartCounts().wheels).toBe(16);
+    expect(tank.getPartCounts().antennas).toBe(2);
+    expect(ifv.getPartCounts().wheels).toBe(8);
+    expect(ifv.getPartCounts().steerPivots).toBe(4);
+    expect(buggy.getPartCounts().wheels).toBe(4);
+    expect(buggy.getPartCounts().steerPivots).toBe(2);
+
+    buggy.board('p2', 'Tux-Scout', 'blue', false);
+    for (let s = 0; s < 12; s++) {
+      buggy.updatePhysics(0.05, 1, 1, true, 0, 0, map.collision, vehicles);
+    }
+    expect(Math.abs(buggy.steerAngle)).toBeGreaterThan(0.25);
+    expect(Math.abs(buggy.suspRoll)).toBeGreaterThan(0.01);
+    expect(Math.abs(buggy.antennaPitch) + Math.abs(buggy.antennaRoll)).toBeGreaterThan(0.02);
+
+    const [dustL, dustR] = buggy.getDustEmitterPositions();
+    expect(dustL.distanceTo(dustR)).toBeGreaterThan(1.5);
+
+    // Cannon firing recoil rocks hull suspension & sways turret whip antennas
+    ifv.board('p3', 'Tux-IFV', 'blue', false);
+    ifv.triggerMuzzleVisual(0.7, false);
+    ifv.updatePhysics(0.05, 0, 0, false, ifv.yaw, 0, map.collision, vehicles);
+    expect(Math.abs(ifv.suspPitch)).toBeGreaterThan(0.0005);
+
+    // Destruction persistent scorched wreck: turret blow-off flight, secondary cook-off, smoke & solid cover!
+    const wreck = new VehicleWreck(tank, vCache, false);
+    expect(wreck.debris.length).toBeGreaterThanOrEqual(7);
+    const turretDebris = wreck.debris.find((d) => d.isTurret)!;
+    const initialTurretY = turretDebris.mesh.position.y;
+    let smokeCalls = 0;
+    let cookoffFired = false;
+    let maxTurretY = initialTurretY;
+
+    for (let step = 0; step < 120; step++) {
+      const alive = wreck.update(
+        0.05,
+        map.collision,
+        () => {
+          smokeCalls++;
+        },
+        () => {
+          cookoffFired = true;
+        }
+      );
+      expect(alive).toBe(true);
+      maxTurretY = Math.max(maxTurretY, turretDebris.mesh.position.y);
+    }
+    expect(maxTurretY).toBeGreaterThan(initialTurretY + 2.5); // turret launched skyward!
+    expect(cookoffFired).toBe(true);
+    expect(smokeCalls).toBeGreaterThan(25);
+    expect(turretDebris.settled).toBe(true);
+
+    // Wreck blocks bullets as tactical cover & pushes actors cleanly out of its charred hull
+    const coverHit = wreck.raycastHitbox(
+      new THREE.Vector3(wreck.pos.x, wreck.pos.y + 0.9, wreck.pos.z - 12),
+      new THREE.Vector3(0, 0, 1),
+      30
+    );
+    expect(coverHit).not.toBeNull();
+    const actorPos = wreck.pos.clone().add(new THREE.Vector3(0.5, 0, 0));
+    expect(wreck.pushOutCircle(actorPos, 0.44)).toBe(true);
+    expect(actorPos.distanceTo(wreck.pos)).toBeGreaterThan(2.5);
+
+    // Wreck expires cleanly past maxAge
+    let stillActive = true;
+    for (let step = 0; step < 400 && stillActive; step++) {
+      stillActive = wreck.update(0.05, map.collision, () => {});
+    }
+    expect(stillActive).toBe(false);
+    wreck.dispose();
+
     for (const v of vehicles) v.dispose();
     vCache.dispose();
     map.dispose();
+  });
+
+  it('keeps 1st-person, 2.5x optics, and 3rd-person crosshairs 100% unobstructed by own vehicle mesh across all vehicles, angles & slopes', () => {
+    const tex = makeMockTextures();
+    const map = buildMapById('iron_basin', tex, false);
+    const vCache = createVehicleAssetCache(tex);
+    const vehicles = map.vehicleSpawns.slice(0, 3).map((def) => {
+      const v = new MilitaryVehicle(def, vCache, false);
+      v.resetToSpawn(map.collision, 'blue');
+      return v;
+    });
+
+    // Verify geometry batching keeps draw calls lean even with rich real-world detail
+    for (const v of vehicles) {
+      expect(v.getPartCounts().meshes).toBeLessThan(85);
+    }
+
+    const raycaster = new THREE.Raycaster();
+    raycaster.near = 0.01;
+    raycaster.far = 60;
+    const rightVec = new THREE.Vector3();
+    const upVec = new THREE.Vector3();
+    const guardDir = new THREE.Vector3();
+    const worldUp = new THREE.Vector3(0, 1, 0);
+
+    const isVisibleInHierarchy = (obj: THREE.Object3D): boolean => {
+      let cur: THREE.Object3D | null = obj;
+      while (cur) {
+        if (!cur.visible) return false;
+        cur = cur.parent;
+      }
+      return true;
+    };
+
+    const assertClearSight = (v: MilitaryVehicle, origin: THREE.Vector3, dir: THREE.Vector3, ctxLabel: string) => {
+      v.root.updateMatrixWorld(true);
+      rightVec.crossVectors(dir, worldUp).normalize();
+      upVec.crossVectors(rightVec, dir).normalize();
+      const offsets: Array<[number, number]> = [
+        [0, 0],
+        [0.014, 0],
+        [-0.014, 0],
+        [0, 0.014],
+        [0, -0.014],
+      ];
+      for (const [ox, oy] of offsets) {
+        guardDir.copy(dir).addScaledVector(rightVec, ox).addScaledVector(upVec, oy).normalize();
+        raycaster.set(origin, guardDir);
+        const hits = raycaster.intersectObject(v.root, true).filter((h) => isVisibleInHierarchy(h.object));
+        expect(
+          hits.length,
+          `${ctxLabel} occluded by own ${v.type} mesh at dist=${hits[0]?.distance.toFixed(2)}m (offset ${ox},${oy})`
+        ).toBe(0);
+      }
+    };
+
+    for (const v of vehicles) {
+      const yaws = [0, Math.PI * 0.45, Math.PI, -Math.PI * 0.5];
+      const fpPitches = [v.spec.minGunPitch, 0, v.spec.maxGunPitch];
+      const tpPitches = [-0.34, -0.18, 0, 0.18, 0.38];
+      const slopes: Array<[number, number]> = [
+        [0, 0],
+        [0.22, 0.14],
+        [-0.22, -0.14],
+      ];
+
+      for (const [hp, hr] of slopes) {
+        v.hullPitch = hp;
+        v.hullRoll = hr;
+
+        // 1. 1st-person & 2.5x Gunner Optics unobstructed check
+        for (const ty of yaws) {
+          for (const tp of fpPitches) {
+            v.turretYaw = v.yaw + ty;
+            v.turretPitch = tp;
+            v.syncTransforms();
+            const fp = v.computeFirstPersonCameraPose();
+            assertClearSight(v, fp.position, fp.direction, `1st-person/optics yaw=${ty.toFixed(2)} pitch=${tp.toFixed(2)} slope=(${hp},${hr})`);
+          }
+        }
+
+        // 2. 3rd-person Chase Camera unobstructed check
+        for (const ly of yaws) {
+          for (const lp of tpPitches) {
+            v.turretYaw = v.yaw + ly;
+            v.turretPitch = Math.max(v.spec.minGunPitch, Math.min(v.spec.maxGunPitch, lp));
+            v.syncTransforms();
+            const tp = v.computeThirdPersonCameraPose(v.yaw + ly, lp, map.collision);
+            assertClearSight(v, tp.position, tp.direction, `3rd-person yaw=${ly.toFixed(2)} pitch=${lp.toFixed(2)} slope=(${hp},${hr})`);
+          }
+        }
+      }
+
+      // 3. Tight wall & low-ceiling pullback behind vehicle still yields zero self-occlusion!
+      v.hullPitch = 0;
+      v.hullRoll = 0;
+      v.turretYaw = v.yaw;
+      v.turretPitch = 0;
+      v.syncTransforms();
+      const crampedWorld = new CollisionWorld(map.terrain);
+      // Place solid concrete wall 1.6m behind the vehicle & a low bunker ceiling right overhead
+      const backX = v.pos.x + Math.sin(v.yaw) * 1.6;
+      const backZ = v.pos.z + Math.cos(v.yaw) * 1.6;
+      crampedWorld.addBox(backX, v.pos.y + 3.0, backZ, 12, 8, 1.0, 'concrete');
+      crampedWorld.addBox(v.pos.x, v.pos.y + 4.4, v.pos.z, 16, 0.5, 16, 'concrete');
+      const backedPose = v.computeThirdPersonCameraPose(v.yaw, 0, crampedWorld);
+      assertClearSight(v, backedPose.position, backedPose.direction, `3rd-person cramped wall/roof pullback`);
+    }
+
+    for (const v of vehicles) v.dispose();
+    vCache.dispose();
+    map.dispose();
+  });
+
+  it('simulates realistic vehicle physics: gears, tracked neutral pivot vs wheeled Ackermann, drift/handbrake, slope gravity & 2-axis stabilizer', () => {
+    const tex = makeMockTextures();
+    const map = buildMapById('iron_basin', tex, false);
+    const vCache = createVehicleAssetCache(tex);
+    const vehicles = map.vehicleSpawns.slice(0, 3).map((def) => {
+      const v = new MilitaryVehicle(def, vCache, false);
+      v.resetToSpawn(map.collision, 'blue');
+      return v;
+    });
+    const [tank, ifv, buggy] = vehicles;
+
+    // 1. Tracked Tank pivots in place with angular inertia; wheeled Buggy does NOT spin in place!
+    tank.board('p1', 'Tanker', 'blue', false);
+    buggy.board('p2', 'Scout', 'blue', false);
+    const tankYaw0 = tank.yaw;
+    const buggyYaw0 = buggy.yaw;
+    tank.updatePhysics(0.05, 0, 1, false, tank.yaw, 0, map.collision, vehicles);
+    const earlyRate = Math.abs(tank.yawRate);
+    for (let i = 0; i < 15; i++) {
+      tank.updatePhysics(0.05, 0, 1, false, tank.yaw, 0, map.collision, vehicles);
+      buggy.updatePhysics(0.05, 0, 1, false, buggy.yaw, 0, map.collision, vehicles);
+    }
+    expect(Math.abs(tank.yawRate)).toBeGreaterThan(earlyRate); // smooth rotational inertia build-up
+    expect(Math.abs(tank.yaw - tankYaw0)).toBeGreaterThan(0.5); // neutral pivot works
+    expect(Math.abs(buggy.yaw - buggyYaw0)).toBeLessThan(0.02); // wheeled 4x4 cannot spin stationary
+
+    // 2. Multi-gear progression, brake-to-reverse, & HMMWV handbrake drift!
+    buggy.resetToSpawn(map.collision, 'blue');
+    buggy.board('p2', 'Scout', 'blue', false);
+    for (let i = 0; i < 45; i++) {
+      buggy.updatePhysics(0.05, 1, 0, true, buggy.yaw, 0, map.collision, vehicles, false);
+    }
+    expect(buggy.gear).toBeGreaterThanOrEqual(3);
+    expect(buggy.rpmRatio).toBeGreaterThan(0.35);
+    expect(buggy.speed).toBeGreaterThan(18);
+
+    // Engage handbrake + steer at speed -> real lateral tire slip (drift)!
+    let maxLatSlip = 0;
+    let sawDrift = false;
+    for (let i = 0; i < 14; i++) {
+      buggy.updatePhysics(0.05, 0, 1, false, buggy.yaw, 0, map.collision, vehicles, true);
+      maxLatSlip = Math.max(maxLatSlip, Math.abs(buggy.latSpeed));
+      if (buggy.drifting) sawDrift = true;
+    }
+    expect(buggy.handbrakeActive).toBe(true);
+    expect(maxLatSlip).toBeGreaterThan(2.0);
+    expect(sawDrift).toBe(true);
+
+    // Reverse engages cleanly after stopping
+    for (let i = 0; i < 35; i++) {
+      buggy.updatePhysics(0.05, -1, 0, false, buggy.yaw, 0, map.collision, vehicles, false);
+    }
+    expect(buggy.gear).toBe(-1);
+    expect(buggy.getGearLabel()).toBe('R');
+    expect(buggy.speed).toBeLessThan(-3);
+
+    // 3. Longitudinal slope gravity: uphill climb accelerates slower than downhill!
+    ifv.resetToSpawn(map.collision, 'blue');
+    ifv.board('p3', 'Driver', 'blue', false);
+    ifv.hullPitch = 0.28; // steep uphill
+    ifv.updatePhysics(0.05, 0.5, 0, false, ifv.yaw, 0, map.collision, vehicles);
+    const uphillSpeed = ifv.speed;
+
+    ifv.resetToSpawn(map.collision, 'blue');
+    ifv.board('p3', 'Driver', 'blue', false);
+    ifv.hullPitch = -0.28; // steep downhill
+    ifv.updatePhysics(0.05, 0.5, 0, false, ifv.yaw, 0, map.collision, vehicles);
+    const downhillSpeed = ifv.speed;
+    expect(downhillSpeed).toBeGreaterThan(uphillSpeed + 0.18);
+
+    // 4. 2-Axis Gyro-Stabilizer: keeps 3D barrel level even when Tank hull pitches uphill!
+    tank.resetToSpawn(map.collision, 'blue');
+    tank.hullPitch = 0.24;
+    tank.hullRoll = 0;
+    tank.turretYaw = tank.yaw;
+    tank.turretPitch = 0;
+    tank.syncTransforms();
+    expect(tank.gunPivot.rotation.x).toBeLessThan(-0.18);
+
+    // 5. Bail-out coasting: exiting a speeding Buggy on the move lets it keep rolling forward in neutral!
+    buggy.resetToSpawn(map.collision, 'blue');
+    buggy.pos.set(0, map.terrain.getHeight(0, 120), 120);
+    buggy.yaw = 0;
+    buggy.syncTransforms();
+    buggy.board('p2', 'Scout', 'blue', false);
+    for (let i = 0; i < 45; i++) {
+      buggy.updatePhysics(0.05, 1, 0, true, buggy.yaw, 0, map.collision, vehicles, false);
+    }
+    const bailPos = buggy.pos.clone();
+    const bailSpeed = buggy.speed;
+    expect(bailSpeed).toBeGreaterThan(18);
+    buggy.disembark();
+    expect(buggy.driverId).toBeNull();
+    expect(buggy.ghostCoastTimer).toBeGreaterThan(5);
+    expect(buggy.lastDriverId).toBe('p2');
+    // Coast driverless for 2.0 seconds -> rolls smoothly far ahead instead of slamming on brakes!
+    for (let i = 0; i < 40; i++) {
+      buggy.updatePhysics(0.05, 0, 0, false, null, null, map.collision, vehicles, false);
+    }
+    expect(buggy.pos.distanceTo(bailPos)).toBeGreaterThan(28);
+    expect(buggy.speed).toBeGreaterThan(10);
+
+    for (const v of vehicles) v.dispose();
+    vCache.dispose();
+    map.dispose();
+  });
+
+  it('enforces solid vehicle OBB collision (actors, walkable roofs, vehicle-vs-vehicle SAT) and sticks C4 onto moving hulls & rotating turrets', () => {
+    const tex = makeMockTextures();
+    const map = buildMapById('iron_basin', tex, false);
+    const vCache = createVehicleAssetCache(tex);
+    const vehicles = map.vehicleSpawns.slice(0, 3).map((def) => {
+      const v = new MilitaryVehicle(def, vCache, false);
+      v.resetToSpawn(map.collision, 'blue');
+      return v;
+    });
+    const [tank, ifv, buggy] = vehicles;
+
+    // 1. Solid OBB actor collision: soldier walking into Tank side/front is solidly pushed out (zero ghosting!)
+    const soldierPos = new THREE.Vector3(tank.pos.x + tank.spec.halfW - 0.1, tank.pos.y + 0.1, tank.pos.z);
+    const soldierVel = new THREE.Vector3(-4, 0, 0);
+    const sideCol = tank.resolveActorCollision(soldierPos, soldierVel, 0.44, 1.78, 0.016);
+    expect(sideCol.collided).toBe(true);
+    expect(sideCol.groundedOnRoof).toBe(false);
+    expect(Math.abs(soldierPos.x - tank.pos.x)).toBeGreaterThanOrEqual(tank.spec.halfW + 0.43);
+    expect(soldierVel.x).toBeGreaterThanOrEqual(-0.01);
+
+    // 2. Walkable roof deck: soldier jumping onto Tank hull deck lands solidly & rides with moving tank!
+    tank.vel.set(0, 0, -10);
+    const roofPos = new THREE.Vector3(tank.pos.x, tank.pos.y + tank.getHullDeckHeight() - 0.15, tank.pos.z);
+    const roofVel = new THREE.Vector3(0, -1.5, 0);
+    const roofCol = tank.resolveActorCollision(roofPos, roofVel, 0.44, 1.78, 0.05);
+    expect(roofCol.collided).toBe(true);
+    expect(roofCol.groundedOnRoof).toBe(true);
+    expect(roofPos.y).toBeCloseTo(tank.pos.y + tank.getHullDeckHeight(), 3);
+    expect(roofPos.z).toBeLessThan(tank.pos.z - 0.4); // carried along moving deck!
+
+    // 3. Exact 2D OBB SAT Vehicle-vs-Vehicle collision with mass-weighted pushout (46t Tank vs 5.5t Buggy!)
+    tank.resetToSpawn(map.collision, 'blue');
+    buggy.resetToSpawn(map.collision, 'red');
+    buggy.pos.set(tank.pos.x, tank.pos.y, tank.pos.z - (tank.spec.halfL + buggy.spec.halfL - 0.4));
+    buggy.yaw = tank.yaw;
+    buggy.syncTransforms();
+    const tankZBefore = tank.pos.z;
+    const buggyZBefore = buggy.pos.z;
+    tank.board('p1', 'Tanker', 'blue', false);
+    tank.updatePhysics(0.05, 1, 0, false, tank.yaw, 0, map.collision, vehicles);
+    const tankDisp = Math.abs(tank.pos.z - tankZBefore);
+    const buggyDisp = Math.abs(buggy.pos.z - buggyZBefore);
+    expect(buggyDisp).toBeGreaterThan(tankDisp * 2.5); // lighter Buggy pushed far more than heavy Tank!
+
+    // Vertical separation guard: vehicle on elevated bridge does NOT collide with vehicle beneath in canyon
+    ifv.resetToSpawn(map.collision, 'blue');
+    ifv.pos.set(tank.pos.x, tank.pos.y + 7.5, tank.pos.z);
+    ifv.syncTransforms();
+    const ifvX0 = ifv.pos.x;
+    const ifvZ0 = ifv.pos.z;
+    tank.updatePhysics(0.05, 0, 0, false, tank.yaw, 0, map.collision, vehicles);
+    expect(Math.hypot(ifv.pos.x - ifvX0, ifv.pos.z - ifvZ0)).toBeLessThan(0.01);
+
+    // 4. Two-part Hull & Turret OBB raycast + Sticking C4 onto live Tank hull & rotating turret!
+    tank.resetToSpawn(map.collision, 'red');
+    const hullHit = tank.raycastHitbox(
+      new THREE.Vector3(tank.pos.x, tank.pos.y + 1.0, tank.pos.z + 10),
+      new THREE.Vector3(0, 0, -1),
+      20
+    );
+    expect(hullHit).not.toBeNull();
+    expect(hullHit!.part).toBe('hull');
+    expect(hullHit!.rearHit).toBe(true);
+
+    const turretHit = tank.raycastHitbox(
+      new THREE.Vector3(tank.pos.x + 8, tank.pos.y + tank.spec.turretY + 0.45, tank.pos.z - 0.18),
+      new THREE.Vector3(-1, 0, 0),
+      20
+    );
+    expect(turretHit).not.toBeNull();
+    expect(turretHit!.part).toBe('turret');
+
+    const effects = new EffectsManager(tex, QUALITY_PRESETS.low);
+    const c4Hull = effects.deployGadgetOnVehicle(
+      'c4',
+      tank,
+      hullHit!.part,
+      hullHit!.point.clone().addScaledVector(hullHit!.normal, 0.02),
+      hullHit!.normal,
+      'p1',
+      'Tux-Support',
+      'blue',
+      hullHit!.rearHit
+    );
+    const c4Turret = effects.deployGadgetOnVehicle(
+      'c4',
+      tank,
+      turretHit!.part,
+      turretHit!.point.clone().addScaledVector(turretHit!.normal, 0.02),
+      turretHit!.normal,
+      'p1',
+      'Tux-Support',
+      'blue',
+      turretHit!.rearHit
+    );
+    expect(effects.countOwnerC4('p1')).toBe(2);
+    expect(c4Hull.attachedVehicleId).toBe(tank.id);
+    expect(c4Turret.attachedPart).toBe('turret');
+
+    // Drive Tank forward AND rotate its turret 90° -> both C4 bricks stay glued to their armor plates!
+    const hullC4Start = c4Hull.pos.clone();
+    const turretC4OffsetBefore = c4Turret.pos.clone().sub(tank.pos);
+    tank.board('bot_red', 'Red-Tank', 'red', true);
+    for (let step = 0; step < 24; step++) {
+      tank.updatePhysics(0.05, 1, 0, false, tank.yaw + Math.PI * 0.5, 0, map.collision, vehicles);
+      effects.syncAttachedDeployables(vehicles);
+    }
+    expect(c4Hull.pos.distanceTo(hullC4Start)).toBeGreaterThan(4.0); // moved with Tank!
+    expect(c4Hull.pos.distanceTo(tank.pos)).toBeLessThan(tank.spec.halfL + 1.8); // still glued to rear hull!
+    const turretC4OffsetAfter = c4Turret.pos.clone().sub(tank.pos);
+    // Because turret rotated +90 deg, local right cheek (+X) swung toward rear (+Z) or front (-Z)!
+    expect(turretC4OffsetAfter.distanceTo(turretC4OffsetBefore)).toBeGreaterThan(1.2);
+
+    // Detonate owner C4 -> returns live moved positions & vehicle attachment metadata!
+    const blasts = effects.detonateOwnerC4Detailed('p1');
+    expect(blasts.length).toBe(2);
+    expect(blasts.every((b) => b.attachedVehicleId === tank.id)).toBe(true);
+    expect(blasts.some((b) => b.attachedRearHit)).toBe(true);
+    expect(blasts[0].pos.distanceTo(tank.pos)).toBeLessThan(tank.spec.halfL + 2.0);
+    expect(effects.countOwnerC4('p1')).toBe(0);
+
+    // Chain-detonation cleanup when vehicle is destroyed while C4 is stuck to it
+    effects.deployGadgetOnVehicle('c4', buggy, 'hull', buggy.pos.clone().add(new THREE.Vector3(0, 1.1, 0)), new THREE.Vector3(0, 1, 0), 'p1', 'Tux-Support', 'blue', false);
+    expect(effects.countOwnerC4('p1')).toBe(1);
+    const chained = effects.detonateVehicleAttachedC4(buggy.id);
+    expect(chained.length).toBe(1);
+    expect(effects.countOwnerC4('p1')).toBe(0);
+
+    effects.dispose();
+    for (const v of vehicles) v.dispose();
+    vCache.dispose();
+    map.dispose();
+
+    // Verify restrained, difficulty-scaled bot vehicle AI tuning (reaction delay, aim dispersion, burst pauses & team cap)
+    expect(BOT_VEHICLE_TUNING.easy.reactionSec).toBeGreaterThan(BOT_VEHICLE_TUNING.normal.reactionSec);
+    expect(BOT_VEHICLE_TUNING.normal.reactionSec).toBeGreaterThan(BOT_VEHICLE_TUNING.veteran.reactionSec);
+    expect(BOT_VEHICLE_TUNING.normal.reactionSec).toBeGreaterThanOrEqual(1.0);
+    expect(BOT_VEHICLE_TUNING.normal.infantrySightRange).toBeLessThanOrEqual(70);
+    expect(BOT_VEHICLE_TUNING.normal.aimJitterRad).toBeGreaterThanOrEqual(0.05);
+    expect(BOT_VEHICLE_TUNING.normal.rapidBurstPauseSec).toBeGreaterThanOrEqual(1.2);
+    expect(BOT_VEHICLE_TUNING.normal.maxBotVehiclesPerTeam).toBeLessThanOrEqual(3);
   });
 });
 
