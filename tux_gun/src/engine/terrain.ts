@@ -333,6 +333,38 @@ export function getTerrainProvider(mapId: MapId): TerrainProvider {
   return mapId === 'iron_basin' ? IRON_BASIN_TERRAIN : OUTPOST_TERRAIN;
 }
 
+function getRoadBlend(x: number, z: number): number {
+  let minD = 999;
+  if (Math.abs(z) < 98) minD = Math.min(minD, Math.abs(x) / 4.5);
+  if (x > -68 && x < 54) minD = Math.min(minD, Math.abs(z - 2) / 4.2);
+  minD = Math.min(minD, distanceToSegment2D(x, z, 0, 74, -40, 54) / 4.2);
+  minD = Math.min(minD, distanceToSegment2D(x, z, -40, 54, -66, 6) / 3.8);
+  minD = Math.min(minD, distanceToSegment2D(x, z, 0, -72, 38, -54) / 4.2);
+  minD = Math.min(minD, distanceToSegment2D(x, z, 38, -54, 64, -12) / 3.8);
+  if (minD >= 1.48) return 0;
+  return 1 - smoothstep(0.76, 1.48, minD);
+}
+
+function getIronRoadBlend(x: number, z: number): number {
+  let minD = 999;
+  if (Math.abs(z) < 158) minD = Math.min(minD, Math.abs(x) / 7.5);
+  minD = Math.min(minD, distanceToSegment2D(x, z, 0, 144, -64, 84) / 6.2);
+  minD = Math.min(minD, distanceToSegment2D(x, z, -64, 84, -112, 10) / 6.2);
+  minD = Math.min(minD, distanceToSegment2D(x, z, -112, 10, -82, -78) / 6.2);
+  minD = Math.min(minD, distanceToSegment2D(x, z, -82, -78, 0, -144) / 6.2);
+  minD = Math.min(minD, distanceToSegment2D(x, z, 0, 144, 82, 78) / 6.2);
+  minD = Math.min(minD, distanceToSegment2D(x, z, 82, 78, 112, -10) / 6.2);
+  minD = Math.min(minD, distanceToSegment2D(x, z, 112, -10, 64, -84) / 6.2);
+  minD = Math.min(minD, distanceToSegment2D(x, z, 64, -84, 0, -144) / 6.2);
+  if (Math.abs(x) < 112) {
+    minD = Math.min(minD, Math.abs(z - Math.sin(x * 0.018) * 5.0) / 5.2);
+  }
+  minD = Math.min(minD, distanceToSegment2D(x, z, -64, 84, 0, 42) / 5.2);
+  minD = Math.min(minD, distanceToSegment2D(x, z, 64, -84, 0, -42) / 5.2);
+  if (minD >= 1.45) return 0;
+  return 1 - smoothstep(0.78, 1.45, minD);
+}
+
 /**
  * Generates the single vertex-colored alpine terrain mesh (1 draw call!).
  */
@@ -345,11 +377,13 @@ export function buildTerrainMesh(snowTexture: THREE.Texture, segments = 112): TH
   const colors = new Float32Array(pos.count * 3);
   const normalTmp = new THREE.Vector3();
 
-  const snowCol = new THREE.Color(0xeef5fc);
-  const snowShadowCol = new THREE.Color(0xcbdbe8);
-  const roadCol = new THREE.Color(0x525d6b);
-  const rockCol = new THREE.Color(0x66727f);
-  const iceCol = new THREE.Color(0x9bc5de);
+  const snowCol = new THREE.Color(0xf1f7fd);
+  const snowShadowCol = new THREE.Color(0xc2d6e8);
+  const vergeCol = new THREE.Color(0x8291a0);
+  const roadCol = new THREE.Color(0x4b5664);
+  const rockCol = new THREE.Color(0x5d6a78);
+  const rockDarkCol = new THREE.Color(0x424d59);
+  const iceCol = new THREE.Color(0x88b9d8);
   const col = new THREE.Color();
 
   for (let i = 0; i < pos.count; i++) {
@@ -360,21 +394,34 @@ export function buildTerrainMesh(snowTexture: THREE.Texture, segments = 112): TH
 
     getTerrainNormal(x, z, normalTmp);
     const slope = 1 - normalTmp.y;
+    const roadMix = getRoadBlend(x, z);
 
-    if (y < -0.55) {
-      col.copy(iceCol);
-    } else if (isOnRoad(x, z)) {
-      col.copy(roadCol);
-    } else if (slope > 0.14) {
-      const rockMix = Math.min(1, (slope - 0.14) * 5.2);
-      col.copy(snowCol).lerp(rockCol, rockMix);
-    } else {
-      const shade = 0.5 + 0.5 * Math.sin(x * 0.07) * Math.cos(z * 0.06);
-      col.copy(snowShadowCol).lerp(snowCol, shade * 0.75 + 0.25);
+    // Base alpine snow with subtle wind-drift tonal shading
+    const drift = 0.5 + 0.5 * Math.sin(x * 0.068 + Math.cos(z * 0.04) * 1.3) * Math.cos(z * 0.056);
+    col.copy(snowShadowCol).lerp(snowCol, drift * 0.72 + 0.28);
+
+    if (y < -0.25) {
+      const iceMix = Math.min(1, (-0.25 - y) * 1.1);
+      col.lerp(iceCol, iceMix);
+    }
+
+    if (slope > 0.11) {
+      const rockMix = Math.min(1, (slope - 0.11) * 5.2);
+      const darkCliff = Math.min(1, Math.max(0, (slope - 0.24) * 4.5));
+      col.lerp(rockCol, rockMix).lerp(rockDarkCol, darkCliff * 0.55);
+    }
+
+    // Smooth road shoulder gravel/slush transition into crisp tarmac center
+    if (roadMix > 0.01 && y >= -0.45) {
+      if (roadMix < 0.65) {
+        col.lerp(vergeCol, roadMix / 0.65);
+      } else {
+        col.lerp(vergeCol, 1).lerp(roadCol, (roadMix - 0.65) / 0.35);
+      }
     }
 
     if (y > 8) {
-      col.lerp(snowCol, Math.min(0.45, (y - 8) * 0.03));
+      col.lerp(snowCol, Math.min(0.48, (y - 8) * 0.03));
     }
 
     colors[i * 3] = col.r;
@@ -408,12 +455,14 @@ export function buildIronTerrainMesh(desertTexture: THREE.Texture, segments = 12
   const colors = new Float32Array(pos.count * 3);
   const normalTmp = new THREE.Vector3();
 
-  const sandLight = new THREE.Color(0xdcc296);
-  const sandWarm = new THREE.Color(0xc49f6c);
-  const wadiClay = new THREE.Color(0x9a754e);
-  const roadCol = new THREE.Color(0x4c5259);
-  const cliffRock = new THREE.Color(0x8c563a);
-  const ridgeCap = new THREE.Color(0xd2ad7c);
+  const sandLight = new THREE.Color(0xdec598);
+  const sandWarm = new THREE.Color(0xc29b68);
+  const wadiClay = new THREE.Color(0x8e6742);
+  const vergeDust = new THREE.Color(0x8a7964);
+  const roadCol = new THREE.Color(0x484e56);
+  const cliffRock = new THREE.Color(0x8b5235);
+  const cliffDark = new THREE.Color(0x633a25);
+  const ridgeCap = new THREE.Color(0xd7b382);
   const col = new THREE.Color();
 
   for (let i = 0; i < pos.count; i++) {
@@ -424,24 +473,34 @@ export function buildIronTerrainMesh(desertTexture: THREE.Texture, segments = 12
 
     getIronTerrainNormal(x, z, normalTmp);
     const slope = 1 - normalTmp.y;
+    const roadMix = y > -3.5 ? getIronRoadBlend(x, z) : 0;
 
-    if (isOnIronRoad(x, z) && y > -3.5) {
-      col.copy(roadCol);
-    } else if (slope > 0.1) {
-      const rockMix = Math.min(1, (slope - 0.1) * 5.8);
-      col.copy(sandWarm).lerp(cliffRock, rockMix);
-    } else if (y < -1.1) {
-      const wadiMix = Math.min(1, (-1.1 - y) * 0.45);
-      col.copy(sandWarm).lerp(wadiClay, wadiMix);
-    } else {
-      const patch = 0.5 + 0.5 * Math.sin(x * 0.042 + 0.5) * Math.cos(z * 0.038 - 0.3);
-      col.copy(sandWarm).lerp(sandLight, patch * 0.78 + 0.22);
+    const patch = 0.5 + 0.5 * Math.sin(x * 0.042 + 0.5) * Math.cos(z * 0.038 - 0.3);
+    col.copy(sandWarm).lerp(sandLight, patch * 0.76 + 0.24);
+
+    if (y < -0.9) {
+      const wadiMix = Math.min(1, (-0.9 - y) * 0.42);
+      col.lerp(wadiClay, wadiMix);
+    }
+
+    if (slope > 0.095) {
+      const rockMix = Math.min(1, (slope - 0.095) * 5.6);
+      const strata = 0.5 + 0.5 * Math.sin(y * 2.4);
+      col.lerp(cliffRock, rockMix).lerp(cliffDark, rockMix * strata * 0.38);
+    }
+
+    if (roadMix > 0.01) {
+      if (roadMix < 0.55) {
+        col.lerp(vergeDust, roadMix / 0.55);
+      } else {
+        col.lerp(vergeDust, 1).lerp(roadCol, (roadMix - 0.55) / 0.45);
+      }
     }
 
     if (y > 9) {
-      col.lerp(cliffRock, Math.min(0.65, (y - 9) * 0.032));
-    } else if (y > 4.5 && slope <= 0.1 && !isOnIronRoad(x, z)) {
-      col.lerp(ridgeCap, 0.35);
+      col.lerp(cliffRock, Math.min(0.68, (y - 9) * 0.032));
+    } else if (y > 4.5 && slope <= 0.1 && roadMix < 0.2) {
+      col.lerp(ridgeCap, 0.36);
     }
 
     colors[i * 3] = col.r;
@@ -464,20 +523,20 @@ export function buildIronTerrainMesh(desertTexture: THREE.Texture, segments = 12
 }
 
 /**
- * Lightweight gradient sky dome + crisp alpine mountain silhouette horizon ring (2 draw calls total).
+ * Lightweight gradient sky dome + multi-ridge crisp alpine mountain silhouette horizon ring (2 draw calls total).
  */
 export function buildSkyAndMountains(): THREE.Group {
   const group = new THREE.Group();
 
-  const skyGeo = new THREE.SphereGeometry(430, 24, 14);
+  const skyGeo = new THREE.SphereGeometry(430, 28, 16);
   const skyMat = new THREE.ShaderMaterial({
     side: THREE.BackSide,
     depthWrite: false,
     fog: false,
     uniforms: {
-      topColor: { value: new THREE.Color(0x2d6aa6) },
-      midColor: { value: new THREE.Color(0x88b9e0) },
-      horizonColor: { value: new THREE.Color(0xdceaf5) },
+      topColor: { value: new THREE.Color(0x1f568e) },
+      midColor: { value: new THREE.Color(0x7cb2dc) },
+      horizonColor: { value: new THREE.Color(0xddebf7) },
       sunDir: { value: new THREE.Vector3(0.55, 0.52, -0.65).normalize() },
     },
     vertexShader: `
@@ -510,20 +569,30 @@ export function buildSkyAndMountains(): THREE.Group {
       void main() {
         vec3 d = normalize(vWorldDir);
         float h = clamp(d.y, 0.0, 1.0);
-        vec3 sky = mix(horizonColor, midColor, smoothstep(0.0, 0.28, h));
-        sky = mix(sky, topColor, smoothstep(0.24, 0.85, h));
+        float sunAmt = max(dot(d, sunDir), 0.0);
 
-        if (d.y > 0.04) {
-          vec2 uv = d.xz / (d.y + 0.22) * 1.45;
-          float n = vnoise(uv) * 0.62 + vnoise(uv * 2.3 + 4.1) * 0.38;
-          float cloud = smoothstep(0.56, 0.82, n) * smoothstep(0.04, 0.24, d.y) * (1.0 - smoothstep(0.68, 0.96, d.y));
-          vec3 cloudCol = mix(vec3(0.86, 0.91, 0.97), vec3(1.0, 0.99, 0.97), max(dot(d, sunDir), 0.0));
-          sky = mix(sky, cloudCol, cloud * 0.58);
+        vec3 sky = mix(horizonColor, midColor, smoothstep(0.0, 0.27, h));
+        sky = mix(sky, topColor, smoothstep(0.22, 0.86, h));
+        // Soft atmospheric horizon scattering glow toward the sun
+        sky += vec3(0.95, 0.88, 0.78) * pow(sunAmt, 4.0) * (1.0 - smoothstep(0.0, 0.42, h)) * 0.24;
+
+        if (d.y > 0.03) {
+          vec2 uv = d.xz / (d.y + 0.21) * 1.48;
+          float n1 = vnoise(uv);
+          float n2 = vnoise(uv * 2.35 + vec2(4.1, 1.7));
+          float n3 = vnoise(uv * 5.2 - vec2(2.3, 6.4));
+          float fbm = n1 * 0.56 + n2 * 0.30 + n3 * 0.14;
+          float cloudMask = smoothstep(0.52, 0.80, fbm) * smoothstep(0.03, 0.20, d.y) * (1.0 - smoothstep(0.70, 0.96, d.y));
+          // Silver-lined backlit sunlit cumulus rim & cool alpine underside
+          float cloudLit = smoothstep(0.42, 0.86, n1 * 0.65 + sunAmt * 0.42);
+          vec3 cloudShadow = vec3(0.74, 0.83, 0.92);
+          vec3 cloudBright = mix(vec3(0.96, 0.98, 1.0), vec3(1.0, 0.96, 0.88), pow(sunAmt, 3.0));
+          vec3 cloudCol = mix(cloudShadow, cloudBright, cloudLit);
+          sky = mix(sky, cloudCol, cloudMask * 0.66);
         }
 
-        float sunAmt = max(dot(d, sunDir), 0.0);
-        sky += vec3(1.0, 0.94, 0.82) * pow(sunAmt, 36.0) * 0.55;
-        sky += vec3(1.0, 0.98, 0.92) * smoothstep(0.9965, 0.9992, sunAmt) * 0.95;
+        sky += vec3(1.0, 0.94, 0.80) * pow(sunAmt, 28.0) * 0.52;
+        sky += vec3(1.0, 0.98, 0.92) * smoothstep(0.9965, 0.9992, sunAmt) * 0.98;
         gl_FragColor = vec4(sky, 1.0);
       }
     `,
@@ -532,15 +601,19 @@ export function buildSkyAndMountains(): THREE.Group {
   skyMesh.frustumCulled = false;
   group.add(skyMesh);
 
-  const ringSegs = 72;
-  const innerR = 178;
-  const outerR = 325;
+  // Two-tier layered Alpine mountain horizon (foothill ridge + dramatic snow-capped peaks in 1 draw call!)
+  const ringSegs = 88;
+  const r0 = 172;
+  const r1 = 212;
+  const r2 = 278;
+  const r3 = 345;
   const positions: number[] = [];
   const colors: number[] = [];
   const indices: number[] = [];
 
-  const baseCol = new THREE.Color(0x6d8299);
-  const peakCol = new THREE.Color(0xeef6fc);
+  const footCol = new THREE.Color(0x556c82);
+  const rockMidCol = new THREE.Color(0x6d8299);
+  const peakCol = new THREE.Color(0xf2f8fd);
   const tmpCol = new THREE.Color();
 
   for (let i = 0; i <= ringSegs; i++) {
@@ -548,31 +621,39 @@ export function buildSkyAndMountains(): THREE.Group {
     const ca = Math.cos(a);
     const sa = Math.sin(a);
 
+    const footH = 17 + Math.sin(a * 7 + 1.1) * 7 + Math.cos(a * 15 - 0.5) * 4.5;
     const peakH =
-      38 +
-      Math.sin(a * 5 + 0.4) * 18 +
-      Math.cos(a * 11 - 1.2) * 14 +
-      Math.sin(a * 19 + 2.3) * 8;
+      44 +
+      Math.sin(a * 5 + 0.4) * 20 +
+      Math.cos(a * 11 - 1.2) * 15 +
+      Math.sin(a * 19 + 2.3) * 9;
 
-    positions.push(ca * innerR, 4, sa * innerR);
-    colors.push(baseCol.r, baseCol.g, baseCol.b);
+    // Row 0: inner valley floor base
+    positions.push(ca * r0, 2, sa * r0);
+    colors.push(footCol.r, footCol.g, footCol.b);
 
-    const midR = (innerR + outerR) * 0.5;
-    positions.push(ca * midR, peakH, sa * midR);
-    tmpCol.copy(baseCol).lerp(peakCol, Math.min(1, (peakH - 18) / 42));
+    // Row 1: mid-ground rocky foothill ridge
+    positions.push(ca * r1, footH, sa * r1);
+    tmpCol.copy(footCol).lerp(rockMidCol, 0.55).lerp(peakCol, Math.min(0.45, Math.max(0, (footH - 16) / 24)));
     colors.push(tmpCol.r, tmpCol.g, tmpCol.b);
 
-    positions.push(ca * outerR, -12, sa * outerR);
-    colors.push(baseCol.r * 0.85, baseCol.g * 0.88, baseCol.b * 0.92);
+    // Row 2: towering jagged snow-capped alpine crest
+    positions.push(ca * r2, peakH, sa * r2);
+    tmpCol.copy(rockMidCol).lerp(peakCol, Math.min(1, Math.max(0.15, (peakH - 18) / 40)));
+    colors.push(tmpCol.r, tmpCol.g, tmpCol.b);
+
+    // Row 3: far backdrop skirt
+    positions.push(ca * r3, -16, sa * r3);
+    colors.push(rockMidCol.r * 0.85, rockMidCol.g * 0.88, rockMidCol.b * 0.94);
   }
 
   for (let i = 0; i < ringSegs; i++) {
-    const b = i * 3;
-    const n = (i + 1) * 3;
-    indices.push(b, n, b + 1);
-    indices.push(b + 1, n, n + 1);
-    indices.push(b + 1, n + 1, b + 2);
-    indices.push(b + 2, n + 1, n + 2);
+    const b = i * 4;
+    const n = (i + 1) * 4;
+    for (let k = 0; k < 3; k++) {
+      indices.push(b + k, n + k, b + k + 1);
+      indices.push(b + k + 1, n + k, n + k + 1);
+    }
   }
 
   const mGeo = new THREE.BufferGeometry();
@@ -592,20 +673,20 @@ export function buildSkyAndMountains(): THREE.Group {
 }
 
 /**
- * Warm golden desert sky dome + red-ochre sandstone mesa ring for Iron Arc Basin (2 draw calls total!).
+ * Warm golden desert sky dome + stratified red-ochre sandstone mesa ring for Iron Arc Basin (2 draw calls total!).
  */
 export function buildDesertSkyAndMesas(): THREE.Group {
   const group = new THREE.Group();
 
-  const skyGeo = new THREE.SphereGeometry(560, 24, 14);
+  const skyGeo = new THREE.SphereGeometry(560, 28, 16);
   const skyMat = new THREE.ShaderMaterial({
     side: THREE.BackSide,
     depthWrite: false,
     fog: false,
     uniforms: {
-      topColor: { value: new THREE.Color(0x28679e) },
-      midColor: { value: new THREE.Color(0x7caad0) },
-      horizonColor: { value: new THREE.Color(0xebd2ad) },
+      topColor: { value: new THREE.Color(0x1d5890) },
+      midColor: { value: new THREE.Color(0x73a5ce) },
+      horizonColor: { value: new THREE.Color(0xedcf9e) },
       sunDir: { value: new THREE.Vector3(0.62, 0.44, -0.65).normalize() },
     },
     vertexShader: `
@@ -638,19 +719,26 @@ export function buildDesertSkyAndMesas(): THREE.Group {
       void main() {
         vec3 d = normalize(vWorldDir);
         float h = clamp(d.y, 0.0, 1.0);
-        vec3 sky = mix(horizonColor, midColor, smoothstep(0.0, 0.32, h));
-        sky = mix(sky, topColor, smoothstep(0.28, 0.88, h));
+        float sunAmt = max(dot(d, sunDir), 0.0);
 
-        if (d.y > 0.06) {
-          vec2 uv = d.xz / (d.y + 0.25) * 1.25;
-          float n = vnoise(uv) * 0.65 + vnoise(uv * 2.4 + 3.2) * 0.35;
-          float cloud = smoothstep(0.62, 0.86, n) * smoothstep(0.06, 0.26, d.y) * (1.0 - smoothstep(0.65, 0.94, d.y));
-          vec3 cloudCol = mix(vec3(0.95, 0.89, 0.78), vec3(1.0, 0.97, 0.90), max(dot(d, sunDir), 0.0));
-          sky = mix(sky, cloudCol, cloud * 0.42);
+        vec3 sky = mix(horizonColor, midColor, smoothstep(0.0, 0.30, h));
+        sky = mix(sky, topColor, smoothstep(0.25, 0.88, h));
+        // Warm golden-amber desert horizon dust scatter
+        sky += vec3(1.0, 0.78, 0.46) * pow(sunAmt, 3.2) * (1.0 - smoothstep(0.0, 0.44, h)) * 0.34;
+
+        if (d.y > 0.05) {
+          vec2 uv = d.xz / (d.y + 0.24) * 1.25;
+          float n1 = vnoise(uv);
+          float n2 = vnoise(uv * 2.4 + vec2(3.2, 1.4));
+          float n3 = vnoise(uv * 5.0 - vec2(1.8, 4.9));
+          float fbm = n1 * 0.58 + n2 * 0.28 + n3 * 0.14;
+          float cloud = smoothstep(0.58, 0.84, fbm) * smoothstep(0.05, 0.24, d.y) * (1.0 - smoothstep(0.65, 0.94, d.y));
+          float lit = smoothstep(0.38, 0.84, n1 * 0.6 + sunAmt * 0.45);
+          vec3 cloudCol = mix(vec3(0.86, 0.78, 0.67), vec3(1.0, 0.95, 0.84), lit);
+          sky = mix(sky, cloudCol, cloud * 0.48);
         }
 
-        float sunAmt = max(dot(d, sunDir), 0.0);
-        sky += vec3(1.0, 0.86, 0.62) * pow(sunAmt, 24.0) * 0.65;
+        sky += vec3(1.0, 0.84, 0.56) * pow(sunAmt, 20.0) * 0.68;
         sky += vec3(1.0, 0.96, 0.86) * smoothstep(0.996, 0.999, sunAmt) * 0.98;
         gl_FragColor = vec4(sky, 1.0);
       }
@@ -660,17 +748,20 @@ export function buildDesertSkyAndMesas(): THREE.Group {
   skyMesh.frustumCulled = false;
   group.add(skyMesh);
 
-  // Distant 360-degree terraced sandstone mesas
-  const ringSegs = 80;
-  const innerR = 265;
-  const outerR = 450;
+  // Distant 360-degree terraced two-tier sandstone mesas with geological strata bands (1 draw call!)
+  const ringSegs = 92;
+  const r0 = 258;
+  const r1 = 315;
+  const r2 = 385;
+  const r3 = 468;
   const positions: number[] = [];
   const colors: number[] = [];
   const indices: number[] = [];
 
-  const baseCol = new THREE.Color(0x9b6d4c);
-  const cliffCol = new THREE.Color(0xb8764b);
-  const capCol = new THREE.Color(0xdcb486);
+  const baseCol = new THREE.Color(0x8e6142);
+  const strataCol = new THREE.Color(0xa6633d);
+  const cliffCol = new THREE.Color(0xbf7d4f);
+  const capCol = new THREE.Color(0xe0b988);
   const tmpCol = new THREE.Color();
 
   for (let i = 0; i <= ringSegs; i++) {
@@ -678,33 +769,36 @@ export function buildDesertSkyAndMesas(): THREE.Group {
     const ca = Math.cos(a);
     const sa = Math.sin(a);
 
-    // Flat-topped mesa silhouettes via clamped sine bands
+    const lowShelfH = Math.min(28, Math.max(10, Math.round((18 + Math.sin(a * 6 + 0.3) * 8 + Math.cos(a * 13) * 4) / 5) * 5));
     const rawH =
-      42 +
-      Math.sin(a * 4 + 0.8) * 18 +
-      Math.cos(a * 9 - 0.6) * 12 +
+      46 +
+      Math.sin(a * 4 + 0.8) * 19 +
+      Math.cos(a * 9 - 0.6) * 13 +
       Math.sin(a * 17 + 1.4) * 7;
-    const mesaH = Math.min(62, Math.max(22, Math.round(rawH / 8) * 8));
+    const mesaH = Math.min(68, Math.max(24, Math.round(rawH / 8) * 8));
 
-    positions.push(ca * innerR, 2, sa * innerR);
+    positions.push(ca * r0, 2, sa * r0);
     colors.push(baseCol.r, baseCol.g, baseCol.b);
 
-    const midR = (innerR + outerR) * 0.48;
-    positions.push(ca * midR, mesaH, sa * midR);
+    positions.push(ca * r1, lowShelfH, sa * r1);
+    tmpCol.copy(baseCol).lerp(strataCol, 0.65);
+    colors.push(tmpCol.r, tmpCol.g, tmpCol.b);
+
+    positions.push(ca * r2, mesaH, sa * r2);
     tmpCol.copy(cliffCol).lerp(capCol, Math.min(1, (mesaH - 22) / 38));
     colors.push(tmpCol.r, tmpCol.g, tmpCol.b);
 
-    positions.push(ca * outerR, -18, sa * outerR);
+    positions.push(ca * r3, -18, sa * r3);
     colors.push(baseCol.r * 0.82, baseCol.g * 0.78, baseCol.b * 0.72);
   }
 
   for (let i = 0; i < ringSegs; i++) {
-    const b = i * 3;
-    const n = (i + 1) * 3;
-    indices.push(b, n, b + 1);
-    indices.push(b + 1, n, n + 1);
-    indices.push(b + 1, n + 1, b + 2);
-    indices.push(b + 2, n + 1, n + 2);
+    const b = i * 4;
+    const n = (i + 1) * 4;
+    for (let k = 0; k < 3; k++) {
+      indices.push(b + k, n + k, b + k + 1);
+      indices.push(b + k + 1, n + k, n + k + 1);
+    }
   }
 
   const mGeo = new THREE.BufferGeometry();

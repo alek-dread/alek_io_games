@@ -149,8 +149,9 @@ export class EffectsManager {
   private sharedDeployMats = new Map<string, THREE.Material>();
 
   private shockwaves: Array<{ mesh: THREE.Mesh; age: number; maxAge: number; maxScale: number }> = [];
-  private shockGeo: THREE.RingGeometry;
+  private shockGeo: THREE.BufferGeometry;
   private shockMat: THREE.MeshBasicMaterial;
+  private ownDecalFallbackTex: THREE.DataTexture | null = null;
 
   private dummy = new THREE.Object3D();
   private tmpQuat = new THREE.Quaternion();
@@ -188,7 +189,7 @@ export class EffectsManager {
     this.root.add(this.tracerMesh);
 
     // 2. Pooled Multi-purpose Particles (Feathers, Sparks, Snow Puffs, Explosion Fire/Smoke — 1 draw call!)
-    const partGeo = new THREE.DodecahedronGeometry(0.16, 0);
+    const partGeo = new THREE.IcosahedronGeometry(0.16, 1);
     const partMat = new THREE.MeshBasicMaterial({ color: 0xffffff });
     this.particleMesh = new THREE.InstancedMesh(partGeo, partMat, MAX_PARTICLES_CAP);
     this.particleMesh.frustumCulled = false;
@@ -228,12 +229,31 @@ export class EffectsManager {
     }
     this.root.add(this.shellMesh);
 
-    // 4. Pooled Bullet Impact Decals (1 draw call!)
-    const decalGeo = new THREE.PlaneGeometry(0.19, 0.19);
+    // 4. Pooled Crisp Circular Bullet Impact Crater Decals (1 draw call!)
+    let decalTex: THREE.Texture | undefined = textures.bulletDecal;
+    if (!decalTex) {
+      const sz = 16;
+      const d = new Uint8Array(sz * sz * 4);
+      for (let y = 0; y < sz; y++) {
+        for (let x = 0; x < sz; x++) {
+          const dist = Math.hypot((x + 0.5 - sz * 0.5) / (sz * 0.5), (y + 0.5 - sz * 0.5) / (sz * 0.5));
+          const a = dist < 0.35 ? 245 : dist < 0.9 ? Math.round((1 - (dist - 0.35) / 0.55) * 165) : 0;
+          const idx = (y * sz + x) * 4;
+          d[idx] = 16;
+          d[idx + 1] = 20;
+          d[idx + 2] = 24;
+          d[idx + 3] = a;
+        }
+      }
+      this.ownDecalFallbackTex = new THREE.DataTexture(d, sz, sz, THREE.RGBAFormat);
+      this.ownDecalFallbackTex.needsUpdate = true;
+      decalTex = this.ownDecalFallbackTex;
+    }
+    const decalGeo = new THREE.PlaneGeometry(0.28, 0.28);
     const decalMat = new THREE.MeshBasicMaterial({
-      color: 0x161a20,
+      map: decalTex,
       transparent: true,
-      opacity: 0.72,
+      opacity: 0.86,
       depthWrite: false,
       polygonOffset: true,
       polygonOffsetFactor: -2,
@@ -245,23 +265,37 @@ export class EffectsManager {
     }
     this.root.add(this.decalMesh);
 
-    // 5. Grenade, UBGL, RPG, C4, Knife & Shockwave assets
-    this.grenadeGeo = new THREE.SphereGeometry(0.14, 8, 6);
+    // 5. Grenade, UBGL, RPG, C4, Knife & Soft Radial Shockwave assets
+    this.grenadeGeo = new THREE.SphereGeometry(0.14, 10, 8);
     this.grenadeMat = new THREE.MeshLambertMaterial({ color: 0x2f4f35 });
     this.ubglMat = new THREE.MeshLambertMaterial({ color: 0xd9a738 });
     this.rpgMat = new THREE.MeshLambertMaterial({ color: 0x4b5f43 });
     this.c4FlyMat = new THREE.MeshLambertMaterial({ color: 0xc2a878 });
     this.knifeMat = new THREE.MeshLambertMaterial({ color: 0xcbd5e1 });
     this.airstrikeMat = new THREE.MeshBasicMaterial({ color: 0xff6b2b });
-    this.shockGeo = new THREE.RingGeometry(0.4, 1.0, 20);
-    this.shockGeo.rotateX(-Math.PI / 2);
-    this.shockMat = new THREE.MeshBasicMaterial({
-      color: 0xffb74d,
-      transparent: true,
-      opacity: 0.85,
-      side: THREE.DoubleSide,
-      depthWrite: false,
-    });
+    if (textures.shockRing) {
+      this.shockGeo = new THREE.PlaneGeometry(2.2, 2.2);
+      this.shockGeo.rotateX(-Math.PI / 2);
+      this.shockMat = new THREE.MeshBasicMaterial({
+        map: textures.shockRing,
+        color: 0xffc66d,
+        transparent: true,
+        opacity: 0.9,
+        blending: THREE.AdditiveBlending,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+      });
+    } else {
+      this.shockGeo = new THREE.RingGeometry(0.4, 1.0, 20);
+      this.shockGeo.rotateX(-Math.PI / 2);
+      this.shockMat = new THREE.MeshBasicMaterial({
+        color: 0xffb74d,
+        transparent: true,
+        opacity: 0.85,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+      });
+    }
 
     this.applyQuality(quality);
   }
@@ -991,10 +1025,23 @@ export class EffectsManager {
     } else if (projKind === 'knife') {
       mesh = this.buildWorldKnifeMesh();
     } else if (projKind === 'tank_shell' || projKind === 'ifv_shell') {
-      const sphereMesh = new THREE.Mesh(this.grenadeGeo, this.airstrikeMat);
-      if (projKind === 'tank_shell') sphereMesh.scale.set(1.25, 1.25, 4.2);
-      else sphereMesh.scale.set(0.75, 0.75, 2.8);
-      mesh = sphereMesh;
+      // Sculpted glowing APFSDS/HEAT shell with tracer tail core (reusing shared cached geos/mats!)
+      const sg = new THREE.Group();
+      const s = projKind === 'tank_shell' ? 1.0 : 0.62;
+      const body = new THREE.Mesh(
+        this.getSharedCylGeo(0.055 * s, 0.08 * s, 0.56 * s, 8),
+        this.getSharedDeployMat(0xffe194, true)
+      );
+      body.rotation.x = Math.PI / 2;
+      body.position.z = 0.1 * s;
+      const tail = new THREE.Mesh(
+        this.getSharedCylGeo(0.075 * s, 0.015 * s, 0.92 * s, 6),
+        this.getSharedDeployMat(0xff7a1a, true)
+      );
+      tail.rotation.x = Math.PI / 2;
+      tail.position.z = -0.58 * s;
+      sg.add(body, tail);
+      mesh = sg;
     } else {
       const mat =
         projKind === 'airstrike'
@@ -1442,6 +1489,10 @@ export class EffectsManager {
     this.airstrikeMat.dispose();
     this.shockGeo.dispose();
     this.shockMat.dispose();
+    if (this.ownDecalFallbackTex) {
+      this.ownDecalFallbackTex.dispose();
+      this.ownDecalFallbackTex = null;
+    }
     for (const g of this.deployGeos) g.dispose();
     for (const m of this.deployMats) m.dispose();
     this.deployGeos.length = 0;

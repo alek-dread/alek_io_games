@@ -265,6 +265,28 @@ function createSubtleGrainDataTexture(baseR: number, baseG: number, baseB: numbe
   return tex;
 }
 
+function createContactShadowFallbackTex(): THREE.DataTexture {
+  const size = 32;
+  const data = new Uint8Array(size * size * 4);
+  const half = size * 0.5;
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      const dx = (x + 0.5 - half) / half;
+      const dy = (y + 0.5 - half) / half;
+      const d = Math.min(1, Math.hypot(dx, dy));
+      const a = Math.pow(1 - d, 1.8) * 145;
+      const idx = (y * size + x) * 4;
+      data[idx] = 10;
+      data[idx + 1] = 16;
+      data[idx + 2] = 26;
+      data[idx + 3] = Math.round(a);
+    }
+  }
+  const tex = new THREE.DataTexture(data, size, size, THREE.RGBAFormat);
+  tex.needsUpdate = true;
+  return tex;
+}
+
 export function createTuxAssetCache(textures: TextureLibrary): TuxAssetCache {
   // Iconic classic 3D Tux seamless pear/teardrop torso (24 radial segments for silky curves!)
   const torsoProfile = [
@@ -358,6 +380,20 @@ export function createTuxAssetCache(textures: TextureLibrary): TuxAssetCache {
   const antennaGeo = new THREE.CylinderGeometry(0.007, 0.011, 0.62, 6);
   const shoulderPadGeo = new THREE.SphereGeometry(0.145, 10, 8);
   shoulderPadGeo.scale(0.84, 0.92, 1.15);
+  const contactShadowGeo = new THREE.PlaneGeometry(0.96, 0.96);
+  contactShadowGeo.rotateX(-Math.PI / 2);
+  const chestMagGeo = new THREE.BoxGeometry(0.068, 0.115, 0.044);
+  const chemLightGeo = new THREE.CylinderGeometry(0.009, 0.009, 0.095, 6);
+  const holsterGeo = new THREE.BoxGeometry(0.072, 0.15, 0.11);
+  const packRollGeo = new THREE.CylinderGeometry(0.056, 0.056, 0.34, 10);
+  packRollGeo.rotateZ(Math.PI / 2);
+  const packStrapGeo = new THREE.BoxGeometry(0.036, 0.45, 0.21);
+  const helmetBatteryGeo = new THREE.BoxGeometry(0.135, 0.075, 0.062);
+  const chinStrapGeo = new THREE.TorusGeometry(0.245, 0.011, 5, 14, Math.PI * 0.95);
+  chinStrapGeo.rotateY(Math.PI * 0.5);
+  const wLaserGeo = new THREE.BoxGeometry(0.028, 0.026, 0.105);
+  const wLensGeo = new THREE.CylinderGeometry(0.022, 0.022, 0.012, 8);
+  wLensGeo.rotateX(Math.PI / 2);
 
   // Class-Specific Tactical Headgear tailored to Tux's teardrop crown
   const helmetDomeGeo = new THREE.SphereGeometry(0.275, 18, 11, 0, Math.PI * 2, 0, Math.PI * 0.56);
@@ -447,6 +483,16 @@ export function createTuxAssetCache(textures: TextureLibrary): TuxAssetCache {
     radioGeo,
     antennaGeo,
     shoulderPadGeo,
+    contactShadowGeo,
+    chestMagGeo,
+    chemLightGeo,
+    holsterGeo,
+    packRollGeo,
+    packStrapGeo,
+    helmetBatteryGeo,
+    chinStrapGeo,
+    wLaserGeo,
+    wLensGeo,
     helmetDomeGeo,
     helmetBrimGeo,
     helmetRailGeo,
@@ -489,6 +535,8 @@ export function createTuxAssetCache(textures: TextureLibrary): TuxAssetCache {
 
   const featherGrainTex = createSubtleGrainDataTexture(28, 32, 39, 6);
   const bellyGrainTex = createSubtleGrainDataTexture(246, 249, 253, 3);
+  const featherBumpTex = createSubtleGrainDataTexture(128, 128, 128, 18);
+  const ownContactShadowTex = textures.contactShadow ? null : createContactShadowFallbackTex();
 
   const muzzleSpriteMat = new THREE.SpriteMaterial({
     map: textures.muzzleFlash,
@@ -502,14 +550,26 @@ export function createTuxAssetCache(textures: TextureLibrary): TuxAssetCache {
     featherBlack: new THREE.MeshPhongMaterial({
       color: 0xffffff,
       map: featherGrainTex,
-      specular: 0x5c6878,
-      shininess: 54,
+      bumpMap: featherBumpTex,
+      bumpScale: 0.008,
+      specular: 0x627082,
+      shininess: 58,
     }),
     bellyWhite: new THREE.MeshPhongMaterial({
       color: 0xffffff,
       map: bellyGrainTex,
-      specular: 0xd8e2ec,
-      shininess: 24,
+      bumpMap: featherBumpTex,
+      bumpScale: 0.004,
+      specular: 0xdce6f0,
+      shininess: 26,
+    }),
+    contactShadowMat: new THREE.MeshBasicMaterial({
+      map: textures.contactShadow ?? ownContactShadowTex!,
+      transparent: true,
+      opacity: 0.64,
+      depthWrite: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -1,
     }),
     eyeSocket: new THREE.MeshPhongMaterial({ color: 0x0b0e14, specular: 0x202733, shininess: 30 }),
     eyeWhite: new THREE.MeshPhongMaterial({ color: 0xfcfdff, specular: 0xffffff, shininess: 85 }),
@@ -533,8 +593,8 @@ export function createTuxAssetCache(textures: TextureLibrary): TuxAssetCache {
       specular: 0xffe0a3,
       shininess: 40,
     }),
-    vestBlue: new THREE.MeshLambertMaterial({ map: textures.vestBlue }),
-    vestRed: new THREE.MeshLambertMaterial({ map: textures.vestRed }),
+    vestBlue: new THREE.MeshPhongMaterial({ map: textures.vestBlue, specular: 0x3b526b, shininess: 18 }),
+    vestRed: new THREE.MeshPhongMaterial({ map: textures.vestRed, specular: 0x6b3b44, shininess: 18 }),
     gearDark: new THREE.MeshPhongMaterial({ color: 0x1f2733, specular: 0x455366, shininess: 26 }),
     gearMid: new THREE.MeshPhongMaterial({ color: 0x384556, specular: 0x677990, shininess: 34 }),
     gloveMat: new THREE.MeshPhongMaterial({ color: 0x243040, specular: 0x52657d, shininess: 30 }),
@@ -575,6 +635,8 @@ export function createTuxAssetCache(textures: TextureLibrary): TuxAssetCache {
     dispose: () => {
       featherGrainTex.dispose();
       bellyGrainTex.dispose();
+      featherBumpTex.dispose();
+      if (ownContactShadowTex) ownContactShadowTex.dispose();
       for (const g of Object.values(geos)) g.dispose();
       for (const m of Object.values(mats)) m.dispose();
     },
@@ -652,7 +714,12 @@ function buildThirdPersonWeapon(
 
     const holo = mk(geos.wHoloGeo, mats.gearDark);
     holo.position.set(0, 0.088, 0.06);
-    weaponPivot.add(holo);
+    const lens = mk(geos.wLensGeo, mats.visorBlue);
+    lens.scale.set(0.75, 0.75, 1.0);
+    lens.position.set(0, 0.088, 0.105);
+    const laser = mk(geos.wLaserGeo, mats.gearMid);
+    laser.position.set(0.044, 0.015, 0.34);
+    weaponPivot.add(holo, lens, laser);
     return 0.84;
   }
 
@@ -859,12 +926,15 @@ function buildThirdPersonWeapon(
       weaponPivot.add(leg);
     }
 
-    // Large 34mm tactical scope + objective bell
+    // Large 34mm tactical scope + objective bell + glowing coated lens
     const scope = mk(geos.wScopeTubeGeo, mats.gunMetal);
     scope.position.set(0, 0.108, 0.12);
     const bell = mk(geos.wScopeBellGeo, mats.gunMetal);
     bell.position.set(0, 0.108, 0.3);
-    weaponPivot.add(scope, bell);
+    const sLens = mk(geos.wLensGeo, mats.visorBlue);
+    sLens.scale.set(1.25, 1.25, 1.0);
+    sLens.position.set(0, 0.108, 0.35);
+    weaponPivot.add(scope, bell, sLens);
     return 1.06;
   }
 
@@ -903,7 +973,9 @@ function buildThirdPersonWeapon(
 
     const holo = mk(geos.wHoloGeo, mats.gearDark);
     holo.position.set(0, 0.082, 0.08);
-    weaponPivot.add(holo);
+    const peq = mk(geos.wLaserGeo, mats.gunTan);
+    peq.position.set(0.042, 0.018, 0.36);
+    weaponPivot.add(holo, peq);
     return 0.78;
   }
 
@@ -1112,6 +1184,12 @@ export function createTuxSoldierRig(
   bodyPivot.position.y = 0.17;
   root.add(bodyPivot);
 
+  // Soft circular ground contact shadow (grounds Tux on snow/sand even when dynamic shadow maps are off!)
+  const contactShadow = new THREE.Mesh(geos.contactShadowGeo, mats.contactShadowMat);
+  contactShadow.position.set(0, 0.028, 0.02);
+  contactShadow.renderOrder = 1;
+  root.add(contactShadow);
+
   const shadowMeshes: THREE.Mesh[] = [];
   const mk = (geo: THREE.BufferGeometry, mat: THREE.Material, shadow = true) => {
     const m = new THREE.Mesh(geo, mat);
@@ -1148,6 +1226,20 @@ export function createTuxSoldierRig(
   chestStrip.rotation.x = -0.34;
   bodyPivot.add(chestStrip);
 
+  // Staggered triple chest-rig magazine pouches + glowing chem-light (keeps white belly unobstructed below!)
+  if (classSpec.helmetStyle !== 'tactical') {
+    for (let i = -1; i <= 1; i++) {
+      const mp = mk(geos.chestMagGeo, mats.gearDark, false);
+      mp.position.set(i * 0.082, 0.745, 0.364);
+      mp.rotation.x = -0.34;
+      bodyPivot.add(mp);
+    }
+  }
+  const chem = mk(geos.chemLightGeo, isBlue ? mats.visorBlue : mats.goggleAmber, false);
+  chem.position.set(-0.145, 0.84, 0.295);
+  chem.rotation.set(-0.34, 0, 0.18);
+  bodyPivot.add(chem);
+
   // Soft low collar & shoulder harness straps framing the neck smoothly
   const collar = mk(geos.collarRingGeo, mats.gearDark, false);
   collar.position.set(0, 0.94, 0.01);
@@ -1178,6 +1270,11 @@ export function createTuxSoldierRig(
     frontPouch.rotation.y = side * 0.48;
     bodyPivot.add(frontPouch);
   }
+  // Right-hip tactical sidearm holster
+  const holster = mk(geos.holsterGeo, mats.gearDark, false);
+  holster.position.set(0.435, 0.2, -0.1);
+  holster.rotation.y = -0.22;
+  bodyPivot.add(holster);
 
   // Rear tactical pack customized per BF2 Class!
   const packMat =
@@ -1195,6 +1292,16 @@ export function createTuxSoldierRig(
   const packTrim = mk(geos.packTrimGeo, mats.gearDark, false);
   packTrim.position.set(0, 0.74, -0.37);
   bodyPivot.add(packTrim);
+
+  // Backpack compression straps & lower rolled field tarp
+  for (const sx of [-0.1, 0.1]) {
+    const ps = mk(geos.packStrapGeo, mats.gearDark, false);
+    ps.position.set(sx, 0.56, -0.37);
+    bodyPivot.add(ps);
+  }
+  const packRoll = mk(geos.packRollGeo, mats.gunOlive, false);
+  packRoll.position.set(0, 0.32, -0.44);
+  bodyPivot.add(packRoll);
 
   const radio = mk(geos.radioGeo, mats.gearDark, false);
   radio.position.set(-0.15, 0.68, -0.44);
@@ -1318,7 +1425,16 @@ export function createTuxSoldierRig(
     brim.position.set(0, 0.285, -0.01);
     const visor = mk(geos.visorGeo, teamAccentMat, false);
     visor.position.set(0, 0.352, 0.195);
-    headGroup.add(dome, brim, visor);
+    // Rear NVG counterweight battery pack + green IFF strobe + helmet chinstrap
+    const hBat = mk(geos.helmetBatteryGeo, mats.gearDark, false);
+    hBat.position.set(0, 0.31, -0.285);
+    const hStrobe = mk(geos.eyeGlintGeo, mats.nvgGlow, false);
+    hStrobe.scale.set(1.3, 1.0, 1.3);
+    hStrobe.position.set(0, 0.485, -0.05);
+    const chin = mk(geos.chinStrapGeo, mats.gearDark, false);
+    chin.position.set(0, 0.22, 0.01);
+    chin.rotation.x = Math.PI * 0.72;
+    headGroup.add(dome, brim, visor, hBat, hStrobe, chin);
 
     for (const side of [-1, 1]) {
       const rail = mk(geos.helmetRailGeo, mats.gearDark, false);
@@ -1528,6 +1644,8 @@ export function createTuxSoldierRig(
       if (!alive) {
         this.deathProgress = Math.min(1, this.deathProgress + dt * 3.6);
         const fall = this.deathProgress * this.deathProgress;
+        contactShadow.scale.set(1.0 + fall * 0.45, 1.0 + fall * 0.65, 1);
+        contactShadow.position.z = this.deathFallSign * fall * 0.38;
         this.bodyPivot.rotation.x = this.deathFallSign * fall * (Math.PI * 0.48);
         this.bodyPivot.rotation.z = this.deathRollDir * fall;
         this.bodyPivot.position.y = 0.17 - fall * 0.07;
@@ -1540,6 +1658,8 @@ export function createTuxSoldierRig(
       }
 
       this.deathProgress = 0;
+      contactShadow.scale.set(1, 1, 1);
+      contactShadow.position.z = 0.02;
       this.recoilKick *= Math.exp(-dt * 16);
       this.idlePhase += dt * 2.15;
 

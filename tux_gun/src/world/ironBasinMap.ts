@@ -11,6 +11,9 @@ import {
 } from '../engine/terrain';
 import type { TextureLibrary } from '../engine/textures';
 import {
+  buildCraggyBoulderGeo,
+  buildGroundClutterGeo,
+  buildSculptedConiferTierGeo,
   StaticGeometryBatcher,
   seededRand,
   type BuiltMap,
@@ -72,25 +75,83 @@ export function buildIronBasinMap(textures: TextureLibrary, shadowsEnabled: bool
   disposableGeos.push(terrainMesh.geometry);
   disposableMats.push(terrainMesh.material as THREE.Material);
 
-  // Shared desert-tinted industrial materials (same lightweight Lambert pipeline!)
+  // Shared desert-tinted industrial Phong & Lambert materials with optional procedural bump relief!
   const mats: Record<MatBucketKey, THREE.Material> = {
-    concrete: new THREE.MeshLambertMaterial({ map: textures.concrete, color: 0xe8dcc8 }),
-    concreteDark: new THREE.MeshLambertMaterial({ map: textures.concreteDark, color: 0xc2b8a8 }),
-    hangarMetal: new THREE.MeshLambertMaterial({ map: textures.hangarMetal, color: 0xadb4b8 }),
-    containerBlue: new THREE.MeshLambertMaterial({ map: textures.containerBlue }),
-    containerRed: new THREE.MeshLambertMaterial({ map: textures.containerRed }),
-    containerOlive: new THREE.MeshLambertMaterial({ map: textures.containerOlive }),
-    containerHazard: new THREE.MeshLambertMaterial({ map: textures.containerHazard }),
-    woodCrate: new THREE.MeshLambertMaterial({ map: textures.woodCrate }),
+    concrete: new THREE.MeshPhongMaterial({
+      map: textures.concrete,
+      bumpMap: textures.bumpConcrete ?? null,
+      bumpScale: 0.025,
+      color: 0xe8dcc8,
+      specular: 0x3b342b,
+      shininess: 14,
+    }),
+    concreteDark: new THREE.MeshPhongMaterial({
+      map: textures.concreteDark,
+      bumpMap: textures.bumpConcrete ?? null,
+      bumpScale: 0.028,
+      color: 0xc2b8a8,
+      specular: 0x383530,
+      shininess: 16,
+    }),
+    hangarMetal: new THREE.MeshPhongMaterial({
+      map: textures.hangarMetal,
+      bumpMap: textures.bumpCorrugated ?? null,
+      bumpScale: 0.034,
+      color: 0xb2b8bc,
+      specular: 0x6f757a,
+      shininess: 42,
+    }),
+    containerBlue: new THREE.MeshPhongMaterial({
+      map: textures.containerBlue,
+      bumpMap: textures.bumpCorrugated ?? null,
+      bumpScale: 0.036,
+      specular: 0x4b749e,
+      shininess: 36,
+    }),
+    containerRed: new THREE.MeshPhongMaterial({
+      map: textures.containerRed,
+      bumpMap: textures.bumpCorrugated ?? null,
+      bumpScale: 0.036,
+      specular: 0x8f4e4e,
+      shininess: 36,
+    }),
+    containerOlive: new THREE.MeshPhongMaterial({
+      map: textures.containerOlive,
+      bumpMap: textures.bumpCorrugated ?? null,
+      bumpScale: 0.036,
+      specular: 0x526955,
+      shininess: 30,
+    }),
+    containerHazard: new THREE.MeshPhongMaterial({
+      map: textures.containerHazard,
+      bumpMap: textures.bumpCorrugated ?? null,
+      bumpScale: 0.036,
+      specular: 0x997442,
+      shininess: 34,
+    }),
+    woodCrate: new THREE.MeshPhongMaterial({
+      map: textures.woodCrate,
+      bumpMap: textures.bumpWood ?? null,
+      bumpScale: 0.026,
+      specular: 0x3b2c1d,
+      shininess: 12,
+    }),
     sandbag: new THREE.MeshLambertMaterial({ map: textures.sandbag, color: 0xe6d4b2 }),
-    armorPlate: new THREE.MeshLambertMaterial({ map: textures.armorPlate, color: 0x9aa4ac }),
+    armorPlate: new THREE.MeshPhongMaterial({
+      map: textures.armorPlate,
+      bumpMap: textures.bumpArmor ?? null,
+      bumpScale: 0.03,
+      color: 0x9aa4ac,
+      specular: 0x737e88,
+      shininess: 52,
+    }),
     asphalt: new THREE.MeshLambertMaterial({ map: textures.asphalt, color: 0xb0aba2 }),
-    steelDark: new THREE.MeshLambertMaterial({ color: 0x3b4048 }),
-    accentBlue: new THREE.MeshLambertMaterial({ color: 0x0ea5e9 }),
-    accentRed: new THREE.MeshLambertMaterial({ color: 0xdc2626 }),
+    steelDark: new THREE.MeshPhongMaterial({ color: 0x3b4048, specular: 0x7c8694, shininess: 56 }),
+    accentBlue: new THREE.MeshPhongMaterial({ color: 0x0ea5e9, specular: 0x7dd3fc, shininess: 46 }),
+    accentRed: new THREE.MeshPhongMaterial({ color: 0xdc2626, specular: 0xfca5a5, shininess: 46 }),
     snowRoof: new THREE.MeshLambertMaterial({ color: 0xd6bfa0 }), // sandy weathered industrial roof
     hazardStripe: new THREE.MeshLambertMaterial({ map: textures.hazardStripe }),
-    glassTint: new THREE.MeshPhongMaterial({ color: 0x16324f, specular: 0xfde68a, shininess: 95 }),
+    glassTint: new THREE.MeshPhongMaterial({ color: 0x16324f, specular: 0xfde68a, shininess: 115 }),
     lampGlow: new THREE.MeshBasicMaterial({ color: 0xffe8a6 }),
   };
   disposableMats.push(...Object.values(mats));
@@ -245,6 +306,8 @@ export function buildIronBasinMap(textures: TextureLibrary, shadowsEnabled: bool
   addSolid('steelDark', -7.2, hqBlueY, 174, 0.7, 5.8, 0.7, 'metal');
   addSolid('steelDark', 7.2, hqBlueY, 174, 0.7, 5.8, 0.7, 'metal');
   addSolid('hangarMetal', 0, hqBlueY + 5.8, 171, 16.0, 0.5, 8.2, 'metal', '#52606e');
+  batcher.addBox('hazardStripe', 0, hqBlueY + 5.95, 166.85, 15.8, 0.36, 0.14);
+  batcher.addBox('lampGlow', 0, hqBlueY + 5.65, 171, 8.5, 0.12, 0.55); // repair bay overhead light strip
   addRepairPad('repair_hq_blue', 0, 167, 'blue');
   addFloodlightMast(-31, 138, 0.6);
   addFloodlightMast(31, 138, -0.6);
@@ -268,6 +331,8 @@ export function buildIronBasinMap(textures: TextureLibrary, shadowsEnabled: bool
   addSolid('steelDark', -7.2, hqRedY, -174, 0.7, 5.8, 0.7, 'metal');
   addSolid('steelDark', 7.2, hqRedY, -174, 0.7, 5.8, 0.7, 'metal');
   addSolid('hangarMetal', 0, hqRedY + 5.8, -171, 16.0, 0.5, 8.2, 'metal', '#52606e');
+  batcher.addBox('hazardStripe', 0, hqRedY + 5.95, -166.85, 15.8, 0.36, 0.14);
+  batcher.addBox('lampGlow', 0, hqRedY + 5.65, -171, 8.5, 0.12, 0.55);
   addRepairPad('repair_hq_red', 0, -167, 'red');
   addFloodlightMast(-31, -138, Math.PI - 0.6);
   addFloodlightMast(31, -138, Math.PI + 0.6);
@@ -289,23 +354,34 @@ export function buildIronBasinMap(textures: TextureLibrary, shadowsEnabled: bool
   batcher.addBox('hazardStripe', -9.65, bridgeDeckY + 0.9, 0, 0.14, 0.24, 33.6);
   batcher.addBox('hazardStripe', 9.65, bridgeDeckY + 0.9, 0, 0.14, 0.24, 33.6);
 
-  // Massive Reinforced Bridge Piers at the 4 corners (leaving a HUGE 17.5m wide wadi tank underpass!)
+  // Massive Reinforced Bridge Piers + Beveled Capitals + Under-Deck Steel Stringers!
   for (const px of [-9.4, 9.4]) {
     for (const pz of [-15.2, 15.2]) {
       addSolid('concreteDark', px, -4.5, pz, 2.2, bridgeDeckY + 3.9, 3.2, 'concrete');
+      batcher.addBox('concrete', px, bridgeDeckY - 1.0, pz, 2.8, 0.55, 3.8); // pier capital
     }
   }
-  // Steel truss arch girders flanking the sides (purely overhead/edge visuals for epic silhouette!)
+  for (const sx of [-6.0, 0, 6.0]) {
+    batcher.addBox('steelDark', sx, bridgeDeckY - 0.95, 0, 0.42, 0.55, 33.4); // under-bridge I-beam girders
+  }
+  // Steel truss arch girders + diagonal cross-bracing flanking the sides (purely overhead/edge visuals!)
   for (const gx of [-10.3, 10.3]) {
     batcher.addBox('steelDark', gx, bridgeDeckY + 4.8, 0, 0.45, 0.55, 28.0);
     for (const gz of [-14, -7, 0, 7, 14]) {
       batcher.addBox('steelDark', gx, bridgeDeckY + 2.4, gz, 0.45, 4.8, 0.45);
     }
+    // Crisp diagonal Warren-truss struts between vertical bays
+    for (const gz of [-10.5, -3.5, 3.5, 10.5]) {
+      batcher.addBox('steelDark', gx, bridgeDeckY + 2.55, gz, 0.28, 0.28, 7.6, 0, 0.58, 0);
+      batcher.addBox('steelDark', gx, bridgeDeckY + 2.55, gz, 0.28, 0.28, 7.6, 0, -0.58, 0);
+    }
   }
-  // Overhead steel cross-beams at +6.4m above deck (plenty of clearance for MBT turret!)
+  // Overhead steel cross-beams + hazard clearance headers at +5.8m above deck (plenty of clearance for MBT turret!)
   for (const gz of [-10, 0, 10]) {
     batcher.addBox('steelDark', 0, bridgeDeckY + 5.8, gz, 21.0, 0.45, 0.45);
   }
+  batcher.addBox('hazardStripe', 0, bridgeDeckY + 5.8, 10.28, 16.4, 0.42, 0.12);
+  batcher.addBox('hazardStripe', 0, bridgeDeckY + 5.8, -10.28, 16.4, 0.42, 0.12);
 
   // Gentle 16m-long Armored Bridge Approach Ramps (North & South, slope ~12° -> silky smooth for all vehicles!)
   addWalkableRamp('concreteDark', -9.8, 9.8, 17.0, 33.5, approachY, bridgeDeckY, '-z', 'concrete');
@@ -357,12 +433,21 @@ export function buildIronBasinMap(textures: TextureLibrary, shadowsEnabled: bool
     addSolid('steelDark', aBaseX, aY + 6.2, gz, 14.2, fH - 6.2, 1.0, 'metal');
     batcher.addBox('hazardStripe', aBaseX, aY + 6.3, gz + (gz < aBaseZ ? -0.55 : 0.55), 14.2, 0.45, 0.14);
   }
-  // Foundry Roof + Industrial Skylight Clerestory & Smokestacks
+  // Foundry Roof + Industrial Skylight Clerestory + Overhead Yellow Gantry Crane (+7.6m clearance) & Smokestacks!
   addSolid('steelDark', aBaseX, aY + fH, aBaseZ, 23.2, 0.6, 37.2, 'metal');
   batcher.addBox('snowRoof', aBaseX, aY + fH + 0.7, aBaseZ, 22.6, 0.25, 36.6);
+  batcher.addBox('steelDark', aBaseX, aY + fH + 1.45, aBaseZ, 7.6, 1.2, 26.0); // roof clerestory monitor
+  batcher.addBox('glassTint', aBaseX + 3.85, aY + fH + 1.45, aBaseZ, 0.14, 0.85, 24.5);
+  batcher.addBox('hazardStripe', aBaseX, aY + 7.75, aBaseZ - 3.5, 21.2, 0.72, 1.05); // interior gantry crane bridge
+  batcher.addBox('steelDark', aBaseX + 1.8, aY + 7.15, aBaseZ - 3.5, 1.8, 0.7, 1.25); // crane winch trolley
   for (const sz of [-10, 10]) {
     batcher.addCylinder('steelDark', aBaseX - 7.5, aY + fH + 3.6, aBaseZ + sz, 0.85, 1.05, 6.4, 9);
+    batcher.addCylinder('hazardStripe', aBaseX - 7.5, aY + fH + 5.9, aBaseZ + sz, 0.96, 0.98, 0.65, 9);
     collision.addCylinder(aBaseX - 7.5, aY + fH, aY + fH + 6.8, aBaseZ + sz, 1.0, 'metal');
+    batcher.addBox('lampGlow', aBaseX, aY + fH - 0.12, aBaseZ + sz, 5.2, 0.14, 0.55); // foundry ceiling lamps
+  }
+  for (const bzOff of [-12, -4, 4, 12]) {
+    batcher.addBox('steelDark', aBaseX - 11.7, aY + fH * 0.5, aBaseZ + bzOff, 0.65, fH, 0.75); // exterior wall buttresses
   }
 
   // Interior West Infantry Catwalk (+4.2m elevation, safe from tanks, ideal for RPG/C4 ambush!)
@@ -389,7 +474,7 @@ export function buildIronBasinMap(textures: TextureLibrary, shadowsEnabled: bool
   const bY = getIronTerrainHeight(112, -10);
   batcher.addBox('asphalt', 112, bY + 0.03, -10, 48, 0.14, 46);
 
-  // Three Massive Cylindrical Fuel Silos along East edge (exact cylinder colliders!)
+  // Three Massive Cylindrical Fuel Silos + Interconnecting Overhead Transfer Pipelines & Dome Vents!
   for (const [sx, sz, colMat] of [
     [127, -23, 'concrete'] as const,
     [127, -10, 'concreteDark'] as const,
@@ -398,9 +483,14 @@ export function buildIronBasinMap(textures: TextureLibrary, shadowsEnabled: bool
     batcher.addCylinder(colMat, sx, bY + 4.8, sz, 4.6, 4.6, 9.6, 14);
     batcher.addCylinder('hazardStripe', sx, bY + 8.6, sz, 4.68, 4.68, 0.65, 14);
     batcher.addCylinder('steelDark', sx, bY + 9.8, sz, 4.4, 4.7, 0.5, 14);
+    batcher.addCylinder('steelDark', sx, bY + 10.35, sz, 0.85, 1.15, 0.7, 10); // dome pressure relief vent
+    batcher.addBox('steelDark', sx - 4.72, bY + 5.0, sz, 0.24, 9.6, 0.72); // vertical maintenance ladder frame
     collision.addCylinder(sx, bY, bY + 10.0, sz, 4.65, 'metal');
     minimapRects.push({ x: sx, z: sz, w: 9.2, d: 9.2, color: '#78716c' });
   }
+  // Elevated interconnecting refinery steel transfer pipes bridging all 3 silos!
+  batcher.addCylinder('steelDark', 127, bY + 8.9, -10, 0.32, 0.32, 26.5, 8, Math.PI / 2);
+  batcher.addCylinder('accentRed', 124.2, bY + 7.6, -10, 0.22, 0.22, 26.5, 8, Math.PI / 2);
 
   // Refinery Control Bunker on SW corner (infantry strongpoint)
   const rcX = 95;
@@ -645,15 +735,13 @@ export function buildIronBasinMap(textures: TextureLibrary, shadowsEnabled: bool
     collision.addEllipsoid(x, y + sy * 0.32, z, sx * 0.88, sy * 0.88, sz * 0.88, 'rock');
   }
 
-  // Arid Mediterranean Cypress / Steppe Pine (3 instanced meshes total!)
-  const trunkGeo = new THREE.CylinderGeometry(0.2, 0.36, 3.2, 7);
+  // Sculpted Arid Mediterranean Cypress / Steppe Pine (3 instanced meshes total with organic bough droop & AO!)
+  const trunkGeo = new THREE.CylinderGeometry(0.18, 0.38, 3.25, 7);
   trunkGeo.translate(0, 1.6, 0);
-  const crownLowGeo = new THREE.ConeGeometry(2.1, 4.2, 8);
-  crownLowGeo.translate(0, 4.0, 0);
-  const crownTopGeo = new THREE.ConeGeometry(1.45, 3.4, 8);
-  crownTopGeo.translate(0, 6.2, 0);
-  const trunkMat = new THREE.MeshLambertMaterial({ color: 0x624632 });
-  const foliageMat = new THREE.MeshLambertMaterial({ color: 0xffffff });
+  const crownLowGeo = buildSculptedConiferTierGeo(2.2, 4.3, 4.05, 10, 41, false);
+  const crownTopGeo = buildSculptedConiferTierGeo(1.52, 3.55, 6.25, 9, 53, false);
+  const trunkMat = new THREE.MeshLambertMaterial({ color: 0x5d422e });
+  const foliageMat = new THREE.MeshLambertMaterial({ color: 0xffffff, vertexColors: true });
   disposableGeos.push(trunkGeo, crownLowGeo, crownTopGeo);
   disposableMats.push(trunkMat, foliageMat);
 
@@ -668,10 +756,10 @@ export function buildIronBasinMap(textures: TextureLibrary, shadowsEnabled: bool
 
   const dummy = new THREE.Object3D();
   const aridPalette = [
-    new THREE.Color(0x4a5d32),
-    new THREE.Color(0x5a6b38),
-    new THREE.Color(0x3f522b),
-    new THREE.Color(0x66703c),
+    new THREE.Color(0x4a5e32),
+    new THREE.Color(0x5d6e39),
+    new THREE.Color(0x3f532c),
+    new THREE.Color(0x6b743e),
   ];
   for (let i = 0; i < treeCount; i++) {
     const t = treePositions[i];
@@ -684,7 +772,7 @@ export function buildIronBasinMap(textures: TextureLibrary, shadowsEnabled: bool
     instCrownTop.setMatrixAt(i, dummy.matrix);
     const tint = aridPalette[i % aridPalette.length];
     instCrownLow.setColorAt(i, tint);
-    instCrownTop.setColorAt(i, tint.clone().multiplyScalar(1.14));
+    instCrownTop.setColorAt(i, tint.clone().multiplyScalar(1.16));
   }
   instTrunk.instanceMatrix.needsUpdate = true;
   instCrownLow.instanceMatrix.needsUpdate = true;
@@ -693,19 +781,19 @@ export function buildIronBasinMap(textures: TextureLibrary, shadowsEnabled: bool
   if (instCrownTop.instanceColor) instCrownTop.instanceColor.needsUpdate = true;
   root.add(instTrunk, instCrownLow, instCrownTop);
 
-  // Sandstone Canyon Boulders (1 instanced mesh!)
-  const rockGeo = new THREE.DodecahedronGeometry(1.0, 0);
-  const rockMat = new THREE.MeshLambertMaterial({ color: 0xffffff, flatShading: true });
+  // Sculpted Stratified Sandstone Canyon Boulders (1 instanced mesh!)
+  const rockGeo = buildCraggyBoulderGeo('sandstone');
+  const rockMat = new THREE.MeshLambertMaterial({ color: 0xffffff, vertexColors: true, flatShading: true });
   disposableGeos.push(rockGeo);
   disposableMats.push(rockMat);
   const instRocks = new THREE.InstancedMesh(rockGeo, rockMat, rockPositions.length);
   instRocks.castShadow = shadowsEnabled;
   instRocks.receiveShadow = true;
-  const rockPalette = [new THREE.Color(0x9b6d49), new THREE.Color(0xb17d54), new THREE.Color(0x7e5a40)];
+  const rockPalette = [new THREE.Color(0xf2e4d5), new THREE.Color(0xfff0dc), new THREE.Color(0xdfcbb6)];
   for (let i = 0; i < rockPositions.length; i++) {
     const r = rockPositions[i];
-    dummy.position.set(r.x, r.y + r.sy * 0.32, r.z);
-    dummy.rotation.set(0.18, r.rot, 0.12);
+    dummy.position.set(r.x, r.y + r.sy * 0.28, r.z);
+    dummy.rotation.set(0.08, r.rot, 0.06);
     dummy.scale.set(r.sx, r.sy, r.sz);
     dummy.updateMatrix();
     instRocks.setMatrixAt(i, dummy.matrix);
@@ -714,6 +802,43 @@ export function buildIronBasinMap(textures: TextureLibrary, shadowsEnabled: bool
   instRocks.instanceMatrix.needsUpdate = true;
   if (instRocks.instanceColor) instRocks.instanceColor.needsUpdate = true;
   root.add(instRocks);
+
+  // Single-draw-call instanced arid desert sagebrush & canyon scree clutter (non-blocking visual depth!)
+  const clutterGeo = buildGroundClutterGeo();
+  const clutterMat = new THREE.MeshLambertMaterial({ color: 0xffffff, flatShading: true });
+  disposableGeos.push(clutterGeo);
+  disposableMats.push(clutterMat);
+  const clutterSpots: Array<{ x: number; y: number; z: number; s: number; rot: number; col: number }> = [];
+  const clutterColors = [0x6e7444, 0x7e7648, 0x9b6e4b, 0x8a6443];
+  for (let attempt = 0; attempt < 460 && clutterSpots.length < 160; attempt++) {
+    const x = (rand() * 2 - 1) * (IRON_PLAYABLE_BOUND - 10);
+    const z = (rand() * 2 - 1) * (IRON_PLAYABLE_BOUND - 10);
+    if (!isClearOfZones(x, z, 0.2)) continue;
+    const y = getIronTerrainHeight(x, z);
+    clutterSpots.push({
+      x,
+      y,
+      z,
+      s: 0.7 + rand() * 1.15,
+      rot: rand() * Math.PI * 2,
+      col: clutterColors[attempt % clutterColors.length],
+    });
+  }
+  const instClutter = new THREE.InstancedMesh(clutterGeo, clutterMat, clutterSpots.length);
+  instClutter.receiveShadow = true;
+  const cTmp = new THREE.Color();
+  for (let i = 0; i < clutterSpots.length; i++) {
+    const cl = clutterSpots[i];
+    dummy.position.set(cl.x, cl.y - 0.06, cl.z);
+    dummy.rotation.set(0, cl.rot, 0);
+    dummy.scale.set(cl.s * 1.15, cl.s * 0.75, cl.s * 1.15);
+    dummy.updateMatrix();
+    instClutter.setMatrixAt(i, dummy.matrix);
+    instClutter.setColorAt(i, cTmp.setHex(cl.col));
+  }
+  instClutter.instanceMatrix.needsUpdate = true;
+  if (instClutter.instanceColor) instClutter.instanceColor.needsUpdate = true;
+  root.add(instClutter);
 
   // =========================================================================
   // CAPTURE POINT FLAGPOLES (A - E)
@@ -1037,6 +1162,7 @@ export function buildIronBasinMap(textures: TextureLibrary, shadowsEnabled: bool
     instCrownLow.dispose();
     instCrownTop.dispose();
     instRocks.dispose();
+    instClutter.dispose();
     for (const g of disposableGeos) g.dispose();
     for (const m of disposableMats) m.dispose();
   };

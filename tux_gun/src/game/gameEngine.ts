@@ -127,6 +127,7 @@ export class TuxGunEngine {
   private viewModel: WeaponViewModel;
   private effects: EffectsManager;
   private sunLight: THREE.DirectionalLight;
+  private rimLight: THREE.DirectionalLight;
   private hemiLight: THREE.HemisphereLight;
   private fog: THREE.FogExp2;
 
@@ -279,8 +280,15 @@ export class TuxGunEngine {
     this.sunLight.shadow.camera.right = d;
     this.sunLight.shadow.camera.top = d;
     this.sunLight.shadow.camera.bottom = -d;
-    this.sunLight.shadow.bias = -0.0008;
+    this.sunLight.shadow.bias = -0.0005;
+    this.sunLight.shadow.normalBias = 0.045;
     this.scene.add(this.sunLight);
+
+    // Zero-shadow-cost opposing rim/bounce directional light for crisp 3D silhouette separation!
+    this.rimLight = new THREE.DirectionalLight(0x9ec9f5, 0.36);
+    this.rimLight.position.set(-72, 42, 68);
+    this.rimLight.castShadow = false;
+    this.scene.add(this.rimLight);
 
     this.textures = createTextureLibrary(q.textureSize, this.renderer.capabilities.getMaxAnisotropy());
     this.vehicleCache = createVehicleAssetCache(this.textures);
@@ -370,6 +378,9 @@ export class TuxGunEngine {
     this.hemiLight.intensity = atm.hemiIntensity;
     this.sunLight.color.setHex(atm.sunColor);
     this.sunLight.intensity = atm.sunIntensity;
+    const isIron = this.map.mapId === 'iron_basin';
+    this.rimLight.color.setHex(isIron ? 0xf2c894 : 0x9ec9f5);
+    this.rimLight.intensity = isIron ? 0.38 : 0.36;
     const d = atm.shadowSpan;
     this.sunLight.shadow.camera.left = -d;
     this.sunLight.shadow.camera.right = d;

@@ -81,20 +81,31 @@ function smoothstep(edge0: number, edge1: number, x: number): number {
  * Bakelite swirl, tactical Cordura weave, and glossy Tux plumage (works in both WebGL and Node Vitest!).
  */
 function makeProceduralDataTexture(
-  kind: 'metal' | 'polymer' | 'bakelite' | 'glove' | 'feather' | 'carbon' | 'c4wrap',
-  size = 64
+  kind:
+    | 'metal'
+    | 'polymer'
+    | 'bakelite'
+    | 'glove'
+    | 'feather'
+    | 'carbon'
+    | 'c4wrap'
+    | 'metal_bump'
+    | 'polymer_bump'
+    | 'glove_bump'
+    | 'carbon_bump',
+  size = 128
 ): THREE.DataTexture {
   const data = new Uint8Array(size * size * 4);
   let seed =
-    kind === 'metal'
+    kind === 'metal' || kind === 'metal_bump'
       ? 1103
-      : kind === 'polymer'
+      : kind === 'polymer' || kind === 'polymer_bump'
         ? 2207
         : kind === 'bakelite'
           ? 3313
-          : kind === 'glove'
+          : kind === 'glove' || kind === 'glove_bump'
             ? 4421
-            : kind === 'carbon'
+            : kind === 'carbon' || kind === 'carbon_bump'
               ? 6637
               : kind === 'c4wrap'
                 ? 7741
@@ -112,59 +123,70 @@ function makeProceduralDataTexture(
       let b = 128;
 
       if (kind === 'metal') {
-        // Horizontal brushed gunmetal steel micro-streaks
-        const rowNoise = Math.sin(y * 1.7 + Math.sin(y * 0.43) * 3.1) * 9;
+        const rowNoise = Math.sin(y * 1.45 + Math.sin(y * 0.37) * 3.1) * 10;
+        const micro = Math.sin(x * 0.18 + y * 0.9) * 3;
         const fine = (nextRand() - 0.5) * 10;
-        const v = 42 + rowNoise + fine;
+        const v = 42 + rowNoise + micro + fine;
         r = v * 0.94;
         g = v * 1.0;
         b = v * 1.1;
+      } else if (kind === 'metal_bump') {
+        const rowNoise = Math.sin(y * 1.45 + Math.sin(y * 0.37) * 3.1) * 34;
+        const fine = (nextRand() - 0.5) * 24;
+        r = g = b = 128 + rowNoise + fine;
       } else if (kind === 'polymer') {
-        // Fine tactical diamond knurling / stippled grip pattern
-        const d1 = ((x + y) % 4 === 0 ? 1 : 0) + ((x - y + size) % 4 === 0 ? 1 : 0);
-        const bump = d1 > 0 ? 9 : -6;
+        const d1 = ((x + y) % 6 === 0 ? 1 : 0) + ((x - y + size) % 6 === 0 ? 1 : 0);
+        const bump = d1 > 0 ? 11 : -7;
         const fine = (nextRand() - 0.5) * 8;
         const v = 30 + bump + fine;
         r = v * 0.95;
         g = v * 1.0;
         b = v * 1.06;
+      } else if (kind === 'polymer_bump') {
+        const d1 = ((x + y) % 6 === 0 ? 1 : 0) + ((x - y + size) % 6 === 0 ? 1 : 0);
+        const bump = d1 > 0 ? 64 : -38;
+        const fine = (nextRand() - 0.5) * 20;
+        r = g = b = 128 + bump + fine;
       } else if (kind === 'bakelite') {
-        // Classic Soviet AK-74 reddish-orange glass-filled resin swirls
         const swirl =
-          Math.sin(x * 0.19 + Math.sin(y * 0.13) * 2.4) * 18 +
-          Math.cos(y * 0.25 - x * 0.08) * 12;
-        const fine = (nextRand() - 0.5) * 10;
+          Math.sin(x * 0.11 + Math.sin(y * 0.08) * 2.5) * 19 +
+          Math.cos(y * 0.16 - x * 0.05) * 13;
+        const fine = (nextRand() - 0.5) * 9;
         r = 158 + swirl + fine;
         g = 72 + swirl * 0.45 + fine * 0.5;
         b = 34 + swirl * 0.22 + fine * 0.3;
       } else if (kind === 'glove') {
-        // Tactical Cordura nylon cross-weave
-        const weave = ((x & 2) ^ (y & 2)) ? 8 : -5;
+        const weave = ((x & 3) ^ (y & 3)) < 2 ? 9 : -6;
         const fine = (nextRand() - 0.5) * 6;
         const v = 40 + weave + fine;
         r = v * 0.88;
         g = v * 0.98;
         b = v * 1.15;
+      } else if (kind === 'glove_bump') {
+        const weave = ((x & 3) ^ (y & 3)) < 2 ? 52 : -44;
+        const fine = (nextRand() - 0.5) * 18;
+        r = g = b = 128 + weave + fine;
       } else if (kind === 'carbon') {
-        // Diagonal 2x2 ballistic carbon-fiber twill weave
-        const diag = ((x + y) >> 1) & 1;
-        const fiber = ((x - y + size) & 3) < 2 ? 12 : -7;
+        const diag = ((x + y) >> 2) & 1;
+        const fiber = ((x - y + size) & 3) < 2 ? 14 : -8;
         const fine = (nextRand() - 0.5) * 5;
-        const v = 32 + (diag ? 10 : -4) + fiber * 0.55 + fine;
+        const v = 32 + (diag ? 12 : -5) + fiber * 0.55 + fine;
         r = v * 0.92;
         g = v * 0.98;
         b = v * 1.12;
+      } else if (kind === 'carbon_bump') {
+        const diag = ((x + y) >> 2) & 1;
+        const fiber = ((x - y + size) & 3) < 2 ? 48 : -36;
+        r = g = b = 128 + (diag ? 28 : -24) + fiber;
       } else if (kind === 'c4wrap') {
-        // Military M112 C4 olive-tan waxed block wrapping with subtle cross-hatch fiber
-        const grid = x % 8 === 0 || y % 8 === 0 ? -10 : 0;
-        const crease = Math.sin(x * 0.28 + y * 0.14) * 7;
+        const grid = x % 12 === 0 || y % 12 === 0 ? -12 : 0;
+        const crease = Math.sin(x * 0.18 + y * 0.1) * 8;
         const fine = (nextRand() - 0.5) * 9;
         r = 178 + grid + crease + fine;
         g = 158 + grid + crease * 0.85 + fine;
         b = 116 + grid * 0.7 + crease * 0.6 + fine;
       } else {
-        // Satin-glossy charcoal Linux Tux plumage
-        const streak = Math.sin(x * 0.45 + y * 0.08) * 4;
+        const streak = Math.sin(x * 0.28 + y * 0.05) * 4;
         const fine = (nextRand() - 0.5) * 5;
         const v = 25 + streak + fine;
         r = v * 0.95;
@@ -183,10 +205,14 @@ function makeProceduralDataTexture(
   const tex = new THREE.DataTexture(data, size, size, THREE.RGBAFormat);
   tex.wrapS = THREE.RepeatWrapping;
   tex.wrapT = THREE.RepeatWrapping;
-  tex.repeat.set(
-    kind === 'polymer' || kind === 'glove' || kind === 'carbon' ? 4 : 2,
-    kind === 'polymer' || kind === 'glove' || kind === 'carbon' ? 4 : 2
-  );
+  const dense =
+    kind === 'polymer' ||
+    kind === 'polymer_bump' ||
+    kind === 'glove' ||
+    kind === 'glove_bump' ||
+    kind === 'carbon' ||
+    kind === 'carbon_bump';
+  tex.repeat.set(dense ? 4 : 2, dense ? 4 : 2);
   tex.needsUpdate = true;
   return tex;
 }
@@ -331,45 +357,99 @@ export class WeaponViewModel {
   }
 
   private buildAllWeapons(textures: TextureLibrary): void {
-    const metalTex = this.addTex(makeProceduralDataTexture('metal', 64));
-    const polymerTex = this.addTex(makeProceduralDataTexture('polymer', 64));
-    const bakeliteTex = this.addTex(makeProceduralDataTexture('bakelite', 64));
-    const gloveTex = this.addTex(makeProceduralDataTexture('glove', 64));
-    const featherTex = this.addTex(makeProceduralDataTexture('feather', 64));
+    const metalTex = this.addTex(makeProceduralDataTexture('metal', 128));
+    const metalBump = this.addTex(makeProceduralDataTexture('metal_bump', 128));
+    const polymerTex = this.addTex(makeProceduralDataTexture('polymer', 128));
+    const polymerBump = this.addTex(makeProceduralDataTexture('polymer_bump', 128));
+    const bakeliteTex = this.addTex(makeProceduralDataTexture('bakelite', 128));
+    const gloveTex = this.addTex(makeProceduralDataTexture('glove', 128));
+    const gloveBump = this.addTex(makeProceduralDataTexture('glove_bump', 128));
+    const featherTex = this.addTex(makeProceduralDataTexture('feather', 128));
 
     // Authentic firearm finishes (brushed steel, blued receiver, stippled polymer, Bakelite, arctic chassis, brass)
     const gunDark = this.addMat(
-      new THREE.MeshPhongMaterial({ color: 0xbcc6d4, map: metalTex, specular: 0x62758a, shininess: 56 })
+      new THREE.MeshPhongMaterial({
+        color: 0xbcc6d4,
+        map: metalTex,
+        bumpMap: metalBump,
+        bumpScale: 0.0022,
+        specular: 0x6a7f96,
+        shininess: 62,
+      })
     );
     const gunMid = this.addMat(
-      new THREE.MeshPhongMaterial({ color: 0xe6edf5, map: metalTex, specular: 0x9eb4cc, shininess: 78 })
+      new THREE.MeshPhongMaterial({
+        color: 0xe6edf5,
+        map: metalTex,
+        bumpMap: metalBump,
+        bumpScale: 0.0024,
+        specular: 0xa7bed6,
+        shininess: 84,
+      })
     );
     const gunSteel = this.addMat(
-      new THREE.MeshPhongMaterial({ color: 0x8998aa, specular: 0xeaf2fc, shininess: 112 })
+      new THREE.MeshPhongMaterial({
+        color: 0x8998aa,
+        bumpMap: metalBump,
+        bumpScale: 0.0014,
+        specular: 0xeef5ff,
+        shininess: 118,
+      })
     );
     const gunChrome = this.addMat(
-      new THREE.MeshPhongMaterial({ color: 0xb8c6d6, specular: 0xffffff, shininess: 135 })
+      new THREE.MeshPhongMaterial({ color: 0xb8c6d6, specular: 0xffffff, shininess: 140 })
     );
     const gunPolymer = this.addMat(
-      new THREE.MeshPhongMaterial({ color: 0xd4dde8, map: polymerTex, specular: 0x35404e, shininess: 22 })
+      new THREE.MeshPhongMaterial({
+        color: 0xd4dde8,
+        map: polymerTex,
+        bumpMap: polymerBump,
+        bumpScale: 0.0038,
+        specular: 0x3b4858,
+        shininess: 24,
+      })
     );
     const gunRubber = this.addMat(
-      new THREE.MeshPhongMaterial({ color: 0x151a22, specular: 0x2c3645, shininess: 16 })
+      new THREE.MeshPhongMaterial({
+        color: 0x151a22,
+        bumpMap: polymerBump,
+        bumpScale: 0.0028,
+        specular: 0x2c3645,
+        shininess: 16,
+      })
     );
     const gunWood = this.addMat(
-      new THREE.MeshPhongMaterial({ map: textures.gunWood, specular: 0x6d4528, shininess: 30 })
+      new THREE.MeshPhongMaterial({
+        map: textures.gunWood,
+        bumpMap: metalBump,
+        bumpScale: 0.0018,
+        specular: 0x754b2c,
+        shininess: 32,
+      })
     );
     const gunBakelite = this.addMat(
-      new THREE.MeshPhongMaterial({ color: 0xffffff, map: bakeliteTex, specular: 0xd99b6c, shininess: 44 })
+      new THREE.MeshPhongMaterial({ color: 0xffffff, map: bakeliteTex, specular: 0xd99b6c, shininess: 48 })
     );
     const gunArctic = this.addMat(
-      new THREE.MeshPhongMaterial({ color: 0xe3ecf5, specular: 0xffffff, shininess: 48 })
+      new THREE.MeshPhongMaterial({ color: 0xe3ecf5, specular: 0xffffff, shininess: 50 })
     );
     const gunOlive = this.addMat(
-      new THREE.MeshPhongMaterial({ color: 0x3f5441, specular: 0x678069, shininess: 34 })
+      new THREE.MeshPhongMaterial({
+        color: 0x3f5441,
+        bumpMap: metalBump,
+        bumpScale: 0.0018,
+        specular: 0x678069,
+        shininess: 36,
+      })
     );
     const gunTan = this.addMat(
-      new THREE.MeshPhongMaterial({ color: 0xc2a878, specular: 0xf2e3c4, shininess: 26 })
+      new THREE.MeshPhongMaterial({
+        color: 0xc2a878,
+        bumpMap: polymerBump,
+        bumpScale: 0.0024,
+        specular: 0xf2e3c4,
+        shininess: 28,
+      })
     );
     const smokeMagMat = this.addMat(
       new THREE.MeshPhongMaterial({
@@ -381,27 +461,41 @@ export class WeaponViewModel {
       })
     );
     const brassMat = this.addMat(
-      new THREE.MeshPhongMaterial({ color: 0xe3b644, specular: 0xfff2ba, shininess: 98 })
+      new THREE.MeshPhongMaterial({ color: 0xe3b644, specular: 0xfff2ba, shininess: 102 })
     );
     const copperMat = this.addMat(
-      new THREE.MeshPhongMaterial({ color: 0xc8743a, specular: 0xffc699, shininess: 88 })
+      new THREE.MeshPhongMaterial({ color: 0xc8743a, specular: 0xffc699, shininess: 92 })
     );
     const shellRedMat = this.addMat(
-      new THREE.MeshPhongMaterial({ color: 0xc42828, specular: 0xff8080, shininess: 44 })
+      new THREE.MeshPhongMaterial({ color: 0xc42828, specular: 0xff8080, shininess: 46 })
     );
 
     // Tux operator glossy black penguin forearms & detailed tactical Cordura/carbon gloves
     const featherBlack = this.addMat(
-      new THREE.MeshPhongMaterial({ color: 0xffffff, map: featherTex, specular: 0x5d6c7d, shininess: 52 })
+      new THREE.MeshPhongMaterial({ color: 0xffffff, map: featherTex, specular: 0x66778a, shininess: 58 })
     );
     const gloveMat = this.addMat(
-      new THREE.MeshPhongMaterial({ color: 0xffffff, map: gloveTex, specular: 0x4d6078, shininess: 28 })
+      new THREE.MeshPhongMaterial({
+        color: 0xffffff,
+        map: gloveTex,
+        bumpMap: gloveBump,
+        bumpScale: 0.0036,
+        specular: 0x526680,
+        shininess: 30,
+      })
     );
     const glovePalmMat = this.addMat(
-      new THREE.MeshPhongMaterial({ color: 0x1a222d, map: polymerTex, specular: 0x3b4859, shininess: 20 })
+      new THREE.MeshPhongMaterial({
+        color: 0x1a222d,
+        map: polymerTex,
+        bumpMap: polymerBump,
+        bumpScale: 0.0034,
+        specular: 0x3b4859,
+        shininess: 22,
+      })
     );
     const carbonArmorMat = this.addMat(
-      new THREE.MeshPhongMaterial({ color: 0x131922, specular: 0x7a8ea6, shininess: 88 })
+      new THREE.MeshPhongMaterial({ color: 0x131922, specular: 0x8299b4, shininess: 94 })
     );
     const cuffBlue = this.addMat(new THREE.MeshBasicMaterial({ color: 0x38bdf8 }));
     this.teamCuffMat = cuffBlue;
@@ -2250,14 +2344,29 @@ export class WeaponViewModel {
     // =========================================================================
     // UNIQUE CLASS SLOT 3 WEAPON/TOOL VIEWMODELS (5 HIGH-DETAIL 3D MODELS!)
     // =========================================================================
-    const carbonTex = this.addTex(makeProceduralDataTexture('carbon', 64));
-    const c4WrapTex = this.addTex(makeProceduralDataTexture('c4wrap', 64));
+    const carbonTex = this.addTex(makeProceduralDataTexture('carbon', 128));
+    const carbonBump = this.addTex(makeProceduralDataTexture('carbon_bump', 128));
+    const c4WrapTex = this.addTex(makeProceduralDataTexture('c4wrap', 128));
 
     const carbonPlateMat = this.addMat(
-      new THREE.MeshPhongMaterial({ color: 0xd8e2ee, map: carbonTex, specular: 0x8ea6c4, shininess: 86 })
+      new THREE.MeshPhongMaterial({
+        color: 0xd8e2ee,
+        map: carbonTex,
+        bumpMap: carbonBump,
+        bumpScale: 0.0032,
+        specular: 0x9ab4d2,
+        shininess: 92,
+      })
     );
     const c4BrickMat = this.addMat(
-      new THREE.MeshPhongMaterial({ color: 0xffffff, map: c4WrapTex, specular: 0x8d7b5e, shininess: 22 })
+      new THREE.MeshPhongMaterial({
+        color: 0xffffff,
+        map: c4WrapTex,
+        bumpMap: polymerBump,
+        bumpScale: 0.0022,
+        specular: 0x8d7b5e,
+        shininess: 24,
+      })
     );
     const hazardMat = this.addMat(new THREE.MeshLambertMaterial({ map: textures.hazardStripe }));
     const medicWhite = this.addMat(

@@ -161,6 +161,124 @@ export function seededRand(seed: number): () => number {
   };
 }
 
+/**
+ * Sculpts an organic conifer bough tier with irregular drooping branch tips & inner-bough vertex AO
+ * (same single InstancedMesh draw call as a plain cone, vastly richer 3D silhouette!).
+ */
+export function buildSculptedConiferTierGeo(
+  radius: number,
+  height: number,
+  yOffset: number,
+  radialSegs = 10,
+  seed = 17,
+  snowTint = false
+): THREE.BufferGeometry {
+  const geo = new THREE.ConeGeometry(radius, height, radialSegs, 2, false);
+  const pos = geo.attributes.position as THREE.BufferAttribute;
+  const colors = new Float32Array(pos.count * 3);
+  const cTop = new THREE.Color(snowTint ? 0xf5fbff : 0xffffff);
+  const cMid = new THREE.Color(snowTint ? 0xd2e5f5 : 0xd0e2d6);
+  const cBot = new THREE.Color(snowTint ? 0x8fa9c2 : 0x607a6a);
+  const tmp = new THREE.Color();
+
+  for (let i = 0; i < pos.count; i++) {
+    let x = pos.getX(i);
+    let y = pos.getY(i);
+    let z = pos.getZ(i);
+    const normY = (y + height * 0.5) / height; // 0 bottom -> 1 apex
+    const ang = Math.atan2(z, x);
+    const r = Math.hypot(x, z);
+
+    if (r > 0.01 && normY < 0.95) {
+      // Alternating protruding bough tips and tucked notches + natural downward branch droop
+      const lobe = Math.sin(ang * 5 + seed * 1.7) * 0.14 + Math.cos(ang * 3 - seed * 0.9) * 0.08;
+      const scaleR = 1.0 + lobe * (1 - normY * 0.65);
+      x *= scaleR;
+      z *= scaleR;
+      y -= Math.max(0, lobe) * height * 0.14 * (1 - normY);
+    }
+    pos.setXYZ(i, x, y + yOffset, z);
+
+    if (normY > 0.55) {
+      tmp.copy(cMid).lerp(cTop, (normY - 0.55) / 0.45);
+    } else {
+      tmp.copy(cBot).lerp(cMid, Math.max(0, normY / 0.55));
+    }
+    colors[i * 3] = tmp.r;
+    colors[i * 3 + 1] = tmp.g;
+    colors[i * 3 + 2] = tmp.b;
+  }
+
+  geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+  geo.computeVertexNormals();
+  return geo;
+}
+
+/**
+ * Sculpts a faceted craggy natural boulder with vertex-colored snow caps (alpine) or sedimentary strata (desert).
+ */
+export function buildCraggyBoulderGeo(kind: 'alpine' | 'sandstone'): THREE.BufferGeometry {
+  const geo = new THREE.IcosahedronGeometry(1.0, 1);
+  const pos = geo.attributes.position as THREE.BufferAttribute;
+  const colors = new Float32Array(pos.count * 3);
+
+  const cBase = new THREE.Color(kind === 'alpine' ? 0x556270 : 0x7d4c31);
+  const cMid = new THREE.Color(kind === 'alpine' ? 0x7b8998 : 0xb1764c);
+  const cTop = new THREE.Color(kind === 'alpine' ? 0xeaf4fc : 0xdcb384);
+  const tmp = new THREE.Color();
+
+  for (let i = 0; i < pos.count; i++) {
+    let x = pos.getX(i);
+    let y = pos.getY(i);
+    let z = pos.getZ(i);
+
+    const n1 = Math.sin(x * 3.1 + y * 2.4) * Math.cos(z * 2.9 - y * 1.7);
+    const n2 = Math.sin(z * 5.2 - x * 4.3) * 0.5;
+    const disp = 1.0 + n1 * 0.18 + n2 * 0.08;
+    x *= disp;
+    y *= disp * (y < 0 ? 0.68 : 0.94); // flatter underside so boulder seats solidly into terrain
+    z *= disp;
+    pos.setXYZ(i, x, y, z);
+
+    if (kind === 'alpine') {
+      const snowCap = Math.max(0, Math.min(1, (y - 0.28) * 2.1));
+      tmp.copy(cBase).lerp(cMid, Math.max(0, Math.min(1, (y + 0.5) * 0.85))).lerp(cTop, snowCap);
+    } else {
+      const strata = 0.5 + 0.5 * Math.sin(y * 7.5 + 0.6);
+      tmp.copy(cBase).lerp(cMid, strata * 0.78 + 0.22);
+      if (y > 0.42) tmp.lerp(cTop, Math.min(0.75, (y - 0.42) * 1.6));
+    }
+    colors[i * 3] = tmp.r;
+    colors[i * 3 + 1] = tmp.g;
+    colors[i * 3 + 2] = tmp.b;
+  }
+
+  geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+  geo.computeVertexNormals();
+  return geo;
+}
+
+/**
+ * Tiny non-blocking organic scrub/rubble cluster geometry for single-draw-call instanced ground clutter.
+ */
+export function buildGroundClutterGeo(): THREE.BufferGeometry {
+  const parts: THREE.BufferGeometry[] = [];
+  const specs: Array<[number, number, number, number, number, number]> = [
+    [0, 0.24, 0, 0.42, 0.34, 0.42],
+    [0.24, 0.16, 0.15, 0.28, 0.24, 0.28],
+    [-0.22, 0.18, -0.14, 0.32, 0.26, 0.32],
+  ];
+  for (const [x, y, z, sx, sy, sz] of specs) {
+    const g = new THREE.DodecahedronGeometry(1, 0);
+    g.scale(sx, sy, sz);
+    g.translate(x, y, z);
+    parts.push(g);
+  }
+  const merged = mergeGeometries(parts, false);
+  for (const p of parts) p.dispose();
+  return merged!;
+}
+
 export class StaticGeometryBatcher {
   private buckets = new Map<MatBucketKey, THREE.BufferGeometry[]>();
 
@@ -337,25 +455,79 @@ export function buildTuxOutpostMap(textures: TextureLibrary, shadowsEnabled: boo
   disposableGeos.push(terrainMesh.geometry);
   disposableMats.push(terrainMesh.material as THREE.Material);
 
-  // Shared PBR-lite Lambert materials (fast fragment shader for weak PCs, crisp albedo textures!)
+  // Shared matte-satin Phong & Lambert materials with optional procedural bump relief!
   const mats: Record<MatBucketKey, THREE.Material> = {
-    concrete: new THREE.MeshLambertMaterial({ map: textures.concrete }),
-    concreteDark: new THREE.MeshLambertMaterial({ map: textures.concreteDark }),
-    hangarMetal: new THREE.MeshLambertMaterial({ map: textures.hangarMetal }),
-    containerBlue: new THREE.MeshLambertMaterial({ map: textures.containerBlue }),
-    containerRed: new THREE.MeshLambertMaterial({ map: textures.containerRed }),
-    containerOlive: new THREE.MeshLambertMaterial({ map: textures.containerOlive }),
-    containerHazard: new THREE.MeshLambertMaterial({ map: textures.containerHazard }),
-    woodCrate: new THREE.MeshLambertMaterial({ map: textures.woodCrate }),
+    concrete: new THREE.MeshPhongMaterial({
+      map: textures.concrete,
+      bumpMap: textures.bumpConcrete ?? null,
+      bumpScale: 0.025,
+      specular: 0x262f3a,
+      shininess: 14,
+    }),
+    concreteDark: new THREE.MeshPhongMaterial({
+      map: textures.concreteDark,
+      bumpMap: textures.bumpConcrete ?? null,
+      bumpScale: 0.028,
+      specular: 0x2a3542,
+      shininess: 18,
+    }),
+    hangarMetal: new THREE.MeshPhongMaterial({
+      map: textures.hangarMetal,
+      bumpMap: textures.bumpCorrugated ?? null,
+      bumpScale: 0.032,
+      specular: 0x627385,
+      shininess: 42,
+    }),
+    containerBlue: new THREE.MeshPhongMaterial({
+      map: textures.containerBlue,
+      bumpMap: textures.bumpCorrugated ?? null,
+      bumpScale: 0.036,
+      specular: 0x4b749e,
+      shininess: 36,
+    }),
+    containerRed: new THREE.MeshPhongMaterial({
+      map: textures.containerRed,
+      bumpMap: textures.bumpCorrugated ?? null,
+      bumpScale: 0.036,
+      specular: 0x8f4e4e,
+      shininess: 36,
+    }),
+    containerOlive: new THREE.MeshPhongMaterial({
+      map: textures.containerOlive,
+      bumpMap: textures.bumpCorrugated ?? null,
+      bumpScale: 0.036,
+      specular: 0x526955,
+      shininess: 30,
+    }),
+    containerHazard: new THREE.MeshPhongMaterial({
+      map: textures.containerHazard,
+      bumpMap: textures.bumpCorrugated ?? null,
+      bumpScale: 0.036,
+      specular: 0x997442,
+      shininess: 34,
+    }),
+    woodCrate: new THREE.MeshPhongMaterial({
+      map: textures.woodCrate,
+      bumpMap: textures.bumpWood ?? null,
+      bumpScale: 0.026,
+      specular: 0x3b2c1d,
+      shininess: 12,
+    }),
     sandbag: new THREE.MeshLambertMaterial({ map: textures.sandbag }),
-    armorPlate: new THREE.MeshLambertMaterial({ map: textures.armorPlate }),
+    armorPlate: new THREE.MeshPhongMaterial({
+      map: textures.armorPlate,
+      bumpMap: textures.bumpArmor ?? null,
+      bumpScale: 0.03,
+      specular: 0x6a7c90,
+      shininess: 52,
+    }),
     asphalt: new THREE.MeshLambertMaterial({ map: textures.asphalt }),
-    steelDark: new THREE.MeshLambertMaterial({ color: 0x333c48 }),
-    accentBlue: new THREE.MeshLambertMaterial({ color: 0x0ea5e9 }),
-    accentRed: new THREE.MeshLambertMaterial({ color: 0xdc2626 }),
-    snowRoof: new THREE.MeshLambertMaterial({ color: 0xe6eff7 }),
+    steelDark: new THREE.MeshPhongMaterial({ color: 0x333c48, specular: 0x76889e, shininess: 58 }),
+    accentBlue: new THREE.MeshPhongMaterial({ color: 0x0ea5e9, specular: 0x7dd3fc, shininess: 48 }),
+    accentRed: new THREE.MeshPhongMaterial({ color: 0xdc2626, specular: 0xfca5a5, shininess: 48 }),
+    snowRoof: new THREE.MeshLambertMaterial({ color: 0xeaf2fa }),
     hazardStripe: new THREE.MeshLambertMaterial({ map: textures.hazardStripe }),
-    glassTint: new THREE.MeshPhongMaterial({ color: 0x16324f, specular: 0x93c5fd, shininess: 110 }),
+    glassTint: new THREE.MeshPhongMaterial({ color: 0x16324f, specular: 0x93c5fd, shininess: 125 }),
     lampGlow: new THREE.MeshBasicMaterial({ color: 0xffefc2 }),
   };
   disposableMats.push(...Object.values(mats));
@@ -489,6 +661,14 @@ export function buildTuxOutpostMap(textures: TextureLibrary, shadowsEnabled: boo
   collision.addBox(heliX, hqBlueY + 1.85, heliZ + 5.2, 0.85, 0.95, 4.7, 'metal');
   batcher.addBox('accentBlue', heliX, hqBlueY + 2.65, heliZ + 7.3, 0.26, 2.2, 1.35); // vertical tail fin
   collision.addBox(heliX, hqBlueY + 2.65, heliZ + 7.3, 0.26, 2.2, 1.35, 'metal');
+  // Tail rotor hub & crossed blades + twin side cabin door frames + turbine exhaust ports + rescue winch!
+  batcher.addBox('steelDark', heliX + 0.24, hqBlueY + 3.15, heliZ + 7.35, 0.14, 1.45, 0.14);
+  batcher.addBox('steelDark', heliX + 0.24, hqBlueY + 3.15, heliZ + 7.35, 0.14, 0.14, 1.45);
+  batcher.addBox('glassTint', heliX - 1.42, hqBlueY + 1.85, heliZ - 0.5, 0.08, 0.85, 2.1);
+  batcher.addBox('glassTint', heliX + 1.42, hqBlueY + 1.85, heliZ - 0.5, 0.08, 0.85, 2.1);
+  batcher.addBox('hazardStripe', heliX + 1.48, hqBlueY + 2.48, heliZ - 0.8, 0.28, 0.22, 0.55); // side rescue hoist
+  batcher.addCylinder('steelDark', heliX - 0.75, hqBlueY + 2.75, heliZ + 0.78, 0.24, 0.3, 0.45, 8, Math.PI / 2);
+  batcher.addCylinder('steelDark', heliX + 0.75, hqBlueY + 2.75, heliZ + 0.78, 0.24, 0.3, 0.45, 8, Math.PI / 2);
   batcher.addBox('armorPlate', heliX, hqBlueY + 1.95, heliZ + 6.4, 2.6, 0.14, 0.65); // tail stabilizer
   collision.addBox(heliX, hqBlueY + 1.95, heliZ + 6.4, 2.6, 0.16, 0.65, 'metal');
   batcher.addBox('lampGlow', heliX, hqBlueY + 1.1, heliZ - 4.02, 0.65, 0.24, 0.1); // landing light
@@ -591,11 +771,27 @@ export function buildTuxOutpostMap(textures: TextureLibrary, shadowsEnabled: boo
   addSolid('armorPlate', bx, cY, bz, 3.2, 1.45, 1.4, 'metal'); // tactical command table
   batcher.addBox('accentBlue', bx, cY + 1.5, bz, 2.4, 0.12, 0.8);
   batcher.addBox('glassTint', bx, cY + 1.95, bz, 1.8, 0.72, 0.08); // holographic tactical display!
-  // Doorway hazard headers & rooftop architectural greebles (HVAC unit + comm mast)
+  // Doorway hazard headers, reinforced corner pilasters, interior Linux server racks & steel ceiling rafters!
   batcher.addBox('hazardStripe', bx, cY + 3.15, bz - 8.48, 5.0, 0.32, 0.12);
   batcher.addBox('hazardStripe', bx, cY + 3.15, bz + 8.48, 5.0, 0.32, 0.12);
   batcher.addBox('hazardStripe', bx - 8.48, cY + 3.15, bz, 0.12, 0.32, 5.0);
   batcher.addBox('hazardStripe', bx + 8.48, cY + 3.15, bz, 0.12, 0.32, 5.0);
+  for (const [px, pz] of [
+    [bx - 8.2, bz - 8.2],
+    [bx + 8.2, bz - 8.2],
+    [bx - 8.2, bz + 8.2],
+    [bx + 8.2, bz + 8.2],
+  ]) {
+    batcher.addBox('concreteDark', px, cY + floorH * 0.5, pz, 1.25, floorH + 0.5, 1.25);
+  }
+  for (const rz of [bz - 3.6, bz + 3.6]) {
+    batcher.addBox('steelDark', bx, cY + floorH - 0.16, rz, bW - 1.2, 0.32, 0.38); // interior ceiling I-beam
+  }
+  batcher.addBox('lampGlow', bx, cY + floorH - 0.08, bz, 2.8, 0.08, 0.45); // interior tactical overhead strip light
+  // Linux mainframe server rack along interior corner
+  addSolid('steelDark', bx - 6.6, cY, bz - 6.4, 1.1, 2.6, 1.6, 'metal');
+  batcher.addBox('accentBlue', bx - 6.02, cY + 1.85, bz - 6.4, 0.06, 0.32, 1.1);
+  batcher.addBox('lampGlow', bx - 6.02, cY + 1.25, bz - 6.4, 0.06, 0.12, 0.85);
 
   // Second-story walkable Roof Deck (solid slab y = cY + floorH to +0.45)
   addSolid('concreteDark', bx, cY + floorH, bz, bW + 0.4, 0.45, bD + 0.4, 'concrete');
@@ -682,6 +878,18 @@ export function buildTuxOutpostMap(textures: TextureLibrary, shadowsEnabled: boo
     collision.addBox(aX - 3.5, aY + hH + 1.15, aZ + vz, 2.2, 0.85, 2.2, 'concrete');
     batcher.addCylinder('steelDark', aX + 3.8, aY + hH + 1.35, aZ + vz, 0.55, 0.65, 1.3, 8);
     collision.addCylinder(aX + 3.8, aY + hH + 0.7, aY + hH + 2.0, aZ + vz, 0.62, 'metal');
+    // Interior steel roof trusses & overhead hangar work lamps!
+    batcher.addBox('steelDark', aX, aY + hH - 0.35, aZ + vz, hW - 1.2, 0.42, 0.36);
+    batcher.addBox('lampGlow', aX, aY + hH - 0.58, aZ + vz, 3.6, 0.1, 0.35);
+  }
+  // Overhead industrial yellow gantry crane bridge inside Hangar A (safe high clearance at +6.1m!)
+  batcher.addBox('hazardStripe', aX, aY + 6.1, aZ - 2.5, hW - 1.4, 0.55, 0.75);
+  batcher.addBox('steelDark', aX + 2.4, aY + 5.65, aZ - 2.5, 1.4, 0.55, 0.95);
+  // Doorway bumper bollards flanking North & South Hangar gates
+  for (const gx of [aX - 5.4, aX + 5.4]) {
+    for (const gz of [aZ - 13.9, aZ + 13.9]) {
+      batcher.addCylinder('hazardStripe', gx, aY + 0.55, gz, 0.22, 0.24, 1.1, 8);
+    }
   }
   addLampPost(aX + 15.5, aZ + 14.5, -2.4);
   addLampPost(aX - 15.5, aZ - 14.5, 0.8);
@@ -750,12 +958,22 @@ export function buildTuxOutpostMap(textures: TextureLibrary, shadowsEnabled: boo
   collision.addCylinder(bX + 5.5, bY + 4.2, bY + 6.3, bZ - 4.5, 0.62, 'metal');
   collision.addEllipsoid(bX + 5.5, bY + 6.8, bZ - 4.5, 2.4, 1.75, 2.4, 'metal');
 
-  // Tall Red/White Communications Tower + Blinking Aviation Beacon
+  // Tall Red/White Communications Tower with open lattice cross-bracing, microwave drums & Blinking Beacon!
   const towerX = bX - 8.5;
   const towerZ = bZ - 8.5;
   addSolid('steelDark', towerX, bY, towerZ, 1.8, 16.5, 1.8, 'metal', '#475569');
   batcher.addBox('accentRed', towerX, bY + 13.5, towerZ, 2.0, 2.2, 2.0);
   batcher.addBox('snowRoof', towerX, bY + 9.5, towerZ, 2.0, 2.2, 2.0);
+  batcher.addBox('accentRed', towerX, bY + 5.5, towerZ, 2.0, 1.8, 2.0);
+  // Microwave relay drums & upper maintenance collar ring
+  batcher.addCylinder('snowRoof', towerX + 1.25, bY + 11.4, towerZ, 0.62, 0.62, 0.42, 10, 0, 0, Math.PI / 2);
+  batcher.addCylinder('snowRoof', towerX, bY + 12.6, towerZ + 1.25, 0.56, 0.56, 0.38, 10, Math.PI / 2, 0, 0);
+  batcher.addBox('steelDark', towerX, bY + 15.2, towerZ, 2.65, 0.18, 2.65);
+  // Concrete tower footing plinth & backup diesel generator unit beside Radar Bunker
+  batcher.addBox('concreteDark', towerX, bY + 0.4, towerZ, 2.9, 0.8, 2.9);
+  addSolid('armorPlate', bX + 9.6, bY, bZ - 4.5, 1.6, 1.6, 3.2, 'metal');
+  batcher.addCylinder('steelDark', bX + 9.6, bY + 2.2, bZ - 3.6, 0.14, 0.16, 1.4, 8);
+  batcher.addBox('hazardStripe', bX + 8.78, bY + 1.2, bZ - 4.5, 0.08, 0.25, 2.6);
   const beaconGeo = new THREE.SphereGeometry(0.45, 8, 8);
   const beaconMat = new THREE.MeshBasicMaterial({ color: 0xff2222 });
   const beaconLight = new THREE.Mesh(beaconGeo, beaconMat);
@@ -984,19 +1202,16 @@ export function buildTuxOutpostMap(textures: TextureLibrary, shadowsEnabled: boo
     collision.addEllipsoid(x, y + sy * 0.3, z, sx * 0.88, sy * 0.88, sz * 0.88, 'rock');
   }
 
-  // Build 4 instanced meshes for lush 3-tier alpine pines with per-tree organic color tints!
-  const trunkGeo = new THREE.CylinderGeometry(0.22, 0.38, 3.0, 7);
+  // Build 4 instanced meshes for lush sculpted 3-tier alpine pines with organic bough droop & vertex AO!
+  const trunkGeo = new THREE.CylinderGeometry(0.2, 0.4, 3.1, 7);
   trunkGeo.translate(0, 1.5, 0);
-  const foliageLowerGeo = new THREE.ConeGeometry(2.45, 3.9, 8);
-  foliageLowerGeo.translate(0, 3.6, 0);
-  const foliageMidGeo = new THREE.ConeGeometry(1.95, 3.4, 8);
-  foliageMidGeo.translate(0, 5.2, 0);
-  const foliageTopGeo = new THREE.ConeGeometry(1.38, 2.9, 8);
-  foliageTopGeo.translate(0, 6.8, 0);
+  const foliageLowerGeo = buildSculptedConiferTierGeo(2.55, 3.9, 3.65, 10, 11, false);
+  const foliageMidGeo = buildSculptedConiferTierGeo(2.02, 3.45, 5.25, 10, 23, false);
+  const foliageTopGeo = buildSculptedConiferTierGeo(1.42, 2.95, 6.85, 9, 37, true);
 
-  const trunkMat = new THREE.MeshLambertMaterial({ color: 0x563d2d });
-  const foliageMat = new THREE.MeshLambertMaterial({ color: 0xffffff });
-  const foliageSnowMat = new THREE.MeshLambertMaterial({ color: 0xe2eff9 });
+  const trunkMat = new THREE.MeshLambertMaterial({ color: 0x543a2a });
+  const foliageMat = new THREE.MeshLambertMaterial({ color: 0xffffff, vertexColors: true });
+  const foliageSnowMat = new THREE.MeshLambertMaterial({ color: 0xf2f8fd, vertexColors: true });
   disposableGeos.push(trunkGeo, foliageLowerGeo, foliageMidGeo, foliageTopGeo);
   disposableMats.push(trunkMat, foliageMat, foliageSnowMat);
 
@@ -1012,7 +1227,7 @@ export function buildTuxOutpostMap(textures: TextureLibrary, shadowsEnabled: boo
   instSnowTop.castShadow = shadowsEnabled;
 
   const dummy = new THREE.Object3D();
-  const pinePalette = [new THREE.Color(0x1f4331), new THREE.Color(0x28523d), new THREE.Color(0x1b3a2c), new THREE.Color(0x2d5943)];
+  const pinePalette = [new THREE.Color(0x214734), new THREE.Color(0x2a5741), new THREE.Color(0x1b3c2d), new THREE.Color(0x315f48)];
   for (let i = 0; i < treeCount; i++) {
     const t = treePositions[i];
     dummy.position.set(t.x, t.y - 0.15, t.z);
@@ -1025,7 +1240,7 @@ export function buildTuxOutpostMap(textures: TextureLibrary, shadowsEnabled: boo
     instSnowTop.setMatrixAt(i, dummy.matrix);
     const tint = pinePalette[i % pinePalette.length];
     instFoliage.setColorAt(i, tint);
-    instFoliageMid.setColorAt(i, tint.clone().multiplyScalar(1.12));
+    instFoliageMid.setColorAt(i, tint.clone().multiplyScalar(1.14));
   }
   instTrunk.instanceMatrix.needsUpdate = true;
   instFoliage.instanceMatrix.needsUpdate = true;
@@ -1035,19 +1250,19 @@ export function buildTuxOutpostMap(textures: TextureLibrary, shadowsEnabled: boo
   if (instFoliageMid.instanceColor) instFoliageMid.instanceColor.needsUpdate = true;
   root.add(instTrunk, instFoliage, instFoliageMid, instSnowTop);
 
-  // Build 1 instanced mesh for weathered boulders with natural granite color variance
-  const rockGeo = new THREE.DodecahedronGeometry(1.0, 0);
-  const rockMat = new THREE.MeshLambertMaterial({ color: 0xffffff, flatShading: true });
+  // Build 1 instanced mesh for sculpted snow-capped granite alpine boulders
+  const rockGeo = buildCraggyBoulderGeo('alpine');
+  const rockMat = new THREE.MeshLambertMaterial({ color: 0xffffff, vertexColors: true, flatShading: true });
   disposableGeos.push(rockGeo);
   disposableMats.push(rockMat);
   const instRocks = new THREE.InstancedMesh(rockGeo, rockMat, rockPositions.length);
   instRocks.castShadow = shadowsEnabled;
   instRocks.receiveShadow = true;
-  const rockPalette = [new THREE.Color(0x697685), new THREE.Color(0x7c8a98), new THREE.Color(0x5b6775)];
+  const rockPalette = [new THREE.Color(0xdde4ec), new THREE.Color(0xedf2f7), new THREE.Color(0xcad5e0)];
   for (let i = 0; i < rockPositions.length; i++) {
     const r = rockPositions[i];
-    dummy.position.set(r.x, r.y + r.sy * 0.3, r.z);
-    dummy.rotation.set(0.15, r.rot, 0.1);
+    dummy.position.set(r.x, r.y + r.sy * 0.28, r.z);
+    dummy.rotation.set(0.08, r.rot, 0.06);
     dummy.scale.set(r.sx, r.sy, r.sz);
     dummy.updateMatrix();
     instRocks.setMatrixAt(i, dummy.matrix);
@@ -1056,6 +1271,44 @@ export function buildTuxOutpostMap(textures: TextureLibrary, shadowsEnabled: boo
   instRocks.instanceMatrix.needsUpdate = true;
   if (instRocks.instanceColor) instRocks.instanceColor.needsUpdate = true;
   root.add(instRocks);
+
+  // Single-draw-call instanced alpine snow-dusted ground scrub & frost stones (purely visual ground richness!)
+  const clutterGeo = buildGroundClutterGeo();
+  const clutterMat = new THREE.MeshLambertMaterial({ color: 0xffffff, flatShading: true });
+  disposableGeos.push(clutterGeo);
+  disposableMats.push(clutterMat);
+  const clutterSpots: Array<{ x: number; y: number; z: number; s: number; rot: number; col: number }> = [];
+  const clutterColors = [0x3c5848, 0x4f685a, 0x8ea0b2, 0xc8daea];
+  for (let attempt = 0; attempt < 340 && clutterSpots.length < 130; attempt++) {
+    const x = (rand() * 2 - 1) * (PLAYABLE_BOUND - 6);
+    const z = (rand() * 2 - 1) * (PLAYABLE_BOUND - 6);
+    if (!isClearOfStructures(x, z, 0.2)) continue;
+    const y = getTerrainHeight(x, z);
+    if (y < -0.2) continue;
+    clutterSpots.push({
+      x,
+      y,
+      z,
+      s: 0.55 + rand() * 0.9,
+      rot: rand() * Math.PI * 2,
+      col: clutterColors[attempt % clutterColors.length],
+    });
+  }
+  const instClutter = new THREE.InstancedMesh(clutterGeo, clutterMat, clutterSpots.length);
+  instClutter.receiveShadow = true;
+  const cTmp = new THREE.Color();
+  for (let i = 0; i < clutterSpots.length; i++) {
+    const cl = clutterSpots[i];
+    dummy.position.set(cl.x, cl.y - 0.05, cl.z);
+    dummy.rotation.set(0, cl.rot, 0);
+    dummy.scale.set(cl.s * 1.1, cl.s * 0.72, cl.s * 1.1);
+    dummy.updateMatrix();
+    instClutter.setMatrixAt(i, dummy.matrix);
+    instClutter.setColorAt(i, cTmp.setHex(cl.col));
+  }
+  instClutter.instanceMatrix.needsUpdate = true;
+  if (instClutter.instanceColor) instClutter.instanceColor.needsUpdate = true;
+  root.add(instClutter);
 
   // =========================================================================
   // CAPTURE POINT FLAGPOLES (A - E)
@@ -1346,6 +1599,7 @@ export function buildTuxOutpostMap(textures: TextureLibrary, shadowsEnabled: boo
     instFoliageMid.dispose();
     instSnowTop.dispose();
     instRocks.dispose();
+    instClutter.dispose();
     for (const g of disposableGeos) g.dispose();
     for (const m of disposableMats) m.dispose();
   };

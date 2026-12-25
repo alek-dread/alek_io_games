@@ -219,22 +219,22 @@ export const VEHICLE_SPECS: Record<VehicleType, VehicleSpec> = {
 };
 
 /**
- * Pure-JS procedural military vehicle surface textures (zero DOM Canvas dependency — works identically
- * in WebGL and Node Vitest!).
+ * Pure-JS procedural 128×128 military vehicle surface albedo & bump textures (zero DOM Canvas dependency —
+ * works identically in WebGL and Node Vitest!).
  */
 function makeVehicleDataTexture(
-  kind: 'rha_desert' | 'rha_olive' | 'era_tile' | 'track_tread' | 'louver',
-  size = 64
+  kind: 'rha_desert' | 'rha_olive' | 'era_tile' | 'track_tread' | 'louver' | 'rha_bump' | 'era_bump' | 'track_bump',
+  size = 128
 ): THREE.DataTexture {
   const data = new Uint8Array(size * size * 4);
   let seed =
-    kind === 'rha_desert'
+    kind === 'rha_desert' || kind === 'rha_bump'
       ? 1901
       : kind === 'rha_olive'
         ? 2803
-        : kind === 'era_tile'
+        : kind === 'era_tile' || kind === 'era_bump'
           ? 3709
-          : kind === 'track_tread'
+          : kind === 'track_tread' || kind === 'track_bump'
             ? 4603
             : 5507;
 
@@ -243,56 +243,109 @@ function makeVehicleDataTexture(
     return (seed >>> 24) / 255;
   };
 
+  const panelStep = Math.max(32, size >> 1);
+  const eraStep = Math.max(16, size >> 2);
+
   for (let y = 0; y < size; y++) {
     for (let x = 0; x < size; x++) {
       let r = 128;
       let g = 128;
       let b = 128;
-      const n = (rand() - 0.5) * 12;
+      const n = (rand() - 0.5) * 11;
+      const px = x % panelStep;
+      const py = y % panelStep;
 
       if (kind === 'rha_desert') {
-        // CARC desert sand-tan RHA armor with subtle mottled arid camo, weld seams & bolt dots
         const blotch =
-          Math.sin(x * 0.12 + Math.cos(y * 0.1) * 1.9) * 10 +
-          Math.cos((x - y) * 0.09) * 7;
-        const seam = x % 32 === 0 || y % 32 === 0 ? -24 : x % 32 === 1 || y % 32 === 1 ? 10 : 0;
+          Math.sin(x * 0.065 + Math.cos(y * 0.055) * 2.1) * 11 +
+          Math.cos((x - y) * 0.048) * 7;
+        const seam =
+          px === 0 || py === 0
+            ? -32
+            : px === 1 || py === 1
+              ? 14
+              : px === panelStep - 1 || py === panelStep - 1
+                ? -14
+                : 0;
         const bolt =
-          (x % 32 === 4 || x % 32 === 28) && (y % 32 === 4 || y % 32 === 28) ? -28 : 0;
-        const grime = Math.sin(x * 0.35) * (y > size * 0.65 ? -8 : 0);
-        r = 194 + blotch + seam + bolt + grime + n;
-        g = 171 + blotch * 0.85 + seam + bolt + grime + n * 0.9;
-        b = 132 + blotch * 0.6 + seam + bolt + grime + n * 0.8;
+          (px === 5 || px === panelStep - 5 || px === 6 || px === panelStep - 6) &&
+          (py === 5 || py === panelStep - 5 || py === 6 || py === panelStep - 6)
+            ? -30
+            : 0;
+        const grime = Math.sin(x * 0.22) * (y > size * 0.65 ? -10 : 0);
+        const edgeWear = (px === 2 || py === 2) && rand() > 0.72 ? 20 : 0;
+        r = 194 + blotch + seam + bolt + grime + edgeWear + n;
+        g = 171 + blotch * 0.85 + seam + bolt + grime + edgeWear * 0.9 + n * 0.9;
+        b = 132 + blotch * 0.6 + seam + bolt + grime + edgeWear * 0.85 + n * 0.8;
       } else if (kind === 'rha_olive') {
-        // Modern Russian/NATO matte olive-drab RHA armor with subtle digital/forest camo & rivets
         const camo =
-          Math.sin(x * 0.11 + y * 0.08) + Math.cos(x * 0.07 - y * 0.14) > 0.45 ? -16 : 6;
-        const seam = x % 32 === 0 || y % 32 === 0 ? -22 : x % 32 === 1 || y % 32 === 1 ? 8 : 0;
-        const rivet = (x % 16 === 3 || x % 16 === 13) && (y % 32 === 3 || y % 32 === 29) ? -20 : 0;
-        r = 104 + camo * 0.85 + seam + rivet + n * 0.8;
-        g = 118 + camo + seam + rivet + n * 0.9;
-        b = 92 + camo * 0.7 + seam + rivet + n * 0.8;
+          Math.sin(x * 0.06 + y * 0.045) + Math.cos(x * 0.04 - y * 0.075) > 0.42 ? -17 : 6;
+        const seam = px === 0 || py === 0 ? -28 : px === 1 || py === 1 ? 12 : 0;
+        const rivet =
+          (x % (panelStep >> 1) === 4 || x % (panelStep >> 1) === (panelStep >> 1) - 4) &&
+          (py === 4 || py === panelStep - 4)
+            ? -26
+            : 0;
+        const wear = (px === 2 || py === 2) && rand() > 0.75 ? 18 : 0;
+        r = 104 + camo * 0.85 + seam + rivet + wear + n * 0.8;
+        g = 118 + camo + seam + rivet + wear + n * 0.9;
+        b = 92 + camo * 0.7 + seam + rivet + wear + n * 0.8;
+      } else if (kind === 'rha_bump') {
+        const seam = px === 0 || py === 0 ? -95 : px === 1 || py === 1 ? 38 : 0;
+        const bolt =
+          (px === 5 || px === panelStep - 5) && (py === 5 || py === panelStep - 5) ? 75 : 0;
+        const v = 128 + seam + bolt + n * 1.4;
+        r = g = b = v;
       } else if (kind === 'era_tile') {
-        // Relikt / Kontakt-5 modular ERA bricks with crisp recessed tile borders & mounting studs
-        const bx = x % 16;
-        const by = y % 16;
-        const border = bx === 0 || by === 0 ? -36 : bx === 1 || by === 1 ? 14 : bx === 15 || by === 15 ? -18 : 0;
-        const stud = (bx === 3 || bx === 12) && (by === 3 || by === 12) ? -22 : 0;
-        r = 148 + border + stud + n * 0.75;
-        g = 138 + border + stud + n * 0.75;
-        b = 110 + border * 0.8 + stud + n * 0.7;
+        const bx = x % eraStep;
+        const by = y % eraStep;
+        const border =
+          bx === 0 || by === 0
+            ? -44
+            : bx === 1 || by === 1
+              ? 18
+              : bx === eraStep - 1 || by === eraStep - 1
+                ? -22
+                : 0;
+        const stud =
+          (bx === 4 || bx === eraStep - 4) && (by === 4 || by === eraStep - 4) ? -28 : 0;
+        const centerPlate = bx > 5 && bx < eraStep - 5 && by > 5 && by < eraStep - 5 ? 6 : 0;
+        r = 148 + border + stud + centerPlate + n * 0.75;
+        g = 138 + border + stud + centerPlate + n * 0.75;
+        b = 110 + border * 0.8 + stud + centerPlate * 0.8 + n * 0.7;
+      } else if (kind === 'era_bump') {
+        const bx = x % eraStep;
+        const by = y % eraStep;
+        const border =
+          bx === 0 || by === 0
+            ? -110
+            : bx === 1 || by === 1
+              ? 45
+              : bx === eraStep - 1 || by === eraStep - 1
+                ? -45
+                : 10;
+        const stud = (bx === 4 || bx === eraStep - 4) && (by === 4 || by === eraStep - 4) ? 80 : 0;
+        const v = 128 + border + stud + n;
+        r = g = b = v;
       } else if (kind === 'track_tread') {
-        // Armored caterpillar track grouser ribs & rubber road-pad blocks
-        const rib = y % 8 < 2 ? 22 : y % 8 === 2 ? -18 : 0;
-        const centerGuide = Math.abs(x - size * 0.5) < 4 ? 14 : 0;
-        const padGap = Math.abs(x - size * 0.25) < 2 || Math.abs(x - size * 0.75) < 2 ? -12 : 0;
+        const ty = y % 12;
+        const rib = ty < 3 ? 28 : ty === 3 ? -22 : 0;
+        const centerGuide = Math.abs(x - size * 0.5) < 6 ? 18 : 0;
+        const padGap = Math.abs(x - size * 0.25) < 3 || Math.abs(x - size * 0.75) < 3 ? -16 : 0;
         const v = 38 + rib + centerGuide + padGap + n * 0.5;
         r = v * 1.04;
         g = v * 1.0;
         b = v * 0.96;
+      } else if (kind === 'track_bump') {
+        const ty = y % 12;
+        const rib = ty < 3 ? 95 : ty === 3 ? -75 : -10;
+        const centerGuide = Math.abs(x - size * 0.5) < 6 ? 45 : 0;
+        const v = 128 + rib + centerGuide + n;
+        r = g = b = v;
       } else {
-        // Recessed engine radiator cooling louvers
-        const slat = y % 6 < 2 ? -28 : y % 6 === 2 ? 18 : 4;
-        const frame = x < 3 || x > size - 4 ? 16 : 0;
+        const ly = y % 8;
+        const slat = ly < 3 ? -34 : ly === 3 ? 22 : 5;
+        const frame = x < 4 || x > size - 5 ? 18 : 0;
         const v = 46 + slat + frame + n * 0.4;
         r = v * 0.96;
         g = v * 1.0;
@@ -310,19 +363,42 @@ function makeVehicleDataTexture(
   const tex = new THREE.DataTexture(data, size, size, THREE.RGBAFormat);
   tex.wrapS = THREE.RepeatWrapping;
   tex.wrapT = THREE.RepeatWrapping;
-  tex.repeat.set(kind === 'track_tread' ? 1 : 2, kind === 'track_tread' ? 6 : 2);
+  const isTrack = kind === 'track_tread' || kind === 'track_bump';
+  tex.repeat.set(isTrack ? 1 : 2, isTrack ? 6 : 2);
+  tex.needsUpdate = true;
+  return tex;
+}
+
+function makeVehicleShadowFallbackTex(): THREE.DataTexture {
+  const size = 32;
+  const data = new Uint8Array(size * size * 4);
+  const half = size * 0.5;
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      const dx = Math.abs(x + 0.5 - half) / half;
+      const dy = Math.abs(y + 0.5 - half) / half;
+      const boxDist = Math.hypot(Math.max(0, dx - 0.35) / 0.65, Math.max(0, dy - 0.35) / 0.65);
+      const a = Math.pow(Math.max(0, 1 - boxDist), 1.65) * 168;
+      const idx = (y * size + x) * 4;
+      data[idx] = 8;
+      data[idx + 1] = 12;
+      data[idx + 2] = 18;
+      data[idx + 3] = Math.round(a);
+    }
+  }
+  const tex = new THREE.DataTexture(data, size, size, THREE.RGBAFormat);
   tex.needsUpdate = true;
   return tex;
 }
 
 export interface VehicleAssetCache {
-  hullMat: THREE.MeshLambertMaterial;
-  hullDesertMat: THREE.MeshLambertMaterial;
-  hullAccentMat: THREE.MeshLambertMaterial;
-  eraMat: THREE.MeshLambertMaterial;
-  rubberMat: THREE.MeshLambertMaterial;
-  trackMat: THREE.MeshLambertMaterial;
-  louverMat: THREE.MeshLambertMaterial;
+  hullMat: THREE.MeshPhongMaterial;
+  hullDesertMat: THREE.MeshPhongMaterial;
+  hullAccentMat: THREE.MeshPhongMaterial;
+  eraMat: THREE.MeshPhongMaterial;
+  rubberMat: THREE.MeshPhongMaterial;
+  trackMat: THREE.MeshPhongMaterial;
+  louverMat: THREE.MeshPhongMaterial;
   rimMat: THREE.MeshPhongMaterial;
   steelDarkMat: THREE.MeshPhongMaterial;
   steelBrightMat: THREE.MeshPhongMaterial;
@@ -339,12 +415,13 @@ export interface VehicleAssetCache {
   hazardMat: THREE.MeshLambertMaterial;
   crateMat: THREE.MeshLambertMaterial;
   woodLogMat: THREE.MeshLambertMaterial;
-  jerrycanMat: THREE.MeshLambertMaterial;
+  jerrycanMat: THREE.MeshPhongMaterial;
   missileTipMat: THREE.MeshLambertMaterial;
-  stripeBlueMat: THREE.MeshLambertMaterial;
-  stripeRedMat: THREE.MeshLambertMaterial;
-  stripeNeutralMat: THREE.MeshLambertMaterial;
+  stripeBlueMat: THREE.MeshPhongMaterial;
+  stripeRedMat: THREE.MeshPhongMaterial;
+  stripeNeutralMat: THREE.MeshPhongMaterial;
   muzzleFlashMat: THREE.MeshBasicMaterial;
+  contactShadowMat: THREE.MeshBasicMaterial;
   // Destruction & scorched wreck shared materials
   wreckCharMat: THREE.MeshLambertMaterial;
   wreckRustMat: THREE.MeshLambertMaterial;
@@ -358,25 +435,79 @@ export interface VehicleAssetCache {
 }
 
 export function createVehicleAssetCache(textures: TextureLibrary): VehicleAssetCache {
-  const desertTex = makeVehicleDataTexture('rha_desert', 64);
-  const oliveTex = makeVehicleDataTexture('rha_olive', 64);
-  const eraTex = makeVehicleDataTexture('era_tile', 64);
-  const trackTex = makeVehicleDataTexture('track_tread', 64);
-  const louverTex = makeVehicleDataTexture('louver', 64);
-  const disposableTexs: THREE.Texture[] = [desertTex, oliveTex, eraTex, trackTex, louverTex];
+  const desertTex = makeVehicleDataTexture('rha_desert', 128);
+  const oliveTex = makeVehicleDataTexture('rha_olive', 128);
+  const eraTex = makeVehicleDataTexture('era_tile', 128);
+  const trackTex = makeVehicleDataTexture('track_tread', 128);
+  const louverTex = makeVehicleDataTexture('louver', 128);
+  const rhaBump = makeVehicleDataTexture('rha_bump', 128);
+  const eraBump = makeVehicleDataTexture('era_bump', 128);
+  const trackBump = makeVehicleDataTexture('track_bump', 128);
+  const shadowTex = makeVehicleShadowFallbackTex();
+  const disposableTexs: THREE.Texture[] = [
+    desertTex,
+    oliveTex,
+    eraTex,
+    trackTex,
+    louverTex,
+    rhaBump,
+    eraBump,
+    trackBump,
+    shadowTex,
+  ];
 
-  const hullMat = new THREE.MeshLambertMaterial({ map: oliveTex, color: 0xbfc8b5 });
-  const hullDesertMat = new THREE.MeshLambertMaterial({ map: desertTex, color: 0xe6d9bf });
-  const hullAccentMat = new THREE.MeshLambertMaterial({ map: textures.armorPlate, color: 0x454f59 });
-  const eraMat = new THREE.MeshLambertMaterial({ map: eraTex, color: 0xd0c6ae });
-  const rubberMat = new THREE.MeshLambertMaterial({ color: 0x20242a });
-  const trackMat = new THREE.MeshLambertMaterial({ map: trackTex, color: 0x858b94 });
-  const louverMat = new THREE.MeshLambertMaterial({ map: louverTex, color: 0x8e98a4 });
+  const hullMat = new THREE.MeshPhongMaterial({
+    map: oliveTex,
+    bumpMap: rhaBump,
+    bumpScale: 0.025,
+    color: 0xc2ccb8,
+    specular: 0x455240,
+    shininess: 22,
+  });
+  const hullDesertMat = new THREE.MeshPhongMaterial({
+    map: desertTex,
+    bumpMap: rhaBump,
+    bumpScale: 0.026,
+    color: 0xe8dcc2,
+    specular: 0x5c4f3d,
+    shininess: 20,
+  });
+  const hullAccentMat = new THREE.MeshPhongMaterial({
+    map: textures.armorPlate,
+    bumpMap: textures.bumpArmor ?? rhaBump,
+    bumpScale: 0.022,
+    color: 0x4a5560,
+    specular: 0x627385,
+    shininess: 36,
+  });
+  const eraMat = new THREE.MeshPhongMaterial({
+    map: eraTex,
+    bumpMap: eraBump,
+    bumpScale: 0.032,
+    color: 0xd4cab2,
+    specular: 0x585040,
+    shininess: 24,
+  });
+  const rubberMat = new THREE.MeshPhongMaterial({ color: 0x1e2228, specular: 0x353c46, shininess: 14 });
+  const trackMat = new THREE.MeshPhongMaterial({
+    map: trackTex,
+    bumpMap: trackBump,
+    bumpScale: 0.035,
+    color: 0x8b929c,
+    specular: 0x6b7480,
+    shininess: 32,
+  });
+  const louverMat = new THREE.MeshPhongMaterial({
+    map: louverTex,
+    color: 0x8e98a4,
+    specular: 0x54606e,
+    shininess: 38,
+  });
   const rimMat = new THREE.MeshPhongMaterial({ color: 0x62707d, specular: 0xdbeafe, shininess: 78 });
-  const steelDarkMat = new THREE.MeshPhongMaterial({ color: 0x2b323b, specular: 0x94a3b8, shininess: 68 });
-  const steelBrightMat = new THREE.MeshPhongMaterial({ color: 0x8c9aa8, specular: 0xf8fafc, shininess: 115 });
-  const brassMat = new THREE.MeshPhongMaterial({ color: 0xdca836, specular: 0xfff5c0, shininess: 105 });
-  const glassMat = new THREE.MeshPhongMaterial({ color: 0x0e2a44, specular: 0xbae6fd, shininess: 135 });
+  const steelDarkMat = new THREE.MeshPhongMaterial({ color: 0x2b323b, specular: 0x94a3b8, shininess: 72 });
+  const steelBrightMat = new THREE.MeshPhongMaterial({ color: 0x8c9aa8, specular: 0xf8fafc, shininess: 120 });
+  const brassMat = new THREE.MeshPhongMaterial({ color: 0xdca836, specular: 0xfff5c0, shininess: 108 });
+  const glassMat = new THREE.MeshPhongMaterial({ color: 0x0e2a44, specular: 0xbae6fd, shininess: 140 });
   const ballisticGlassMat = new THREE.MeshPhongMaterial({
     color: 0x1e4d6b,
     specular: 0xe0f2fe,
@@ -395,11 +526,11 @@ export function createVehicleAssetCache(textures: TextureLibrary): VehicleAssetC
   const hazardMat = new THREE.MeshLambertMaterial({ map: textures.hazardStripe });
   const crateMat = new THREE.MeshLambertMaterial({ map: textures.woodCrate });
   const woodLogMat = new THREE.MeshLambertMaterial({ map: textures.gunWood, color: 0x8b6748 });
-  const jerrycanMat = new THREE.MeshLambertMaterial({ color: 0xb91c1c });
+  const jerrycanMat = new THREE.MeshPhongMaterial({ color: 0xb91c1c, specular: 0xff8c8c, shininess: 42 });
   const missileTipMat = new THREE.MeshLambertMaterial({ color: 0xea580c });
-  const stripeBlueMat = new THREE.MeshLambertMaterial({ color: 0x0ea5e9 });
-  const stripeRedMat = new THREE.MeshLambertMaterial({ color: 0xef4444 });
-  const stripeNeutralMat = new THREE.MeshLambertMaterial({ color: 0xeab308 });
+  const stripeBlueMat = new THREE.MeshPhongMaterial({ color: 0x0ea5e9, specular: 0x7dd3fc, shininess: 40 });
+  const stripeRedMat = new THREE.MeshPhongMaterial({ color: 0xef4444, specular: 0xfca5a5, shininess: 40 });
+  const stripeNeutralMat = new THREE.MeshPhongMaterial({ color: 0xeab308, specular: 0xfef08a, shininess: 40 });
   const muzzleFlashMat = new THREE.MeshBasicMaterial({
     map: textures.muzzleFlash,
     color: 0xffdf7a,
@@ -408,6 +539,14 @@ export function createVehicleAssetCache(textures: TextureLibrary): VehicleAssetC
     blending: THREE.AdditiveBlending,
     depthWrite: false,
     side: THREE.DoubleSide,
+  });
+  const contactShadowMat = new THREE.MeshBasicMaterial({
+    map: shadowTex,
+    transparent: true,
+    opacity: 0.65,
+    depthWrite: false,
+    polygonOffset: true,
+    polygonOffsetFactor: -1,
   });
 
   const wreckCharMat = new THREE.MeshLambertMaterial({ map: textures.armorPlate, color: 0x1e2126 });
@@ -450,6 +589,7 @@ export function createVehicleAssetCache(textures: TextureLibrary): VehicleAssetC
     stripeRedMat,
     stripeNeutralMat,
     muzzleFlashMat,
+    contactShadowMat,
     wreckCharMat,
     wreckRustMat,
     wreckEmberMat,
@@ -485,6 +625,7 @@ export function createVehicleAssetCache(textures: TextureLibrary): VehicleAssetC
     stripeRedMat,
     stripeNeutralMat,
     muzzleFlashMat,
+    contactShadowMat,
     wreckCharMat,
     wreckRustMat,
     wreckEmberMat,
@@ -1073,6 +1214,16 @@ export class MilitaryVehicle {
     else if (this.type === 'ifv') this.buildIfvMesh(castShadow);
     else this.buildBuggyMesh(castShadow);
 
+    // Soft undercarriage ambient-occlusion contact shadow (grounds vehicle on all quality presets!)
+    const shadowGeo = new THREE.PlaneGeometry(this.spec.halfW * 2.48, this.spec.halfL * 2.38);
+    shadowGeo.rotateX(-Math.PI / 2);
+    cache.disposableGeos.push(shadowGeo);
+    const contactShadow = new THREE.Mesh(shadowGeo, cache.contactShadowMat);
+    contactShadow.position.set(0, 0.045, 0);
+    contactShadow.renderOrder = 1;
+    contactShadow.raycast = () => {};
+    this.hullGroup.add(contactShadow);
+
     this.setVisualTeam(this.team);
     this.updateLightsVisual();
   }
@@ -1228,14 +1379,22 @@ export class MilitaryVehicle {
       hb.addBox(c.eraMat, 0.53, 0.16, 0.72, gx, 1.34, -2.86, -0.36, 0, 0);
       hb.addBox(c.eraMat, 0.53, 0.14, 0.55, gx, 1.14, -3.32, -0.36, 0, 0);
     }
-    // Lower front glacis armored dozer/mine-blade lip + V-wave splash breaker + tow shackles & draped tow cable
+    // Lower front glacis armored dozer/mine-blade lip + spare track links + V-wave splash breaker + tow shackles & draped tow cable
     hb.addBox(c.hullAccentMat, 3.05, 0.22, 0.16, 0, 0.62, -3.44, 0.55, 0, 0);
+    for (const tx of [-0.62, 0, 0.62]) {
+      hb.addBox(c.trackMat, 0.42, 0.09, 0.24, tx, 0.84, -3.52, 0.55, 0, 0); // spare track link cleats
+    }
     hb.addBox(c.steelDarkMat, 1.85, 0.08, 0.08, 0, 1.44, -2.54, 0, 0, 0);
     for (const sx of [-1.08, 1.08]) {
       hb.addBox(c.steelDarkMat, 0.22, 0.2, 0.38, sx, 0.88, -3.64);
       hb.addCyl(c.steelBrightMat, 0.04, 0.04, 0.28, 6, sx, 0.88, -3.78, 0, 0, Math.PI / 2);
     }
     hb.addCyl(c.steelBrightMat, 0.032, 0.032, 2.24, 6, 0, 0.82, -3.66, 0, 0, Math.PI / 2); // braided front tow cable
+    // Upper rear fender stowage toolboxes & spare oil canisters
+    for (const side of [-1, 1] as const) {
+      hb.addBox(c.hullAccentMat, 0.42, 0.26, 1.15, side * 1.66, 1.37, 0.42);
+      hb.addBox(c.hullMat, 0.36, 0.22, 0.92, side * 1.66, 1.35, -1.15);
+    }
 
     // Recessed Driver Centerline Hatch + Triple Emerald Vision Periscope Block
     hb.addBox(c.hullAccentMat, 0.82, 0.14, 0.52, 0, 1.59, -2.02);
@@ -1343,9 +1502,16 @@ export class MilitaryVehicle {
       // Roof ERA anti-top-attack tiles
       tb.addBox(c.eraMat, 0.84, 0.12, 1.05, side * 0.62, 0.79, -0.52, -0.08, side * -0.22, 0);
     }
-    // Rear Bustle Blowout Ammunition Box + Side Stowage Rails + Hanging Anti-RPG Chain/Net Skirt!
+    // Rear Bustle Blowout Ammunition Box + Side Stowage Rails + Snorkel Tube + Rolled Camo Tarp + Chain Net!
     tb.addBox(c.hullAccentMat, 2.16, 0.56, 0.96, 0, 0.4, 1.84);
     tb.addBox(c.eraMat, 2.02, 0.08, 0.82, 0, 0.71, 1.84); // blowout roof panels
+    // Deep-wading snorkel tube strapped across rear bustle + rolled desert tarp + steel turret lifting eyes
+    tb.addCyl(c.hullMat, 0.11, 0.11, 1.92, 10, 0, 0.52, 2.4, 0, 0, Math.PI / 2);
+    tb.addCyl(c.hullDesertMat, 0.125, 0.125, 1.54, 8, 0, 0.8, 2.18, 0, 0, Math.PI / 2);
+    for (const side of [-1, 1] as const) {
+      tb.addCyl(c.steelBrightMat, 0.055, 0.055, 0.08, 8, side * 1.16, 0.74, -0.45, 0, 0, Math.PI / 2); // turret lifting eye
+      tb.addBox(c.steelDarkMat, 0.05, 0.18, 0.78, side * 1.12, 0.58, 1.82); // bustle rail frame
+    }
     // Hanging vertical anti-RPG steel chain bars beneath turret rear & sides
     for (let k = -6; k <= 6; k++) {
       tb.addBox(c.steelDarkMat, 0.035, 0.28, 0.035, k * 0.16, 0.04, 2.28);
@@ -1391,9 +1557,24 @@ export class MilitaryVehicle {
     tb.addBox(c.steelDarkMat, 0.34, 0.26, 0.38, -0.46, 1.12, 0.46);
     tb.addBox(c.opticAmberMat, 0.24, 0.1, 0.05, -0.46, 1.13, 0.26);
 
-    // Commander Cupola + UDP T05BV-1 12.7mm Kord Remote Weapon Station (right turret roof!)
+    // Commander Cupola + 6 Armored Vision Periscope Blocks + UDP T05BV-1 12.7mm Kord Remote Weapon Station!
     tb.addCyl(c.hullAccentMat, 0.44, 0.48, 0.24, 12, 0.62, 0.86, 0.34);
     tb.addCyl(c.steelDarkMat, 0.4, 0.4, 0.07, 12, 0.62, 1.0, 0.34);
+    for (let p = 0; p < 6; p++) {
+      const pa = (p / 6) * Math.PI * 2;
+      tb.addBox(
+        c.opticLensMat,
+        0.1,
+        0.055,
+        0.04,
+        0.62 + Math.sin(pa) * 0.44,
+        0.88,
+        0.34 + Math.cos(pa) * 0.44,
+        0,
+        pa,
+        0
+      );
+    }
     // Kord 12.7mm RWS cradle, receiver, ammo box & heavy barrel
     tb.addBox(c.steelDarkMat, 0.26, 0.22, 0.28, 0.62, 1.12, 0.24);
     tb.addBox(c.steelDarkMat, 0.14, 0.16, 0.66, 0.62, 1.24, 0.02);
@@ -1479,12 +1660,20 @@ export class MilitaryVehicle {
         hb.addCyl(c.steelDarkMat, 0.09, 0.11, 0.12, 8, side * 1.54, 1.46, fz, 0, 0, Math.PI / 2);
         hb.addBox(c.glassMat, 0.06, 0.12, 0.26, side * 1.51, 1.62, fz);
       }
-      // Side stowage pannier box + pioneer shovel/tow-bar + side armored exhaust manifold with heat shield
+      // Side stowage pannier box + pioneer shovel/tow-cable + armored exhaust manifold + fender mirror stalk
       hb.addBox(c.hullAccentMat, 0.24, 0.34, 1.45, side * 1.55, 1.48, 1.92);
+      hb.addCyl(c.woodLogMat, 0.028, 0.028, 1.25, 6, side * 1.56, 1.62, 0.45, Math.PI / 2); // pioneer shovel handle
+      hb.addBox(c.steelBrightMat, 0.04, 0.16, 0.22, side * 1.57, 1.62, -0.22); // shovel blade
       hb.addCyl(c.steelDarkMat, 0.085, 0.085, 1.62, 8, side * 1.44, 1.68, 1.85, Math.PI / 2);
       hb.addBox(c.louverMat, 0.14, 0.18, 1.42, side * 1.52, 1.68, 1.85);
-      // Headlight brush guards on front prow corners
+      // Armored rearview mirror stalk & brush guards on front prow corners
+      hb.addBox(c.steelDarkMat, 0.12, 0.24, 0.08, side * 1.48, 1.56, -2.55);
       hb.addBox(c.steelDarkMat, 0.4, 0.24, 0.2, side * 1.06, 1.24, -3.22);
+    }
+    // Roof troop escape hatches + armored boarding grab rails on rear deck
+    for (const hx of [-0.58, 0.58]) {
+      hb.addBox(c.hullAccentMat, 0.72, 0.08, 0.66, hx, 1.79, 1.08);
+      hb.addBox(c.steelBrightMat, 0.26, 0.04, 0.04, hx, 1.85, 1.08);
     }
 
     // Folding Front Amphibious Trim Vane (волноотражательный щиток) + Twin Hydraulic Struts + Tow Hooks
@@ -1503,11 +1692,14 @@ export class MilitaryVehicle {
       hb.addBox(c.opticLensMat, 0.16, 0.08, 0.04, wx, 1.83, -2.14);
     }
 
-    // Rear Twin Armored Infantry Doors + Engine Intake Louvers + Shrouded Twin Amphibious Hydro-Jets!
+    // Rear Twin Armored Infantry Doors + Boarding Step + Engine Intake Louvers + Shrouded Twin Amphibious Hydro-Jets!
     hb.addBox(c.louverMat, 2.15, 0.1, 1.25, 0, 1.72, 2.08);
     hb.addBox(c.hullAccentMat, 1.06, 0.98, 0.14, -0.58, 1.16, 3.12);
     hb.addBox(c.hullAccentMat, 1.06, 0.98, 0.14, 0.58, 1.16, 3.12);
     hb.addBox(c.steelDarkMat, 0.12, 0.42, 0.16, 0, 1.18, 3.16); // door latch bar
+    hb.addBox(c.steelBrightMat, 1.12, 0.06, 0.18, 0, 0.62, 3.22); // rear troop boarding step
+    hb.addCyl(c.steelBrightMat, 0.025, 0.025, 0.68, 6, -1.16, 1.16, 3.18); // rear grab rail L
+    hb.addCyl(c.steelBrightMat, 0.025, 0.025, 0.68, 6, 1.16, 1.16, 3.18); // rear grab rail R
     for (const jx of [-0.88, 0.88]) {
       hb.addCyl(c.steelDarkMat, 0.24, 0.28, 0.44, 10, jx, 0.76, 3.18, Math.PI / 2);
       hb.addCyl(c.rubberMat, 0.17, 0.17, 0.46, 8, jx, 0.76, 3.2, Math.PI / 2);
@@ -1667,15 +1859,25 @@ export class MilitaryVehicle {
     hb.addBox(c.turnSignalMat, 0.18, 0.09, 0.08, -0.96, 1.24, -2.28);
     hb.addBox(c.turnSignalMat, 0.18, 0.09, 0.08, 0.96, 1.24, -2.28);
 
-    // Heavy-Duty Angled Tubular Front Brush Guard (кенгурятник) + Recovery Winch + Tow Shackles
+    // Heavy-Duty Angled Tubular Front Brush Guard + Recovery Winch + Rhino Anti-IED Sensor Boom + Tow Shackles
     hb.addBox(c.steelDarkMat, 2.38, 0.24, 0.24, 0, 0.78, -2.38);
     hb.addBox(c.steelDarkMat, 0.08, 0.56, 0.08, -0.78, 1.06, -2.44, -0.14, 0, 0);
     hb.addBox(c.steelDarkMat, 0.08, 0.56, 0.08, 0.78, 1.06, -2.44, -0.14, 0, 0);
     hb.addCyl(c.steelDarkMat, 0.045, 0.045, 2.18, 8, 0, 1.32, -2.46, 0, 0, Math.PI / 2);
     hb.addCyl(c.steelDarkMat, 0.04, 0.04, 1.56, 8, 0, 1.08, -2.46, 0, 0, Math.PI / 2);
     hb.addCyl(c.steelBrightMat, 0.14, 0.14, 0.52, 10, 0, 0.88, -2.48, 0, 0, Math.PI / 2); // winch drum
+    // Authentic Iraq/Desert Storm HMMWV "Rhino" front anti-IED sensor boom & glowing thermal box
+    hb.addBox(c.steelDarkMat, 0.08, 0.08, 0.72, 0.56, 0.84, -2.76);
+    hb.addBox(c.hullAccentMat, 0.26, 0.22, 0.26, 0.56, 0.9, -3.14);
+    hb.addBox(c.opticAmberMat, 0.16, 0.08, 0.05, 0.56, 0.92, -3.27);
     hb.addBox(c.steelDarkMat, 0.16, 0.16, 0.26, -0.94, 0.82, -2.54);
     hb.addBox(c.steelDarkMat, 0.16, 0.16, 0.26, 0.94, 0.82, -2.54);
+
+    // Interior Crew Cab Silhouette visible through ballistic glass (dashboard, steering wheel, armored seats!)
+    hb.addBox(c.rubberMat, 1.88, 0.26, 0.42, 0, 1.38, -0.52); // dashboard console
+    hb.addCyl(c.steelDarkMat, 0.18, 0.18, 0.05, 10, -0.52, 1.48, -0.34, Math.PI * 0.35); // steering wheel
+    hb.addBox(c.hullAccentMat, 0.48, 0.52, 0.18, -0.52, 1.44, 0.04); // driver seatback
+    hb.addBox(c.hullAccentMat, 0.48, 0.52, 0.18, 0.52, 1.44, 0.04); // passenger seatback
 
     // Armored Crew Cab: Split Twin Ballistic Windshields + Armored Doors + Side Mirrors + Roof Deck!
     hb.addBox(c.hullDesertMat, 2.16, 0.12, 1.88, 0, 1.92, 0.18); // armored cab roof
@@ -1697,9 +1899,13 @@ export class MilitaryVehicle {
       hb.addBox(c.hullDesertMat, 0.14, 0.62, 0.22, side * 1.04, 1.64, 1.02);
       // Lower up-armored steel door plates (contrasting armor appliqué!)
       hb.addBox(c.eraMat, 0.12, 0.56, 1.72, side * 1.14, 1.12, 0.16);
-      // Ballistic glass door windows (front & rear doors)
+      // Ballistic glass door windows (front & rear doors) + heavy exterior door handles & hinges
       hb.addBox(c.glassMat, 0.1, 0.38, 0.68, side * 1.06, 1.64, -0.26);
       hb.addBox(c.glassMat, 0.1, 0.38, 0.64, side * 1.06, 1.64, 0.6);
+      hb.addBox(c.steelDarkMat, 0.08, 0.06, 0.16, side * 1.21, 1.32, -0.06); // front door handle
+      hb.addBox(c.steelDarkMat, 0.08, 0.06, 0.16, side * 1.21, 1.32, 0.84); // rear door handle
+      hb.addBox(c.steelBrightMat, 0.08, 0.08, 0.1, side * 1.18, 1.26, -0.68); // external door hinge
+      hb.addBox(c.steelBrightMat, 0.08, 0.08, 0.1, side * 1.18, 0.96, -0.68);
       // External side mirrors & tubular rock-slider step bars
       hb.addBox(c.steelDarkMat, 0.16, 0.24, 0.06, side * 1.24, 1.54, -0.76);
       hb.addCyl(c.steelDarkMat, 0.042, 0.042, 1.78, 6, side * 1.22, 0.62, 0.15, Math.PI / 2);
@@ -1723,10 +1929,12 @@ export class MilitaryVehicle {
     // Swing-arm spare off-road tire on rear tailgate
     hb.addCyl(c.rubberMat, 0.45, 0.45, 0.32, 12, 0.08, 1.32, 2.34, Math.PI / 2 - 0.18, 0, 0);
     hb.addCyl(c.hullDesertMat, 0.26, 0.26, 0.34, 10, 0.08, 1.32, 2.34, Math.PI / 2 - 0.18, 0, 0);
-    // NATO red fuel jerrycan & strapped wooden ammo box on rear deck
+    // NATO red fuel jerrycan, strapped wooden ammo box & rolled field tarp on rear slant deck
     hb.addBox(c.jerrycanMat, 0.28, 0.46, 0.4, -0.76, 1.56, 1.84);
     hb.addBox(c.crateMat, 0.64, 0.38, 0.48, 0.66, 1.52, 1.78);
+    hb.addCyl(c.hullMat, 0.12, 0.12, 1.32, 8, 0, 1.84, 1.22, 0, 0, Math.PI / 2); // rolled desert tarp
     hb.addBox(c.steelDarkMat, 2.32, 0.22, 0.2, 0, 0.78, 2.32); // rear steel bumper
+    hb.addBox(c.steelBrightMat, 0.56, 0.06, 0.16, 0, 0.78, 2.46); // rear step plate
 
     // Visible Heavy-Duty Double-Wishbone Coil-Over Suspension Struts & Portal Axles!
     for (const [sx, sz] of [
