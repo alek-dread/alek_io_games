@@ -528,7 +528,7 @@ export function buildIronTerrainMesh(desertTexture: THREE.Texture, segments = 12
 export function buildSkyAndMountains(): THREE.Group {
   const group = new THREE.Group();
 
-  const skyGeo = new THREE.SphereGeometry(430, 28, 16);
+  const skyGeo = new THREE.SphereGeometry(430, 18, 12);
   const skyMat = new THREE.ShaderMaterial({
     side: THREE.BackSide,
     depthWrite: false,
@@ -554,7 +554,9 @@ export function buildSkyAndMountains(): THREE.Group {
       uniform vec3 sunDir;
       varying vec3 vWorldDir;
       float hash(vec2 p) {
-        return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453);
+        vec3 p3 = fract(vec3(p.xyx) * 0.1031);
+        p3 += dot(p3, p3.yzx + 33.33);
+        return fract((p3.x + p3.y) * p3.z);
       }
       float vnoise(vec2 p) {
         vec2 i = floor(p);
@@ -570,28 +572,25 @@ export function buildSkyAndMountains(): THREE.Group {
         vec3 d = normalize(vWorldDir);
         float h = clamp(d.y, 0.0, 1.0);
         float sunAmt = max(dot(d, sunDir), 0.0);
+        float s2 = sunAmt * sunAmt;
+        float s4 = s2 * s2;
 
         vec3 sky = mix(horizonColor, midColor, smoothstep(0.0, 0.27, h));
         sky = mix(sky, topColor, smoothstep(0.22, 0.86, h));
-        // Soft atmospheric horizon scattering glow toward the sun
-        sky += vec3(0.95, 0.88, 0.78) * pow(sunAmt, 4.0) * (1.0 - smoothstep(0.0, 0.42, h)) * 0.24;
+        sky += vec3(0.95, 0.88, 0.78) * s4 * (1.0 - smoothstep(0.0, 0.42, h)) * 0.24;
 
-        if (d.y > 0.03) {
+        if (d.y > 0.04) {
           vec2 uv = d.xz / (d.y + 0.21) * 1.48;
           float n1 = vnoise(uv);
-          float n2 = vnoise(uv * 2.35 + vec2(4.1, 1.7));
-          float n3 = vnoise(uv * 5.2 - vec2(2.3, 6.4));
-          float fbm = n1 * 0.56 + n2 * 0.30 + n3 * 0.14;
-          float cloudMask = smoothstep(0.52, 0.80, fbm) * smoothstep(0.03, 0.20, d.y) * (1.0 - smoothstep(0.70, 0.96, d.y));
-          // Silver-lined backlit sunlit cumulus rim & cool alpine underside
+          float fbm = n1 * 0.64 + vnoise(uv * 2.45 + vec2(4.1, 1.7)) * 0.36;
+          float cloudMask = smoothstep(0.54, 0.81, fbm) * smoothstep(0.04, 0.22, d.y) * (1.0 - smoothstep(0.70, 0.96, d.y));
           float cloudLit = smoothstep(0.42, 0.86, n1 * 0.65 + sunAmt * 0.42);
-          vec3 cloudShadow = vec3(0.74, 0.83, 0.92);
-          vec3 cloudBright = mix(vec3(0.96, 0.98, 1.0), vec3(1.0, 0.96, 0.88), pow(sunAmt, 3.0));
-          vec3 cloudCol = mix(cloudShadow, cloudBright, cloudLit);
-          sky = mix(sky, cloudCol, cloudMask * 0.66);
+          vec3 cloudCol = mix(vec3(0.75, 0.84, 0.93), vec3(1.0, 0.98, 0.94), cloudLit);
+          sky = mix(sky, cloudCol, cloudMask * 0.64);
         }
 
-        sky += vec3(1.0, 0.94, 0.80) * pow(sunAmt, 28.0) * 0.52;
+        float s16 = s4 * s4 * s4 * s4;
+        sky += vec3(1.0, 0.94, 0.80) * (s16 * s4 * s4) * 0.52;
         sky += vec3(1.0, 0.98, 0.92) * smoothstep(0.9965, 0.9992, sunAmt) * 0.98;
         gl_FragColor = vec4(sky, 1.0);
       }
@@ -678,7 +677,7 @@ export function buildSkyAndMountains(): THREE.Group {
 export function buildDesertSkyAndMesas(): THREE.Group {
   const group = new THREE.Group();
 
-  const skyGeo = new THREE.SphereGeometry(560, 28, 16);
+  const skyGeo = new THREE.SphereGeometry(560, 18, 12);
   const skyMat = new THREE.ShaderMaterial({
     side: THREE.BackSide,
     depthWrite: false,
@@ -704,7 +703,9 @@ export function buildDesertSkyAndMesas(): THREE.Group {
       uniform vec3 sunDir;
       varying vec3 vWorldDir;
       float hash(vec2 p) {
-        return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453);
+        vec3 p3 = fract(vec3(p.xyx) * 0.1031);
+        p3 += dot(p3, p3.yzx + 33.33);
+        return fract((p3.x + p3.y) * p3.z);
       }
       float vnoise(vec2 p) {
         vec2 i = floor(p);
@@ -720,25 +721,25 @@ export function buildDesertSkyAndMesas(): THREE.Group {
         vec3 d = normalize(vWorldDir);
         float h = clamp(d.y, 0.0, 1.0);
         float sunAmt = max(dot(d, sunDir), 0.0);
+        float s2 = sunAmt * sunAmt;
+        float s4 = s2 * s2;
 
         vec3 sky = mix(horizonColor, midColor, smoothstep(0.0, 0.30, h));
         sky = mix(sky, topColor, smoothstep(0.25, 0.88, h));
-        // Warm golden-amber desert horizon dust scatter
-        sky += vec3(1.0, 0.78, 0.46) * pow(sunAmt, 3.2) * (1.0 - smoothstep(0.0, 0.44, h)) * 0.34;
+        sky += vec3(1.0, 0.78, 0.46) * (s2 * sunAmt) * (1.0 - smoothstep(0.0, 0.44, h)) * 0.34;
 
         if (d.y > 0.05) {
           vec2 uv = d.xz / (d.y + 0.24) * 1.25;
           float n1 = vnoise(uv);
-          float n2 = vnoise(uv * 2.4 + vec2(3.2, 1.4));
-          float n3 = vnoise(uv * 5.0 - vec2(1.8, 4.9));
-          float fbm = n1 * 0.58 + n2 * 0.28 + n3 * 0.14;
-          float cloud = smoothstep(0.58, 0.84, fbm) * smoothstep(0.05, 0.24, d.y) * (1.0 - smoothstep(0.65, 0.94, d.y));
+          float fbm = n1 * 0.65 + vnoise(uv * 2.45 + vec2(3.2, 1.4)) * 0.35;
+          float cloud = smoothstep(0.60, 0.85, fbm) * smoothstep(0.05, 0.24, d.y) * (1.0 - smoothstep(0.65, 0.94, d.y));
           float lit = smoothstep(0.38, 0.84, n1 * 0.6 + sunAmt * 0.45);
           vec3 cloudCol = mix(vec3(0.86, 0.78, 0.67), vec3(1.0, 0.95, 0.84), lit);
-          sky = mix(sky, cloudCol, cloud * 0.48);
+          sky = mix(sky, cloudCol, cloud * 0.46);
         }
 
-        sky += vec3(1.0, 0.84, 0.56) * pow(sunAmt, 20.0) * 0.68;
+        float s16 = s4 * s4 * s4 * s4;
+        sky += vec3(1.0, 0.84, 0.56) * (s16 * s4) * 0.65;
         sky += vec3(1.0, 0.96, 0.86) * smoothstep(0.996, 0.999, sunAmt) * 0.98;
         gl_FragColor = vec4(sky, 1.0);
       }

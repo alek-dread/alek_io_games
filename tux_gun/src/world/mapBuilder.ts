@@ -162,23 +162,22 @@ export function seededRand(seed: number): () => number {
 }
 
 /**
- * Sculpts an organic conifer bough tier with irregular drooping branch tips & inner-bough vertex AO
- * (same single InstancedMesh draw call as a plain cone, vastly richer 3D silhouette!).
+ * Sculpts an organic conifer bough tier with irregular drooping branch tips & inner-bough vertex AO.
+ * Open-ended 8-segment cone keeps triangle & shadow-pass cost ultra-low (~16 tris/tier) while preserving jagged pine boughs!
  */
 export function buildSculptedConiferTierGeo(
   radius: number,
   height: number,
   yOffset: number,
-  radialSegs = 10,
+  radialSegs = 8,
   seed = 17,
   snowTint = false
 ): THREE.BufferGeometry {
-  const geo = new THREE.ConeGeometry(radius, height, radialSegs, 2, false);
+  const geo = new THREE.ConeGeometry(radius, height, radialSegs, 1, true);
   const pos = geo.attributes.position as THREE.BufferAttribute;
   const colors = new Float32Array(pos.count * 3);
   const cTop = new THREE.Color(snowTint ? 0xf5fbff : 0xffffff);
-  const cMid = new THREE.Color(snowTint ? 0xd2e5f5 : 0xd0e2d6);
-  const cBot = new THREE.Color(snowTint ? 0x8fa9c2 : 0x607a6a);
+  const cBot = new THREE.Color(snowTint ? 0x99b3cc : 0x627c6c);
   const tmp = new THREE.Color();
 
   for (let i = 0; i < pos.count; i++) {
@@ -189,21 +188,16 @@ export function buildSculptedConiferTierGeo(
     const ang = Math.atan2(z, x);
     const r = Math.hypot(x, z);
 
-    if (r > 0.01 && normY < 0.95) {
-      // Alternating protruding bough tips and tucked notches + natural downward branch droop
-      const lobe = Math.sin(ang * 5 + seed * 1.7) * 0.14 + Math.cos(ang * 3 - seed * 0.9) * 0.08;
-      const scaleR = 1.0 + lobe * (1 - normY * 0.65);
+    if (r > 0.01 && normY < 0.9) {
+      const lobe = Math.sin(ang * 4 + seed * 1.7) * 0.16 + Math.cos(ang * 3 - seed * 0.9) * 0.07;
+      const scaleR = 1.0 + lobe;
       x *= scaleR;
       z *= scaleR;
-      y -= Math.max(0, lobe) * height * 0.14 * (1 - normY);
+      y -= Math.max(0, lobe) * height * 0.14;
     }
     pos.setXYZ(i, x, y + yOffset, z);
 
-    if (normY > 0.55) {
-      tmp.copy(cMid).lerp(cTop, (normY - 0.55) / 0.45);
-    } else {
-      tmp.copy(cBot).lerp(cMid, Math.max(0, normY / 0.55));
-    }
+    tmp.copy(cBot).lerp(cTop, Math.max(0, Math.min(1, normY)));
     colors[i * 3] = tmp.r;
     colors[i * 3 + 1] = tmp.g;
     colors[i * 3 + 2] = tmp.b;
@@ -215,10 +209,10 @@ export function buildSculptedConiferTierGeo(
 }
 
 /**
- * Sculpts a faceted craggy natural boulder with vertex-colored snow caps (alpine) or sedimentary strata (desert).
+ * Sculpts a faceted craggy natural boulder (32 tris — fewer than dodecahedron!) with snow caps or sedimentary strata.
  */
 export function buildCraggyBoulderGeo(kind: 'alpine' | 'sandstone'): THREE.BufferGeometry {
-  const geo = new THREE.IcosahedronGeometry(1.0, 1);
+  const geo = new THREE.OctahedronGeometry(1.0, 1);
   const pos = geo.attributes.position as THREE.BufferAttribute;
   const colors = new Float32Array(pos.count * 3);
 
@@ -236,17 +230,17 @@ export function buildCraggyBoulderGeo(kind: 'alpine' | 'sandstone'): THREE.Buffe
     const n2 = Math.sin(z * 5.2 - x * 4.3) * 0.5;
     const disp = 1.0 + n1 * 0.18 + n2 * 0.08;
     x *= disp;
-    y *= disp * (y < 0 ? 0.68 : 0.94); // flatter underside so boulder seats solidly into terrain
+    y *= disp * (y < 0 ? 0.68 : 0.94);
     z *= disp;
     pos.setXYZ(i, x, y, z);
 
     if (kind === 'alpine') {
-      const snowCap = Math.max(0, Math.min(1, (y - 0.28) * 2.1));
+      const snowCap = Math.max(0, Math.min(1, (y - 0.25) * 2.1));
       tmp.copy(cBase).lerp(cMid, Math.max(0, Math.min(1, (y + 0.5) * 0.85))).lerp(cTop, snowCap);
     } else {
       const strata = 0.5 + 0.5 * Math.sin(y * 7.5 + 0.6);
       tmp.copy(cBase).lerp(cMid, strata * 0.78 + 0.22);
-      if (y > 0.42) tmp.lerp(cTop, Math.min(0.75, (y - 0.42) * 1.6));
+      if (y > 0.4) tmp.lerp(cTop, Math.min(0.75, (y - 0.4) * 1.6));
     }
     colors[i * 3] = tmp.r;
     colors[i * 3 + 1] = tmp.g;
@@ -259,17 +253,16 @@ export function buildCraggyBoulderGeo(kind: 'alpine' | 'sandstone'): THREE.Buffe
 }
 
 /**
- * Tiny non-blocking organic scrub/rubble cluster geometry for single-draw-call instanced ground clutter.
+ * Ultra-lightweight 16-triangle scrub/rubble cluster for single-draw-call instanced ground clutter.
  */
 export function buildGroundClutterGeo(): THREE.BufferGeometry {
   const parts: THREE.BufferGeometry[] = [];
   const specs: Array<[number, number, number, number, number, number]> = [
-    [0, 0.24, 0, 0.42, 0.34, 0.42],
-    [0.24, 0.16, 0.15, 0.28, 0.24, 0.28],
-    [-0.22, 0.18, -0.14, 0.32, 0.26, 0.32],
+    [0, 0.22, 0, 0.46, 0.34, 0.46],
+    [0.24, 0.16, 0.14, 0.32, 0.25, 0.32],
   ];
   for (const [x, y, z, sx, sy, sz] of specs) {
-    const g = new THREE.DodecahedronGeometry(1, 0);
+    const g = new THREE.OctahedronGeometry(1, 0);
     g.scale(sx, sy, sz);
     g.translate(x, y, z);
     parts.push(g);
@@ -455,79 +448,25 @@ export function buildTuxOutpostMap(textures: TextureLibrary, shadowsEnabled: boo
   disposableGeos.push(terrainMesh.geometry);
   disposableMats.push(terrainMesh.material as THREE.Material);
 
-  // Shared matte-satin Phong & Lambert materials with optional procedural bump relief!
+  // Ultra-fast Lambert for matte architectural surfaces + clean bump-free Phong sheen on metals/glass!
   const mats: Record<MatBucketKey, THREE.Material> = {
-    concrete: new THREE.MeshPhongMaterial({
-      map: textures.concrete,
-      bumpMap: textures.bumpConcrete ?? null,
-      bumpScale: 0.025,
-      specular: 0x262f3a,
-      shininess: 14,
-    }),
-    concreteDark: new THREE.MeshPhongMaterial({
-      map: textures.concreteDark,
-      bumpMap: textures.bumpConcrete ?? null,
-      bumpScale: 0.028,
-      specular: 0x2a3542,
-      shininess: 18,
-    }),
-    hangarMetal: new THREE.MeshPhongMaterial({
-      map: textures.hangarMetal,
-      bumpMap: textures.bumpCorrugated ?? null,
-      bumpScale: 0.032,
-      specular: 0x627385,
-      shininess: 42,
-    }),
-    containerBlue: new THREE.MeshPhongMaterial({
-      map: textures.containerBlue,
-      bumpMap: textures.bumpCorrugated ?? null,
-      bumpScale: 0.036,
-      specular: 0x4b749e,
-      shininess: 36,
-    }),
-    containerRed: new THREE.MeshPhongMaterial({
-      map: textures.containerRed,
-      bumpMap: textures.bumpCorrugated ?? null,
-      bumpScale: 0.036,
-      specular: 0x8f4e4e,
-      shininess: 36,
-    }),
-    containerOlive: new THREE.MeshPhongMaterial({
-      map: textures.containerOlive,
-      bumpMap: textures.bumpCorrugated ?? null,
-      bumpScale: 0.036,
-      specular: 0x526955,
-      shininess: 30,
-    }),
-    containerHazard: new THREE.MeshPhongMaterial({
-      map: textures.containerHazard,
-      bumpMap: textures.bumpCorrugated ?? null,
-      bumpScale: 0.036,
-      specular: 0x997442,
-      shininess: 34,
-    }),
-    woodCrate: new THREE.MeshPhongMaterial({
-      map: textures.woodCrate,
-      bumpMap: textures.bumpWood ?? null,
-      bumpScale: 0.026,
-      specular: 0x3b2c1d,
-      shininess: 12,
-    }),
+    concrete: new THREE.MeshLambertMaterial({ map: textures.concrete }),
+    concreteDark: new THREE.MeshLambertMaterial({ map: textures.concreteDark }),
+    hangarMetal: new THREE.MeshLambertMaterial({ map: textures.hangarMetal }),
+    containerBlue: new THREE.MeshLambertMaterial({ map: textures.containerBlue }),
+    containerRed: new THREE.MeshLambertMaterial({ map: textures.containerRed }),
+    containerOlive: new THREE.MeshLambertMaterial({ map: textures.containerOlive }),
+    containerHazard: new THREE.MeshLambertMaterial({ map: textures.containerHazard }),
+    woodCrate: new THREE.MeshLambertMaterial({ map: textures.woodCrate }),
     sandbag: new THREE.MeshLambertMaterial({ map: textures.sandbag }),
-    armorPlate: new THREE.MeshPhongMaterial({
-      map: textures.armorPlate,
-      bumpMap: textures.bumpArmor ?? null,
-      bumpScale: 0.03,
-      specular: 0x6a7c90,
-      shininess: 52,
-    }),
+    armorPlate: new THREE.MeshPhongMaterial({ map: textures.armorPlate, specular: 0x5c6d80, shininess: 44 }),
     asphalt: new THREE.MeshLambertMaterial({ map: textures.asphalt }),
-    steelDark: new THREE.MeshPhongMaterial({ color: 0x333c48, specular: 0x76889e, shininess: 58 }),
-    accentBlue: new THREE.MeshPhongMaterial({ color: 0x0ea5e9, specular: 0x7dd3fc, shininess: 48 }),
-    accentRed: new THREE.MeshPhongMaterial({ color: 0xdc2626, specular: 0xfca5a5, shininess: 48 }),
+    steelDark: new THREE.MeshPhongMaterial({ color: 0x333c48, specular: 0x6f8096, shininess: 52 }),
+    accentBlue: new THREE.MeshLambertMaterial({ color: 0x0ea5e9 }),
+    accentRed: new THREE.MeshLambertMaterial({ color: 0xdc2626 }),
     snowRoof: new THREE.MeshLambertMaterial({ color: 0xeaf2fa }),
     hazardStripe: new THREE.MeshLambertMaterial({ map: textures.hazardStripe }),
-    glassTint: new THREE.MeshPhongMaterial({ color: 0x16324f, specular: 0x93c5fd, shininess: 125 }),
+    glassTint: new THREE.MeshPhongMaterial({ color: 0x16324f, specular: 0x93c5fd, shininess: 120 }),
     lampGlow: new THREE.MeshBasicMaterial({ color: 0xffefc2 }),
   };
   disposableMats.push(...Object.values(mats));
@@ -1205,9 +1144,9 @@ export function buildTuxOutpostMap(textures: TextureLibrary, shadowsEnabled: boo
   // Build 4 instanced meshes for lush sculpted 3-tier alpine pines with organic bough droop & vertex AO!
   const trunkGeo = new THREE.CylinderGeometry(0.2, 0.4, 3.1, 7);
   trunkGeo.translate(0, 1.5, 0);
-  const foliageLowerGeo = buildSculptedConiferTierGeo(2.55, 3.9, 3.65, 10, 11, false);
-  const foliageMidGeo = buildSculptedConiferTierGeo(2.02, 3.45, 5.25, 10, 23, false);
-  const foliageTopGeo = buildSculptedConiferTierGeo(1.42, 2.95, 6.85, 9, 37, true);
+  const foliageLowerGeo = buildSculptedConiferTierGeo(2.55, 3.9, 3.65, 8, 11, false);
+  const foliageMidGeo = buildSculptedConiferTierGeo(2.02, 3.45, 5.25, 8, 23, false);
+  const foliageTopGeo = buildSculptedConiferTierGeo(1.42, 2.95, 6.85, 7, 37, true);
 
   const trunkMat = new THREE.MeshLambertMaterial({ color: 0x543a2a });
   const foliageMat = new THREE.MeshLambertMaterial({ color: 0xffffff, vertexColors: true });

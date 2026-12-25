@@ -422,6 +422,7 @@ export interface VehicleAssetCache {
   stripeNeutralMat: THREE.MeshPhongMaterial;
   muzzleFlashMat: THREE.MeshBasicMaterial;
   contactShadowMat: THREE.MeshBasicMaterial;
+  wheelVertexMat: THREE.MeshPhongMaterial;
   // Destruction & scorched wreck shared materials
   wreckCharMat: THREE.MeshLambertMaterial;
   wreckRustMat: THREE.MeshLambertMaterial;
@@ -440,9 +441,6 @@ export function createVehicleAssetCache(textures: TextureLibrary): VehicleAssetC
   const eraTex = makeVehicleDataTexture('era_tile', 128);
   const trackTex = makeVehicleDataTexture('track_tread', 128);
   const louverTex = makeVehicleDataTexture('louver', 128);
-  const rhaBump = makeVehicleDataTexture('rha_bump', 128);
-  const eraBump = makeVehicleDataTexture('era_bump', 128);
-  const trackBump = makeVehicleDataTexture('track_bump', 128);
   const shadowTex = makeVehicleShadowFallbackTex();
   const disposableTexs: THREE.Texture[] = [
     desertTex,
@@ -450,40 +448,30 @@ export function createVehicleAssetCache(textures: TextureLibrary): VehicleAssetC
     eraTex,
     trackTex,
     louverTex,
-    rhaBump,
-    eraBump,
-    trackBump,
     shadowTex,
   ];
 
+  // Crisp 128px baked-relief albedo + clean bump-free Phong sheen (eliminates 3-tap bumpMap shader cost!)
   const hullMat = new THREE.MeshPhongMaterial({
     map: oliveTex,
-    bumpMap: rhaBump,
-    bumpScale: 0.025,
     color: 0xc2ccb8,
     specular: 0x455240,
     shininess: 22,
   });
   const hullDesertMat = new THREE.MeshPhongMaterial({
     map: desertTex,
-    bumpMap: rhaBump,
-    bumpScale: 0.026,
     color: 0xe8dcc2,
     specular: 0x5c4f3d,
     shininess: 20,
   });
   const hullAccentMat = new THREE.MeshPhongMaterial({
     map: textures.armorPlate,
-    bumpMap: textures.bumpArmor ?? rhaBump,
-    bumpScale: 0.022,
     color: 0x4a5560,
     specular: 0x627385,
     shininess: 36,
   });
   const eraMat = new THREE.MeshPhongMaterial({
     map: eraTex,
-    bumpMap: eraBump,
-    bumpScale: 0.032,
     color: 0xd4cab2,
     specular: 0x585040,
     shininess: 24,
@@ -491,11 +479,15 @@ export function createVehicleAssetCache(textures: TextureLibrary): VehicleAssetC
   const rubberMat = new THREE.MeshPhongMaterial({ color: 0x1e2228, specular: 0x353c46, shininess: 14 });
   const trackMat = new THREE.MeshPhongMaterial({
     map: trackTex,
-    bumpMap: trackBump,
-    bumpScale: 0.035,
     color: 0x8b929c,
     specular: 0x6b7480,
     shininess: 32,
+  });
+  const wheelVertexMat = new THREE.MeshPhongMaterial({
+    color: 0xffffff,
+    vertexColors: true,
+    specular: 0x4c5866,
+    shininess: 30,
   });
   const louverMat = new THREE.MeshPhongMaterial({
     map: louverTex,
@@ -590,6 +582,7 @@ export function createVehicleAssetCache(textures: TextureLibrary): VehicleAssetC
     stripeNeutralMat,
     muzzleFlashMat,
     contactShadowMat,
+    wheelVertexMat,
     wreckCharMat,
     wreckRustMat,
     wreckEmberMat,
@@ -626,6 +619,7 @@ export function createVehicleAssetCache(textures: TextureLibrary): VehicleAssetC
     stripeNeutralMat,
     muzzleFlashMat,
     contactShadowMat,
+    wheelVertexMat,
     wreckCharMat,
     wreckRustMat,
     wreckEmberMat,
@@ -812,6 +806,44 @@ class VehiclePartBatcher {
       uv.setXY(i, uv.getX(i) * 0.48, uv.getY(i) * 0.48);
     }
     this.pushGeo(mat, g, x, y, z);
+  }
+
+  /**
+   * Flushes all accumulated parts into a SINGLE vertex-colored mesh (1 draw call total!),
+   * used to collapse multi-material military wheels into 1 draw call per wheel!
+   */
+  flushSingleVertexColored(
+    parent: THREE.Object3D,
+    sharedVertexMat: THREE.Material,
+    castShadow: boolean,
+    disposableGeos: THREE.BufferGeometry[]
+  ): THREE.Mesh | null {
+    const all: THREE.BufferGeometry[] = [];
+    for (const [mat, geos] of this.buckets.entries()) {
+      const col = (mat as THREE.MeshPhongMaterial).color ?? new THREE.Color(0x808080);
+      for (const g of geos) {
+        const count = g.attributes.position.count;
+        const arr = new Float32Array(count * 3);
+        for (let i = 0; i < count; i++) {
+          arr[i * 3] = col.r;
+          arr[i * 3 + 1] = col.g;
+          arr[i * 3 + 2] = col.b;
+        }
+        g.setAttribute('color', new THREE.BufferAttribute(arr, 3));
+        all.push(g);
+      }
+    }
+    this.buckets.clear();
+    if (all.length === 0) return null;
+    const merged = mergeGeometries(all, false);
+    for (const g of all) g.dispose();
+    if (!merged) return null;
+    disposableGeos.push(merged);
+    const mesh = new THREE.Mesh(merged, sharedVertexMat);
+    mesh.castShadow = castShadow;
+    mesh.receiveShadow = true;
+    parent.add(mesh);
+    return mesh;
   }
 
   flush(parent: THREE.Object3D, castShadow: boolean, disposableGeos: THREE.BufferGeometry[]): THREE.Mesh[] {
@@ -1322,7 +1354,7 @@ export class MilitaryVehicle {
       wb.addBox(c.rimMat, width + 0.06, radius * 0.13, radius * 0.96, 0, 0, 0);
     }
 
-    wb.flush(spinGroup, castShadow, this.cache.disposableGeos);
+    wb.flushSingleVertexColored(spinGroup, c.wheelVertexMat, castShadow, this.cache.disposableGeos);
 
     if (isLeft) this.leftWheels.push(spinGroup);
     else this.rightWheels.push(spinGroup);

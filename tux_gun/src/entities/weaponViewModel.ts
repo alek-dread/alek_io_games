@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import type { Slot3Id, Team, WeaponId } from '../types';
 import { WEAPONS } from '../config/weapons';
 import type { TextureLibrary } from '../engine/textures';
@@ -358,21 +359,16 @@ export class WeaponViewModel {
 
   private buildAllWeapons(textures: TextureLibrary): void {
     const metalTex = this.addTex(makeProceduralDataTexture('metal', 128));
-    const metalBump = this.addTex(makeProceduralDataTexture('metal_bump', 128));
     const polymerTex = this.addTex(makeProceduralDataTexture('polymer', 128));
-    const polymerBump = this.addTex(makeProceduralDataTexture('polymer_bump', 128));
     const bakeliteTex = this.addTex(makeProceduralDataTexture('bakelite', 128));
     const gloveTex = this.addTex(makeProceduralDataTexture('glove', 128));
-    const gloveBump = this.addTex(makeProceduralDataTexture('glove_bump', 128));
     const featherTex = this.addTex(makeProceduralDataTexture('feather', 128));
 
-    // Authentic firearm finishes (brushed steel, blued receiver, stippled polymer, Bakelite, arctic chassis, brass)
+    // Authentic firearm finishes (128px baked micro-relief + crisp Phong specular without 3-tap bumpMap!)
     const gunDark = this.addMat(
       new THREE.MeshPhongMaterial({
         color: 0xbcc6d4,
         map: metalTex,
-        bumpMap: metalBump,
-        bumpScale: 0.0022,
         specular: 0x6a7f96,
         shininess: 62,
       })
@@ -381,8 +377,6 @@ export class WeaponViewModel {
       new THREE.MeshPhongMaterial({
         color: 0xe6edf5,
         map: metalTex,
-        bumpMap: metalBump,
-        bumpScale: 0.0024,
         specular: 0xa7bed6,
         shininess: 84,
       })
@@ -390,8 +384,6 @@ export class WeaponViewModel {
     const gunSteel = this.addMat(
       new THREE.MeshPhongMaterial({
         color: 0x8998aa,
-        bumpMap: metalBump,
-        bumpScale: 0.0014,
         specular: 0xeef5ff,
         shininess: 118,
       })
@@ -403,8 +395,6 @@ export class WeaponViewModel {
       new THREE.MeshPhongMaterial({
         color: 0xd4dde8,
         map: polymerTex,
-        bumpMap: polymerBump,
-        bumpScale: 0.0038,
         specular: 0x3b4858,
         shininess: 24,
       })
@@ -412,8 +402,6 @@ export class WeaponViewModel {
     const gunRubber = this.addMat(
       new THREE.MeshPhongMaterial({
         color: 0x151a22,
-        bumpMap: polymerBump,
-        bumpScale: 0.0028,
         specular: 0x2c3645,
         shininess: 16,
       })
@@ -421,8 +409,6 @@ export class WeaponViewModel {
     const gunWood = this.addMat(
       new THREE.MeshPhongMaterial({
         map: textures.gunWood,
-        bumpMap: metalBump,
-        bumpScale: 0.0018,
         specular: 0x754b2c,
         shininess: 32,
       })
@@ -436,8 +422,6 @@ export class WeaponViewModel {
     const gunOlive = this.addMat(
       new THREE.MeshPhongMaterial({
         color: 0x3f5441,
-        bumpMap: metalBump,
-        bumpScale: 0.0018,
         specular: 0x678069,
         shininess: 36,
       })
@@ -445,8 +429,6 @@ export class WeaponViewModel {
     const gunTan = this.addMat(
       new THREE.MeshPhongMaterial({
         color: 0xc2a878,
-        bumpMap: polymerBump,
-        bumpScale: 0.0024,
         specular: 0xf2e3c4,
         shininess: 28,
       })
@@ -478,8 +460,6 @@ export class WeaponViewModel {
       new THREE.MeshPhongMaterial({
         color: 0xffffff,
         map: gloveTex,
-        bumpMap: gloveBump,
-        bumpScale: 0.0036,
         specular: 0x526680,
         shininess: 30,
       })
@@ -488,8 +468,6 @@ export class WeaponViewModel {
       new THREE.MeshPhongMaterial({
         color: 0x1a222d,
         map: polymerTex,
-        bumpMap: polymerBump,
-        bumpScale: 0.0034,
         specular: 0x3b4859,
         shininess: 22,
       })
@@ -2345,15 +2323,12 @@ export class WeaponViewModel {
     // UNIQUE CLASS SLOT 3 WEAPON/TOOL VIEWMODELS (5 HIGH-DETAIL 3D MODELS!)
     // =========================================================================
     const carbonTex = this.addTex(makeProceduralDataTexture('carbon', 128));
-    const carbonBump = this.addTex(makeProceduralDataTexture('carbon_bump', 128));
     const c4WrapTex = this.addTex(makeProceduralDataTexture('c4wrap', 128));
 
     const carbonPlateMat = this.addMat(
       new THREE.MeshPhongMaterial({
         color: 0xd8e2ee,
         map: carbonTex,
-        bumpMap: carbonBump,
-        bumpScale: 0.0032,
         specular: 0x9ab4d2,
         shininess: 92,
       })
@@ -2362,8 +2337,6 @@ export class WeaponViewModel {
       new THREE.MeshPhongMaterial({
         color: 0xffffff,
         map: c4WrapTex,
-        bumpMap: polymerBump,
-        bumpScale: 0.0022,
         specular: 0x8d7b5e,
         shininess: 24,
       })
@@ -2961,11 +2934,90 @@ export class WeaponViewModel {
       });
     }
 
+    // Batch all static sub-meshes per material inside every weapon & slot-3 rig (cuts viewmodel draw calls ~5x!)
+    const batchDirectStaticMeshes = (parent: THREE.Object3D, skip: Set<THREE.Object3D>) => {
+      const buckets = new Map<THREE.Material, THREE.BufferGeometry[]>();
+      const toRemove: THREE.Mesh[] = [];
+
+      for (let i = 0; i < parent.children.length; i++) {
+        const child = parent.children[i] as THREE.Mesh;
+        if (!child.isMesh || skip.has(child) || child.children.length > 0) continue;
+        const mat = child.material as THREE.Material;
+        if (!mat || Array.isArray(mat) || mat.transparent) continue;
+
+        child.updateMatrix();
+        const cloned = child.geometry.clone();
+        const g = cloned.index ? cloned.toNonIndexed() : cloned;
+        if (g !== cloned) cloned.dispose();
+        g.applyMatrix4(child.matrix);
+        if (!g.attributes.normal) g.computeVertexNormals();
+        if (!g.attributes.uv) {
+          g.setAttribute('uv', new THREE.BufferAttribute(new Float32Array(g.attributes.position.count * 2), 2));
+        }
+        for (const attr of Object.keys(g.attributes)) {
+          if (attr !== 'position' && attr !== 'normal' && attr !== 'uv') {
+            g.deleteAttribute(attr);
+          }
+        }
+        let list = buckets.get(mat);
+        if (!list) {
+          list = [];
+          buckets.set(mat, list);
+        }
+        list.push(g);
+        toRemove.push(child);
+      }
+
+      if (toRemove.length <= buckets.size) {
+        for (const list of buckets.values()) {
+          for (const g of list) g.dispose();
+        }
+        return;
+      }
+
+      for (const m of toRemove) parent.remove(m);
+      for (const [mat, list] of buckets.entries()) {
+        const merged = mergeGeometries(list, false);
+        for (const g of list) g.dispose();
+        if (!merged) continue;
+        this.addGeo(merged);
+        parent.add(new THREE.Mesh(merged, mat));
+      }
+    };
+
+    const emptySkip = new Set<THREE.Object3D>();
     for (const rig of this.rigs.values()) {
+      const skip = new Set<THREE.Object3D>();
+      if (rig.magMesh) skip.add(rig.magMesh);
+      if (rig.boltMesh) skip.add(rig.boltMesh);
+      if (rig.feedCoverMesh) skip.add(rig.feedCoverMesh);
+      if (rig.beltMesh) skip.add(rig.beltMesh);
+      if (rig.triggerMesh) skip.add(rig.triggerMesh);
+      if (rig.hammerMesh) skip.add(rig.hammerMesh);
+      batchDirectStaticMeshes(rig.group, skip);
+      if (rig.magMesh && !(rig.magMesh as THREE.Mesh).isMesh) batchDirectStaticMeshes(rig.magMesh, emptySkip);
+      if (rig.boltMesh && !(rig.boltMesh as THREE.Mesh).isMesh) batchDirectStaticMeshes(rig.boltMesh, emptySkip);
+      batchDirectStaticMeshes(rig.leftArm.palmGroup, emptySkip);
+      batchDirectStaticMeshes(rig.rightArm.palmGroup, emptySkip);
       rig.group.visible = false;
       this.weaponHolder.add(rig.group);
     }
     for (const s3Rig of this.slot3Rigs.values()) {
+      const skip = new Set<THREE.Object3D>();
+      if (s3Rig.pulseMesh) skip.add(s3Rig.pulseMesh);
+      if (s3Rig.readyLedMesh) skip.add(s3Rig.readyLedMesh);
+      if (s3Rig.arcMesh) skip.add(s3Rig.arcMesh);
+      if (s3Rig.shieldHitFlash) skip.add(s3Rig.shieldHitFlash);
+      if (s3Rig.clackerLever) skip.add(s3Rig.clackerLever);
+      if (s3Rig.vialMesh) skip.add(s3Rig.vialMesh);
+      if (s3Rig.triggerMesh) skip.add(s3Rig.triggerMesh);
+      if (s3Rig.leftPart) skip.add(s3Rig.leftPart);
+      if (s3Rig.rightPart) skip.add(s3Rig.rightPart);
+      if (s3Rig.warheadMesh) skip.add(s3Rig.warheadMesh);
+      if (s3Rig.chargeBars) for (const cb of s3Rig.chargeBars) skip.add(cb);
+      batchDirectStaticMeshes(s3Rig.group, skip);
+      batchDirectStaticMeshes(s3Rig.leftArm.palmGroup, emptySkip);
+      batchDirectStaticMeshes(s3Rig.rightArm.palmGroup, emptySkip);
       s3Rig.group.visible = false;
       this.weaponHolder.add(s3Rig.group);
     }

@@ -1,12 +1,23 @@
 import * as THREE from 'three';
+import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import type { ClassId, Team, WeaponId } from '../types';
 import { CLASSES } from '../config/weapons';
 import type { TextureLibrary } from '../engine/textures';
+
+interface CachedMergedPart {
+  geo: THREE.BufferGeometry;
+  mat: THREE.Material;
+  castShadow: boolean;
+}
 
 export interface TuxAssetCache {
   geos: Record<string, THREE.BufferGeometry>;
   mats: Record<string, THREE.Material>;
   muzzleSpriteMat: THREE.SpriteMaterial;
+  vertexPhongMat: THREE.MeshPhongMaterial;
+  vertexBasicMat: THREE.MeshBasicMaterial;
+  mergedParts: Map<string, CachedMergedPart[]>;
+  weaponMuzzles: Map<WeaponId, number>;
   dispose: () => void;
 }
 
@@ -53,7 +64,7 @@ export interface TuxSoldierRig {
  * matching the smooth rounded proportions of the classic 3D Linux Tux penguin.
  */
 function buildSculptedTuxBeak(upper: boolean): THREE.BufferGeometry {
-  const geo = new THREE.SphereGeometry(1, 20, 14);
+  const geo = new THREE.SphereGeometry(1, 12, 8);
   const pos = geo.attributes.position;
   for (let i = 0; i < pos.count; i++) {
     let x = pos.getX(i);
@@ -124,8 +135,8 @@ function buildWebbedTuxFootGeo(): THREE.BufferGeometry {
     bevelEnabled: true,
     bevelThickness: 0.022,
     bevelSize: 0.018,
-    bevelSegments: 4,
-    curveSegments: 10,
+    bevelSegments: 2,
+    curveSegments: 6,
   });
   // ExtrudeGeometry builds in XY with extrusion in +Z; rotate so foot lies flat on XZ with toes toward +Z!
   geo.rotateX(Math.PI / 2);
@@ -166,8 +177,8 @@ function sampleTorsoRadius(y: number): number {
  * mathematically to the black torso contour — flush at the edges, gently proud at center!
  */
 function buildTuxBellyGeo(): THREE.BufferGeometry {
-  const rows = 20;
-  const cols = 18;
+  const rows = 14;
+  const cols = 12;
   const yMin = 0.065;
   const yMax = 0.99;
 
@@ -220,7 +231,7 @@ function buildTuxBellyGeo(): THREE.BufferGeometry {
  * Sculpts a curved penguin flipper segment (tapered organic wing profile).
  */
 function buildFlipperSegmentGeo(length: number, radiusX: number, radiusZ: number, curveZ: number): THREE.BufferGeometry {
-  const geo = new THREE.SphereGeometry(1, 12, 10);
+  const geo = new THREE.SphereGeometry(1, 9, 7);
   const pos = geo.attributes.position;
   for (let i = 0; i < pos.count; i++) {
     const x = pos.getX(i);
@@ -235,34 +246,6 @@ function buildFlipperSegmentGeo(length: number, radiusX: number, radiusZ: number
   }
   geo.computeVertexNormals();
   return geo;
-}
-
-/**
- * Generates a subtle glossy feather/vinyl micro-texture (works in Node/Vitest without DOM canvas).
- */
-function createSubtleGrainDataTexture(baseR: number, baseG: number, baseB: number, variance: number): THREE.DataTexture {
-  const size = 32;
-  const data = new Uint8Array(size * size * 4);
-  let seed = (baseR * 73 + baseG * 131 + baseB * 197 + 17) >>> 0;
-  for (let y = 0; y < size; y++) {
-    for (let x = 0; x < size; x++) {
-      seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
-      const n = ((seed >>> 24) / 255 - 0.5) * 2 * variance;
-      // Subtle vertical feather streak
-      const streak = Math.sin((x / size) * Math.PI * 8 + y * 0.15) * variance * 0.35;
-      const idx = (y * size + x) * 4;
-      data[idx] = Math.max(0, Math.min(255, Math.round(baseR + n + streak)));
-      data[idx + 1] = Math.max(0, Math.min(255, Math.round(baseG + n + streak)));
-      data[idx + 2] = Math.max(0, Math.min(255, Math.round(baseB + n + streak)));
-      data[idx + 3] = 255;
-    }
-  }
-  const tex = new THREE.DataTexture(data, size, size, THREE.RGBAFormat);
-  tex.wrapS = THREE.RepeatWrapping;
-  tex.wrapT = THREE.RepeatWrapping;
-  tex.repeat.set(3, 3);
-  tex.needsUpdate = true;
-  return tex;
 }
 
 function createContactShadowFallbackTex(): THREE.DataTexture {
@@ -302,7 +285,7 @@ export function createTuxAssetCache(textures: TextureLibrary): TuxAssetCache {
     new THREE.Vector2(0.18, 1.07),
     new THREE.Vector2(0.0, 1.09),
   ];
-  const torsoGeo = new THREE.LatheGeometry(torsoProfile, 24);
+  const torsoGeo = new THREE.LatheGeometry(torsoProfile, 18);
 
   // Seamless teardrop Tux head dome that flows continuously out of the upper torso slope!
   const headProfile = [
@@ -316,89 +299,89 @@ export function createTuxAssetCache(textures: TextureLibrary): TuxAssetCache {
     new THREE.Vector2(0.095, 0.472),
     new THREE.Vector2(0.0, 0.49),
   ];
-  const headGeo = new THREE.LatheGeometry(headProfile, 24);
+  const headGeo = new THREE.LatheGeometry(headProfile, 18);
   headGeo.scale(0.98, 1.0, 1.04);
 
   // Iconic plump white teardrop belly curving from below chin down between feet
   const bellyGeo = buildTuxBellyGeo();
 
   // Cute glossy tapered penguin tail
-  const tailGeo = new THREE.ConeGeometry(0.115, 0.27, 10);
+  const tailGeo = new THREE.ConeGeometry(0.115, 0.27, 8);
   tailGeo.rotateX(-Math.PI * 0.68);
 
   // Classic large vertical oval Tux eyes (set close together right above the beak!)
-  const eyeSocketGeo = new THREE.SphereGeometry(0.074, 14, 10);
+  const eyeSocketGeo = new THREE.SphereGeometry(0.074, 10, 7);
   eyeSocketGeo.scale(0.75, 1.18, 0.36);
 
-  const eyeWhiteGeo = new THREE.SphereGeometry(0.068, 14, 10);
+  const eyeWhiteGeo = new THREE.SphereGeometry(0.068, 10, 7);
   eyeWhiteGeo.scale(0.72, 1.15, 0.42);
 
-  const eyeIrisGeo = new THREE.SphereGeometry(0.046, 12, 10);
+  const eyeIrisGeo = new THREE.SphereGeometry(0.046, 9, 7);
   eyeIrisGeo.scale(0.7, 1.08, 0.38);
 
-  const eyePupilGeo = new THREE.SphereGeometry(0.04, 10, 8);
+  const eyePupilGeo = new THREE.SphereGeometry(0.04, 8, 6);
   eyePupilGeo.scale(0.68, 1.06, 0.4);
 
-  const eyeGlintGeo = new THREE.SphereGeometry(0.013, 8, 6);
-  const eyeGlintSmallGeo = new THREE.SphereGeometry(0.007, 6, 5);
+  const eyeGlintGeo = new THREE.SphereGeometry(0.013, 6, 5);
+  const eyeGlintSmallGeo = new THREE.SphereGeometry(0.007, 5, 4);
 
   // Subtle curved brow accent (keeps classic adorable Tux silhouette while adding tactical focus)
-  const browGeo = new THREE.CapsuleGeometry(0.011, 0.055, 4, 6);
+  const browGeo = new THREE.CapsuleGeometry(0.011, 0.055, 3, 5);
   browGeo.rotateZ(Math.PI / 2);
 
   // Sculpted pillowy smiling Tux beak (upper & lower + tiny nostril dimples!)
   const beakUpperGeo = buildSculptedTuxBeak(true);
   const beakLowerGeo = buildSculptedTuxBeak(false);
-  const nostrilGeo = new THREE.SphereGeometry(0.008, 6, 5);
+  const nostrilGeo = new THREE.SphereGeometry(0.008, 5, 4);
 
   // Sculpted 3-toed webbed golden-orange Tux feet + smooth ankle joints
   const webbedFootGeo = buildWebbedTuxFootGeo();
-  const footAnkleGeo = new THREE.CylinderGeometry(0.072, 0.082, 0.14, 10);
+  const footAnkleGeo = new THREE.CylinderGeometry(0.072, 0.082, 0.14, 8);
   footAnkleGeo.translate(0, 0.11, -0.01);
-  const ankleStrapGeo = new THREE.CylinderGeometry(0.078, 0.082, 0.04, 10);
+  const ankleStrapGeo = new THREE.CylinderGeometry(0.078, 0.082, 0.04, 8);
   ankleStrapGeo.translate(0, 0.11, -0.01);
 
   // Articulated 2-segment Tux Flippers (Upper Wing + Lower Forearm/Glove + Grip Thumb)
   const upperFlipperGeo = buildFlipperSegmentGeo(0.24, 0.068, 0.112, 0.018);
   const lowerFlipperGeo = buildFlipperSegmentGeo(0.23, 0.052, 0.095, 0.025);
-  const gloveCuffGeo = new THREE.CylinderGeometry(0.058, 0.066, 0.055, 10);
+  const gloveCuffGeo = new THREE.CylinderGeometry(0.058, 0.066, 0.055, 8);
   const glovePalmGeo = new THREE.BoxGeometry(0.072, 0.092, 0.086);
-  const gloveThumbGeo = new THREE.CapsuleGeometry(0.016, 0.04, 4, 6);
+  const gloveThumbGeo = new THREE.CapsuleGeometry(0.016, 0.04, 3, 5);
 
   // Sleek Modular Tactical Rig (high chest-rig + waist belt + rear pack so Tux's white belly stays visible!)
   const chestPlateGeo = new THREE.BoxGeometry(0.32, 0.19, 0.075);
   const harnessStrapGeo = new THREE.BoxGeometry(0.072, 0.24, 0.29);
-  const collarRingGeo = new THREE.TorusGeometry(0.242, 0.036, 8, 18);
+  const collarRingGeo = new THREE.TorusGeometry(0.242, 0.036, 6, 14);
   collarRingGeo.rotateX(Math.PI / 2);
-  const beltGeo = new THREE.CylinderGeometry(0.438, 0.446, 0.088, 22, 1, true);
+  const beltGeo = new THREE.CylinderGeometry(0.438, 0.446, 0.088, 16, 1, true);
   const beltBuckleGeo = new THREE.BoxGeometry(0.11, 0.075, 0.05);
   const pouchGeo = new THREE.BoxGeometry(0.088, 0.135, 0.068);
   const sidePouchGeo = new THREE.BoxGeometry(0.075, 0.13, 0.13);
   const backpackGeo = new THREE.BoxGeometry(0.35, 0.44, 0.19);
   const packTrimGeo = new THREE.BoxGeometry(0.37, 0.07, 0.2);
   const radioGeo = new THREE.BoxGeometry(0.08, 0.16, 0.065);
-  const antennaGeo = new THREE.CylinderGeometry(0.007, 0.011, 0.62, 6);
-  const shoulderPadGeo = new THREE.SphereGeometry(0.145, 10, 8);
+  const antennaGeo = new THREE.CylinderGeometry(0.007, 0.011, 0.62, 5);
+  const shoulderPadGeo = new THREE.SphereGeometry(0.145, 8, 6);
   shoulderPadGeo.scale(0.84, 0.92, 1.15);
   const contactShadowGeo = new THREE.PlaneGeometry(0.96, 0.96);
   contactShadowGeo.rotateX(-Math.PI / 2);
   const chestMagGeo = new THREE.BoxGeometry(0.068, 0.115, 0.044);
-  const chemLightGeo = new THREE.CylinderGeometry(0.009, 0.009, 0.095, 6);
+  const chemLightGeo = new THREE.CylinderGeometry(0.009, 0.009, 0.095, 5);
   const holsterGeo = new THREE.BoxGeometry(0.072, 0.15, 0.11);
-  const packRollGeo = new THREE.CylinderGeometry(0.056, 0.056, 0.34, 10);
+  const packRollGeo = new THREE.CylinderGeometry(0.056, 0.056, 0.34, 8);
   packRollGeo.rotateZ(Math.PI / 2);
   const packStrapGeo = new THREE.BoxGeometry(0.036, 0.45, 0.21);
   const helmetBatteryGeo = new THREE.BoxGeometry(0.135, 0.075, 0.062);
-  const chinStrapGeo = new THREE.TorusGeometry(0.245, 0.011, 5, 14, Math.PI * 0.95);
+  const chinStrapGeo = new THREE.TorusGeometry(0.245, 0.011, 4, 10, Math.PI * 0.95);
   chinStrapGeo.rotateY(Math.PI * 0.5);
   const wLaserGeo = new THREE.BoxGeometry(0.028, 0.026, 0.105);
-  const wLensGeo = new THREE.CylinderGeometry(0.022, 0.022, 0.012, 8);
+  const wLensGeo = new THREE.CylinderGeometry(0.022, 0.022, 0.012, 6);
   wLensGeo.rotateX(Math.PI / 2);
 
   // Class-Specific Tactical Headgear tailored to Tux's teardrop crown
-  const helmetDomeGeo = new THREE.SphereGeometry(0.275, 18, 11, 0, Math.PI * 2, 0, Math.PI * 0.56);
+  const helmetDomeGeo = new THREE.SphereGeometry(0.275, 14, 8, 0, Math.PI * 2, 0, Math.PI * 0.56);
   helmetDomeGeo.scale(0.98, 0.96, 1.05);
-  const helmetBrimGeo = new THREE.CylinderGeometry(0.268, 0.288, 0.055, 18, 1, true);
+  const helmetBrimGeo = new THREE.CylinderGeometry(0.268, 0.288, 0.055, 14, 1, true);
   const helmetRailGeo = new THREE.BoxGeometry(0.028, 0.05, 0.18);
   const nvgMountGeo = new THREE.BoxGeometry(0.076, 0.058, 0.055);
   const nvgTubeGeo = new THREE.CylinderGeometry(0.022, 0.026, 0.105, 8);
@@ -533,9 +516,6 @@ export function createTuxAssetCache(textures: TextureLibrary): TuxAssetCache {
     wPistolSlideGeo,
   };
 
-  const featherGrainTex = createSubtleGrainDataTexture(28, 32, 39, 6);
-  const bellyGrainTex = createSubtleGrainDataTexture(246, 249, 253, 3);
-  const featherBumpTex = createSubtleGrainDataTexture(128, 128, 128, 18);
   const ownContactShadowTex = textures.contactShadow ? null : createContactShadowFallbackTex();
 
   const muzzleSpriteMat = new THREE.SpriteMaterial({
@@ -545,21 +525,29 @@ export function createTuxAssetCache(textures: TextureLibrary): TuxAssetCache {
     depthWrite: false,
   });
 
+  // Shared vertex-colored materials so each articulated Tux body segment collapses into 1–2 draw calls!
+  const vertexPhongMat = new THREE.MeshPhongMaterial({
+    color: 0xffffff,
+    vertexColors: true,
+    specular: 0x5c6a7a,
+    shininess: 46,
+  });
+  const vertexBasicMat = new THREE.MeshBasicMaterial({
+    color: 0xffffff,
+    vertexColors: true,
+  });
+  const mergedParts = new Map<string, CachedMergedPart[]>();
+  const weaponMuzzles = new Map<WeaponId, number>();
+
   // Satin-glossy 3D Tux plumage & warm golden-orange beak/feet matching the reference image!
   const mats: Record<string, THREE.Material> = {
     featherBlack: new THREE.MeshPhongMaterial({
-      color: 0xffffff,
-      map: featherGrainTex,
-      bumpMap: featherBumpTex,
-      bumpScale: 0.008,
+      color: 0x1c2028,
       specular: 0x627082,
-      shininess: 58,
+      shininess: 54,
     }),
     bellyWhite: new THREE.MeshPhongMaterial({
-      color: 0xffffff,
-      map: bellyGrainTex,
-      bumpMap: featherBumpTex,
-      bumpScale: 0.004,
+      color: 0xf6f9fd,
       specular: 0xdce6f0,
       shininess: 26,
     }),
@@ -632,15 +620,137 @@ export function createTuxAssetCache(textures: TextureLibrary): TuxAssetCache {
     geos,
     mats,
     muzzleSpriteMat,
+    vertexPhongMat,
+    vertexBasicMat,
+    mergedParts,
+    weaponMuzzles,
     dispose: () => {
-      featherGrainTex.dispose();
-      bellyGrainTex.dispose();
-      featherBumpTex.dispose();
       if (ownContactShadowTex) ownContactShadowTex.dispose();
+      vertexPhongMat.dispose();
+      vertexBasicMat.dispose();
+      for (const list of mergedParts.values()) {
+        for (const p of list) p.geo.dispose();
+      }
+      mergedParts.clear();
+      weaponMuzzles.clear();
       for (const g of Object.values(geos)) g.dispose();
       for (const m of Object.values(mats)) m.dispose();
     },
   };
+}
+
+/**
+ * Collapses a temporary group of sub-meshes into minimal vertex-colored & per-texture merged meshes,
+ * cached in TuxAssetCache so 20+ Tux soldiers share identical GPU buffers with ~11 draw calls per soldier!
+ */
+function bakeAndAttachCachedGroup(
+  cache: TuxAssetCache,
+  key: string,
+  target: THREE.Group,
+  castShadow: boolean,
+  shadowMeshes: THREE.Mesh[],
+  buildInto: (tmp: THREE.Group) => void
+): void {
+  let parts = cache.mergedParts.get(key);
+  if (!parts) {
+    const tmp = new THREE.Group();
+    buildInto(tmp);
+    tmp.updateMatrixWorld(true);
+
+    const shadedBuckets: THREE.BufferGeometry[] = [];
+    const shadedShadowBuckets: THREE.BufferGeometry[] = [];
+    const basicBuckets: THREE.BufferGeometry[] = [];
+    const specialBuckets = new Map<THREE.Material, { geos: THREE.BufferGeometry[]; shadow: boolean }>();
+
+    const normalizeGeo = (mesh: THREE.Mesh, withVertexColor: boolean): THREE.BufferGeometry => {
+      const cloned = mesh.geometry.clone();
+      const g = cloned.index ? cloned.toNonIndexed() : cloned;
+      if (g !== cloned) cloned.dispose();
+      g.applyMatrix4(mesh.matrixWorld);
+      if (!g.attributes.normal) g.computeVertexNormals();
+      if (!g.attributes.uv) {
+        g.setAttribute('uv', new THREE.BufferAttribute(new Float32Array(g.attributes.position.count * 2), 2));
+      }
+      for (const attr of Object.keys(g.attributes)) {
+        if (attr !== 'position' && attr !== 'normal' && attr !== 'uv' && attr !== 'color') {
+          g.deleteAttribute(attr);
+        }
+      }
+      if (withVertexColor) {
+        const col = (mesh.material as THREE.MeshPhongMaterial).color ?? new THREE.Color(0xffffff);
+        const count = g.attributes.position.count;
+        const arr = new Float32Array(count * 3);
+        for (let i = 0; i < count; i++) {
+          arr[i * 3] = col.r;
+          arr[i * 3 + 1] = col.g;
+          arr[i * 3 + 2] = col.b;
+        }
+        g.setAttribute('color', new THREE.BufferAttribute(arr, 3));
+      } else if (g.attributes.color) {
+        g.deleteAttribute('color');
+      }
+      return g;
+    };
+
+    for (let i = 0; i < tmp.children.length; i++) {
+      const child = tmp.children[i] as THREE.Mesh;
+      if (!child.isMesh) continue;
+      const mat = child.material as THREE.MeshPhongMaterial & THREE.MeshBasicMaterial;
+      const isSpecial = Boolean(mat.map) || mat.transparent || mat.side !== THREE.FrontSide;
+      if (isSpecial) {
+        let bucket = specialBuckets.get(mat);
+        if (!bucket) {
+          bucket = { geos: [], shadow: false };
+          specialBuckets.set(mat, bucket);
+        }
+        bucket.geos.push(normalizeGeo(child, false));
+        if (child.userData.castsShadow) bucket.shadow = true;
+      } else if (mat.type === 'MeshBasicMaterial') {
+        basicBuckets.push(normalizeGeo(child, true));
+      } else {
+        if (child.userData.castsShadow) {
+          shadedShadowBuckets.push(normalizeGeo(child, true));
+        } else {
+          shadedBuckets.push(normalizeGeo(child, true));
+        }
+      }
+    }
+
+    parts = [];
+    // Merge all non-shadow and shadow shaded solid parts into 1 single vertex-colored mesh (or 1 shadow-casting mesh)
+    if (shadedShadowBuckets.length > 0 || shadedBuckets.length > 0) {
+      const allShaded = [...shadedShadowBuckets, ...shadedBuckets];
+      const merged = mergeGeometries(allShaded, false);
+      for (const g of allShaded) g.dispose();
+      if (merged) {
+        parts.push({ geo: merged, mat: cache.vertexPhongMat, castShadow: shadedShadowBuckets.length > 0 });
+      }
+    }
+    if (basicBuckets.length > 0) {
+      const merged = mergeGeometries(basicBuckets, false);
+      for (const g of basicBuckets) g.dispose();
+      if (merged) parts.push({ geo: merged, mat: cache.vertexBasicMat, castShadow: false });
+    }
+    for (const [mat, b] of specialBuckets.entries()) {
+      const merged = mergeGeometries(b.geos, false);
+      for (const g of b.geos) g.dispose();
+      if (merged) parts.push({ geo: merged, mat, castShadow: b.shadow });
+    }
+    cache.mergedParts.set(key, parts);
+  }
+
+  for (let i = 0; i < parts.length; i++) {
+    const p = parts[i];
+    const m = new THREE.Mesh(p.geo, p.mat);
+    if (p.castShadow) {
+      shadowMeshes.push(m);
+      m.castShadow = castShadow;
+    } else {
+      m.castShadow = false;
+    }
+    m.receiveShadow = false;
+    target.add(m);
+  }
 }
 
 /**
@@ -1193,344 +1303,324 @@ export function createTuxSoldierRig(
   const shadowMeshes: THREE.Mesh[] = [];
   const mk = (geo: THREE.BufferGeometry, mat: THREE.Material, shadow = true) => {
     const m = new THREE.Mesh(geo, mat);
-    if (shadow) shadowMeshes.push(m);
-    m.castShadow = shadow && castShadow;
-    m.receiveShadow = false;
+    m.userData.castsShadow = shadow;
     return m;
   };
 
-  // --- ICONIC TEARDROP TUX TORSO, WHITE BELLY & TAIL ---
-  bodyPivot.add(mk(geos.torsoGeo, mats.featherBlack));
-
-  const belly = mk(geos.bellyGeo, mats.bellyWhite, false);
-  bodyPivot.add(belly);
-
-  const tail = mk(geos.tailGeo, mats.featherBlack, false);
-  tail.position.set(0, 0.13, -0.37);
-  bodyPivot.add(tail);
-
-  // --- SLEEK MODULAR TACTICAL RIG (preserves Tux's unmistakable white belly!) ---
   const vestMat = isBlue ? mats.vestBlue : mats.vestRed;
   const teamAccentMat = isBlue ? mats.visorBlue : mats.visorRed;
   const helmetMat = isBlue ? mats.helmetBlue : mats.helmetRed;
 
-  // Compact upper-chest micro plate carrier + IFF team strip (sits cleanly outside torso contour)
-  const chestPlate = mk(geos.chestPlateGeo, vestMat, false);
-  chestPlate.position.set(0, 0.79, 0.332);
-  chestPlate.rotation.x = -0.34;
-  bodyPivot.add(chestPlate);
+  // --- ICONIC TEARDROP TUX TORSO, WHITE BELLY, TAIL & MODULAR TACTICAL RIG (BATCHED & CACHED!) ---
+  bakeAndAttachCachedGroup(cache, `body:${team}:${classId}`, bodyPivot, castShadow, shadowMeshes, (bTmp) => {
+    bTmp.add(mk(geos.torsoGeo, mats.featherBlack));
 
-  const chestStrip = mk(geos.visorGeo, teamAccentMat, false);
-  chestStrip.scale.set(0.84, 0.36, 0.25);
-  chestStrip.position.set(0, 0.845, 0.362);
-  chestStrip.rotation.x = -0.34;
-  bodyPivot.add(chestStrip);
+    const belly = mk(geos.bellyGeo, mats.bellyWhite, false);
+    bTmp.add(belly);
 
-  // Staggered triple chest-rig magazine pouches + glowing chem-light (keeps white belly unobstructed below!)
-  if (classSpec.helmetStyle !== 'tactical') {
-    for (let i = -1; i <= 1; i++) {
-      const mp = mk(geos.chestMagGeo, mats.gearDark, false);
-      mp.position.set(i * 0.082, 0.745, 0.364);
-      mp.rotation.x = -0.34;
-      bodyPivot.add(mp);
+    const tail = mk(geos.tailGeo, mats.featherBlack, false);
+    tail.position.set(0, 0.13, -0.37);
+    bTmp.add(tail);
+
+    const chestPlate = mk(geos.chestPlateGeo, vestMat, false);
+    chestPlate.position.set(0, 0.79, 0.332);
+    chestPlate.rotation.x = -0.34;
+    bTmp.add(chestPlate);
+
+    const chestStrip = mk(geos.visorGeo, teamAccentMat, false);
+    chestStrip.scale.set(0.84, 0.36, 0.25);
+    chestStrip.position.set(0, 0.845, 0.362);
+    chestStrip.rotation.x = -0.34;
+    bTmp.add(chestStrip);
+
+    if (classSpec.helmetStyle !== 'tactical') {
+      for (let i = -1; i <= 1; i++) {
+        const mp = mk(geos.chestMagGeo, mats.gearDark, false);
+        mp.position.set(i * 0.082, 0.745, 0.364);
+        mp.rotation.x = -0.34;
+        bTmp.add(mp);
+      }
     }
-  }
-  const chem = mk(geos.chemLightGeo, isBlue ? mats.visorBlue : mats.goggleAmber, false);
-  chem.position.set(-0.145, 0.84, 0.295);
-  chem.rotation.set(-0.34, 0, 0.18);
-  bodyPivot.add(chem);
+    const chem = mk(geos.chemLightGeo, isBlue ? mats.visorBlue : mats.goggleAmber, false);
+    chem.position.set(-0.145, 0.84, 0.295);
+    chem.rotation.set(-0.34, 0, 0.18);
+    bTmp.add(chem);
 
-  // Soft low collar & shoulder harness straps framing the neck smoothly
-  const collar = mk(geos.collarRingGeo, mats.gearDark, false);
-  collar.position.set(0, 0.94, 0.01);
-  bodyPivot.add(collar);
+    const collar = mk(geos.collarRingGeo, mats.gearDark, false);
+    collar.position.set(0, 0.94, 0.01);
+    bTmp.add(collar);
 
-  for (const side of [-1, 1]) {
-    const strap = mk(geos.harnessStrapGeo, mats.gearDark, false);
-    strap.position.set(side * 0.18, 0.86, 0.02);
-    strap.rotation.z = side * -0.14;
-    bodyPivot.add(strap);
-  }
-
-  // Low-slung tactical utility belt + side mag/utility pouches (white Tux belly shines above it!)
-  const belt = mk(geos.beltGeo, mats.gearDark, false);
-  belt.position.set(0, 0.25, 0);
-  bodyPivot.add(belt);
-
-  const buckle = mk(geos.beltBuckleGeo, mats.gearMid, false);
-  buckle.position.set(0, 0.25, 0.448);
-  bodyPivot.add(buckle);
-
-  for (const side of [-1, 1]) {
-    const sp = mk(geos.sidePouchGeo, mats.gearMid, false);
-    sp.position.set(side * 0.445, 0.27, 0.05);
-    bodyPivot.add(sp);
-    const frontPouch = mk(geos.pouchGeo, mats.gearDark, false);
-    frontPouch.position.set(side * 0.275, 0.27, 0.365);
-    frontPouch.rotation.y = side * 0.48;
-    bodyPivot.add(frontPouch);
-  }
-  // Right-hip tactical sidearm holster
-  const holster = mk(geos.holsterGeo, mats.gearDark, false);
-  holster.position.set(0.435, 0.2, -0.1);
-  holster.rotation.y = -0.22;
-  bodyPivot.add(holster);
-
-  // Rear tactical pack customized per BF2 Class!
-  const packMat =
-    classSpec.helmetStyle === 'medic'
-      ? mats.medicWhite
-      : classSpec.helmetStyle === 'cap'
-        ? mats.engineerHazard
-        : classSpec.helmetStyle === 'heavy'
-          ? mats.gunOlive
-          : vestMat;
-  const backpack = mk(geos.backpackGeo, packMat, false);
-  backpack.position.set(0, 0.56, -0.37);
-  bodyPivot.add(backpack);
-
-  const packTrim = mk(geos.packTrimGeo, mats.gearDark, false);
-  packTrim.position.set(0, 0.74, -0.37);
-  bodyPivot.add(packTrim);
-
-  // Backpack compression straps & lower rolled field tarp
-  for (const sx of [-0.1, 0.1]) {
-    const ps = mk(geos.packStrapGeo, mats.gearDark, false);
-    ps.position.set(sx, 0.56, -0.37);
-    bodyPivot.add(ps);
-  }
-  const packRoll = mk(geos.packRollGeo, mats.gunOlive, false);
-  packRoll.position.set(0, 0.32, -0.44);
-  bodyPivot.add(packRoll);
-
-  const radio = mk(geos.radioGeo, mats.gearDark, false);
-  radio.position.set(-0.15, 0.68, -0.44);
-  bodyPivot.add(radio);
-
-  const antenna = mk(geos.antennaGeo, mats.gearMid, false);
-  antenna.position.set(-0.15, 1.04, -0.45);
-  antenna.rotation.x = -0.09;
-  bodyPivot.add(antenna);
-
-  const iffBar = mk(geos.visorGeo, teamAccentMat, false);
-  iffBar.scale.set(0.76, 0.44, 0.32);
-  iffBar.position.set(0, 0.68, -0.475);
-  bodyPivot.add(iffBar);
-
-  // Class-Unique Torso / Pack Silhouette Details (BF2 Class Individuality!)
-  if (classSpec.helmetStyle === 'tactical') {
-    // Assault: 4x 40mm HE grenade rounds strapped across chest plate!
-    for (let i = 0; i < 4; i++) {
-      const rnd = mk(geos.heRoundGeo, mats.gunBrass, false);
-      rnd.position.set(-0.09 + i * 0.06, 0.75, 0.365);
-      rnd.rotation.x = -0.32;
-      bodyPivot.add(rnd);
-    }
-  } else if (classSpec.helmetStyle === 'medic') {
-    // Medic: Bold 3D Red Cross on white trauma pack + glowing emerald medical beacon!
-    const cv = mk(geos.crossVGeo, mats.medicRed, false);
-    cv.scale.set(1.4, 1.4, 1.0);
-    cv.position.set(0, 0.52, -0.472);
-    const ch = mk(geos.crossHGeo, mats.medicRed, false);
-    ch.scale.set(1.4, 1.4, 1.0);
-    ch.position.set(0, 0.52, -0.472);
-    const medBeacon = mk(geos.visorGeo, mats.nvgGlow, false);
-    medBeacon.scale.set(0.55, 0.3, 0.25);
-    medBeacon.position.set(0, 0.78, -0.475);
-    bodyPivot.add(cv, ch, medBeacon);
-  } else if (classSpec.helmetStyle === 'heavy') {
-    // Support: Heavy armored shoulder pauldrons + draped golden brass ammo belt over pack!
     for (const side of [-1, 1]) {
-      const pad = mk(geos.shoulderPadGeo, helmetMat, false);
-      pad.position.set(side * 0.385, 0.8, 0.02);
-      bodyPivot.add(pad);
+      const strap = mk(geos.harnessStrapGeo, mats.gearDark, false);
+      strap.position.set(side * 0.18, 0.86, 0.02);
+      strap.rotation.z = side * -0.14;
+      bTmp.add(strap);
     }
-    const beltStrap = mk(geos.wBeltGeo, mats.gunBrass, false);
-    beltStrap.scale.set(2.4, 1.1, 1.1);
-    beltStrap.position.set(0, 0.54, -0.475);
-    beltStrap.rotation.z = 0.38;
-    bodyPivot.add(beltStrap);
-  } else if (classSpec.helmetStyle === 'recon') {
-    // Recon: Draped camo sniper cape/mantle + twin sensor antenna!
-    const cloak = mk(geos.reconCloakGeo, mats.reconCamo, false);
-    cloak.position.set(0, 0.73, -0.02);
-    const ant2 = mk(geos.antennaGeo, mats.visorBlue, false);
-    ant2.scale.set(0.85, 0.78, 0.85);
-    ant2.position.set(0.14, 0.98, -0.44);
-    ant2.rotation.x = -0.14;
-    bodyPivot.add(cloak, ant2);
-  }
 
-  // --- ICONIC TEARDROP TUX HEAD, CLOSE-SET OVAL EYES & PILLOWY SMILING BEAK ---
+    const belt = mk(geos.beltGeo, mats.gearDark, false);
+    belt.position.set(0, 0.25, 0);
+    bTmp.add(belt);
+
+    const buckle = mk(geos.beltBuckleGeo, mats.gearMid, false);
+    buckle.position.set(0, 0.25, 0.448);
+    bTmp.add(buckle);
+
+    for (const side of [-1, 1]) {
+      const sp = mk(geos.sidePouchGeo, mats.gearMid, false);
+      sp.position.set(side * 0.445, 0.27, 0.05);
+      bTmp.add(sp);
+      const frontPouch = mk(geos.pouchGeo, mats.gearDark, false);
+      frontPouch.position.set(side * 0.275, 0.27, 0.365);
+      frontPouch.rotation.y = side * 0.48;
+      bTmp.add(frontPouch);
+    }
+    const holster = mk(geos.holsterGeo, mats.gearDark, false);
+    holster.position.set(0.435, 0.2, -0.1);
+    holster.rotation.y = -0.22;
+    bTmp.add(holster);
+
+    const packMat =
+      classSpec.helmetStyle === 'medic'
+        ? mats.medicWhite
+        : classSpec.helmetStyle === 'cap'
+          ? mats.engineerHazard
+          : classSpec.helmetStyle === 'heavy'
+            ? mats.gunOlive
+            : vestMat;
+    const backpack = mk(geos.backpackGeo, packMat, false);
+    backpack.position.set(0, 0.56, -0.37);
+    bTmp.add(backpack);
+
+    const packTrim = mk(geos.packTrimGeo, mats.gearDark, false);
+    packTrim.position.set(0, 0.74, -0.37);
+    bTmp.add(packTrim);
+
+    for (const sx of [-0.1, 0.1]) {
+      const ps = mk(geos.packStrapGeo, mats.gearDark, false);
+      ps.position.set(sx, 0.56, -0.37);
+      bTmp.add(ps);
+    }
+    const packRoll = mk(geos.packRollGeo, mats.gunOlive, false);
+    packRoll.position.set(0, 0.32, -0.44);
+    bTmp.add(packRoll);
+
+    const radio = mk(geos.radioGeo, mats.gearDark, false);
+    radio.position.set(-0.15, 0.68, -0.44);
+    bTmp.add(radio);
+
+    const antenna = mk(geos.antennaGeo, mats.gearMid, false);
+    antenna.position.set(-0.15, 1.04, -0.45);
+    antenna.rotation.x = -0.09;
+    bTmp.add(antenna);
+
+    const iffBar = mk(geos.visorGeo, teamAccentMat, false);
+    iffBar.scale.set(0.76, 0.44, 0.32);
+    iffBar.position.set(0, 0.68, -0.475);
+    bTmp.add(iffBar);
+
+    if (classSpec.helmetStyle === 'tactical') {
+      for (let i = 0; i < 4; i++) {
+        const rnd = mk(geos.heRoundGeo, mats.gunBrass, false);
+        rnd.position.set(-0.09 + i * 0.06, 0.75, 0.365);
+        rnd.rotation.x = -0.32;
+        bTmp.add(rnd);
+      }
+    } else if (classSpec.helmetStyle === 'medic') {
+      const cv = mk(geos.crossVGeo, mats.medicRed, false);
+      cv.scale.set(1.4, 1.4, 1.0);
+      cv.position.set(0, 0.52, -0.472);
+      const ch = mk(geos.crossHGeo, mats.medicRed, false);
+      ch.scale.set(1.4, 1.4, 1.0);
+      ch.position.set(0, 0.52, -0.472);
+      const medBeacon = mk(geos.visorGeo, mats.nvgGlow, false);
+      medBeacon.scale.set(0.55, 0.3, 0.25);
+      medBeacon.position.set(0, 0.78, -0.475);
+      bTmp.add(cv, ch, medBeacon);
+    } else if (classSpec.helmetStyle === 'heavy') {
+      for (const side of [-1, 1]) {
+        const pad = mk(geos.shoulderPadGeo, helmetMat, false);
+        pad.position.set(side * 0.385, 0.8, 0.02);
+        bTmp.add(pad);
+      }
+      const beltStrap = mk(geos.wBeltGeo, mats.gunBrass, false);
+      beltStrap.scale.set(2.4, 1.1, 1.1);
+      beltStrap.position.set(0, 0.54, -0.475);
+      beltStrap.rotation.z = 0.38;
+      bTmp.add(beltStrap);
+    } else if (classSpec.helmetStyle === 'recon') {
+      const cloak = mk(geos.reconCloakGeo, mats.reconCamo, false);
+      cloak.position.set(0, 0.73, -0.02);
+      const ant2 = mk(geos.antennaGeo, mats.visorBlue, false);
+      ant2.scale.set(0.85, 0.78, 0.85);
+      ant2.position.set(0.14, 0.98, -0.44);
+      ant2.rotation.x = -0.14;
+      bTmp.add(cloak, ant2);
+    }
+  });
+
+  // --- ICONIC TEARDROP TUX HEAD, CLOSE-SET OVAL EYES & PILLOWY SMILING BEAK (BATCHED & CACHED!) ---
   const headGroup = new THREE.Group();
   headGroup.position.set(0, 1.0, 0.015);
   bodyPivot.add(headGroup);
 
-  headGroup.add(mk(geos.headGeo, mats.featherBlack));
+  bakeAndAttachCachedGroup(cache, `head:${team}:${classId}`, headGroup, castShadow, shadowMeshes, (hTmp) => {
+    hTmp.add(mk(geos.headGeo, mats.featherBlack));
 
-  const irisMat = isBlue ? mats.eyeIrisBlue : mats.eyeIrisRed;
-  for (const side of [-1, 1]) {
-    // Subtle dark eye-socket rim seated cleanly on the front face of the teardrop head dome
-    const socket = mk(geos.eyeSocketGeo, mats.eyeSocket, false);
-    socket.position.set(side * 0.07, 0.246, 0.236);
-    socket.rotation.y = side * 0.22;
-
-    // Large vertical oval white Tux eyes set close together just like the reference image!
-    const ew = mk(geos.eyeWhiteGeo, mats.eyeWhite, false);
-    ew.position.set(side * 0.069, 0.246, 0.246);
-    ew.rotation.y = side * 0.2;
-
-    // Deep glossy dark iris + large oval pupil looking slightly inward/forward
-    const ei = mk(geos.eyeIrisGeo, irisMat, false);
-    ei.position.set(side * 0.062, 0.237, 0.265);
-    ei.rotation.y = side * 0.16;
-
-    const ep = mk(geos.eyePupilGeo, mats.eyePupil, false);
-    ep.position.set(side * 0.061, 0.236, 0.27);
-    ep.rotation.y = side * 0.14;
-
-    // Dual crisp specular catchlights for lifelike 3D render look
-    const eg1 = mk(geos.eyeGlintGeo, mats.eyeGlint, false);
-    eg1.position.set(side * 0.052 - 0.01, 0.264, 0.287);
-    const eg2 = mk(geos.eyeGlintSmallGeo, mats.eyeGlint, false);
-    eg2.position.set(side * 0.072, 0.217, 0.285);
-
-    // Subtle contoured brow ridge above eye
-    const brow = mk(geos.browGeo, mats.featherBlack, false);
-    brow.position.set(side * 0.074, 0.324, 0.234);
-    brow.rotation.z = side * 0.16;
-    brow.rotation.y = side * 0.22;
-
-    headGroup.add(socket, ew, ei, ep, eg1, eg2, brow);
-  }
-
-  // Pillowy smiling golden-orange Tux beak + subtle nostrils on upper bridge!
-  const beakTop = mk(geos.beakUpperGeo, mats.beakOrange, false);
-  beakTop.position.set(0, 0.15, 0.268);
-  const beakBot = mk(geos.beakLowerGeo, mats.beakLowerOrange, false);
-  beakBot.position.set(0, 0.128, 0.26);
-  headGroup.add(beakTop, beakBot);
-
-  for (const side of [-1, 1]) {
-    const nostril = mk(geos.nostrilGeo, mats.beakNostril, false);
-    nostril.position.set(side * 0.028, 0.191, 0.322);
-    headGroup.add(nostril);
-  }
-
-  // Class-specific Headgear seated cleanly on Tux's teardrop head dome
-  if (classSpec.helmetStyle === 'tactical' || classSpec.helmetStyle === 'heavy') {
-    const dome = mk(geos.helmetDomeGeo, helmetMat);
-    dome.position.set(0, 0.27, -0.01);
-    const brim = mk(geos.helmetBrimGeo, helmetMat, false);
-    brim.position.set(0, 0.285, -0.01);
-    const visor = mk(geos.visorGeo, teamAccentMat, false);
-    visor.position.set(0, 0.352, 0.195);
-    // Rear NVG counterweight battery pack + green IFF strobe + helmet chinstrap
-    const hBat = mk(geos.helmetBatteryGeo, mats.gearDark, false);
-    hBat.position.set(0, 0.31, -0.285);
-    const hStrobe = mk(geos.eyeGlintGeo, mats.nvgGlow, false);
-    hStrobe.scale.set(1.3, 1.0, 1.3);
-    hStrobe.position.set(0, 0.485, -0.05);
-    const chin = mk(geos.chinStrapGeo, mats.gearDark, false);
-    chin.position.set(0, 0.22, 0.01);
-    chin.rotation.x = Math.PI * 0.72;
-    headGroup.add(dome, brim, visor, hBat, hStrobe, chin);
-
+    const irisMat = isBlue ? mats.eyeIrisBlue : mats.eyeIrisRed;
     for (const side of [-1, 1]) {
-      const rail = mk(geos.helmetRailGeo, mats.gearDark, false);
-      rail.position.set(side * 0.258, 0.305, 0.0);
-      headGroup.add(rail);
+      const socket = mk(geos.eyeSocketGeo, mats.eyeSocket, false);
+      socket.position.set(side * 0.07, 0.246, 0.236);
+      socket.rotation.y = side * 0.22;
+
+      const ew = mk(geos.eyeWhiteGeo, mats.eyeWhite, false);
+      ew.position.set(side * 0.069, 0.246, 0.246);
+      ew.rotation.y = side * 0.2;
+
+      const ei = mk(geos.eyeIrisGeo, irisMat, false);
+      ei.position.set(side * 0.062, 0.237, 0.265);
+      ei.rotation.y = side * 0.16;
+
+      const ep = mk(geos.eyePupilGeo, mats.eyePupil, false);
+      ep.position.set(side * 0.061, 0.236, 0.27);
+      ep.rotation.y = side * 0.14;
+
+      const eg1 = mk(geos.eyeGlintGeo, mats.eyeGlint, false);
+      eg1.position.set(side * 0.052 - 0.01, 0.264, 0.287);
+      const eg2 = mk(geos.eyeGlintSmallGeo, mats.eyeGlint, false);
+      eg2.position.set(side * 0.072, 0.217, 0.285);
+
+      const brow = mk(geos.browGeo, mats.featherBlack, false);
+      brow.position.set(side * 0.074, 0.324, 0.234);
+      brow.rotation.z = side * 0.16;
+      brow.rotation.y = side * 0.22;
+
+      hTmp.add(socket, ew, ei, ep, eg1, eg2, brow);
     }
 
-    if (classSpec.helmetStyle === 'tactical') {
-      const mount = mk(geos.nvgMountGeo, mats.gearDark, false);
-      mount.position.set(0, 0.455, 0.175);
-      headGroup.add(mount);
+    const beakTop = mk(geos.beakUpperGeo, mats.beakOrange, false);
+    beakTop.position.set(0, 0.15, 0.268);
+    const beakBot = mk(geos.beakLowerGeo, mats.beakLowerOrange, false);
+    beakBot.position.set(0, 0.128, 0.26);
+    hTmp.add(beakTop, beakBot);
+
+    for (const side of [-1, 1]) {
+      const nostril = mk(geos.nostrilGeo, mats.beakNostril, false);
+      nostril.position.set(side * 0.028, 0.191, 0.322);
+      hTmp.add(nostril);
+    }
+
+    if (classSpec.helmetStyle === 'tactical' || classSpec.helmetStyle === 'heavy') {
+      const dome = mk(geos.helmetDomeGeo, helmetMat);
+      dome.position.set(0, 0.27, -0.01);
+      const brim = mk(geos.helmetBrimGeo, helmetMat, false);
+      brim.position.set(0, 0.285, -0.01);
+      const visor = mk(geos.visorGeo, teamAccentMat, false);
+      visor.position.set(0, 0.352, 0.195);
+      const hBat = mk(geos.helmetBatteryGeo, mats.gearDark, false);
+      hBat.position.set(0, 0.31, -0.285);
+      const hStrobe = mk(geos.eyeGlintGeo, mats.nvgGlow, false);
+      hStrobe.scale.set(1.3, 1.0, 1.3);
+      hStrobe.position.set(0, 0.485, -0.05);
+      const chin = mk(geos.chinStrapGeo, mats.gearDark, false);
+      chin.position.set(0, 0.22, 0.01);
+      chin.rotation.x = Math.PI * 0.72;
+      hTmp.add(dome, brim, visor, hBat, hStrobe, chin);
+
       for (const side of [-1, 1]) {
-        const tube = mk(geos.nvgTubeGeo, mats.gearMid, false);
-        tube.position.set(side * 0.045, 0.482, 0.215);
-        tube.rotation.x = -0.35;
-        const lens = mk(geos.eyeGlintGeo, mats.nvgGlow, false);
-        lens.position.set(side * 0.045, 0.497, 0.262);
-        headGroup.add(tube, lens);
+        const rail = mk(geos.helmetRailGeo, mats.gearDark, false);
+        rail.position.set(side * 0.258, 0.305, 0.0);
+        hTmp.add(rail);
       }
-    } else {
-      // Heavy Support ballistic tinted face-shield visor
-      const shield = mk(geos.heavyVisorGeo, mats.visorGlass, false);
-      shield.position.set(0, 0.245, 0.02);
-      headGroup.add(shield);
-    }
-  } else if (classSpec.helmetStyle === 'medic') {
-    // Classic BF2 Medic Helmet: Team dome + crisp white medic band + bold 3D Red Cross on front!
-    const dome = mk(geos.helmetDomeGeo, helmetMat);
-    dome.position.set(0, 0.27, -0.01);
-    const band = mk(geos.medicBandGeo, mats.medicWhite, false);
-    band.position.set(0, 0.312, -0.01);
-    const crossV = mk(geos.crossVGeo, mats.medicRed, false);
-    crossV.position.set(0, 0.355, 0.258);
-    const crossH = mk(geos.crossHGeo, mats.medicRed, false);
-    crossH.position.set(0, 0.355, 0.258);
-    headGroup.add(dome, band, crossV, crossH);
-  } else if (classSpec.helmetStyle === 'cap') {
-    const dome = mk(geos.helmetDomeGeo, helmetMat);
-    dome.scale.set(0.92, 0.8, 0.94);
-    dome.position.set(0, 0.295, -0.01);
-    const capPeak = mk(geos.capBrimGeo, helmetMat, false);
-    capPeak.position.set(0, 0.335, 0.23);
-    // Engineer amber welding/ballistic goggles strapped across cap front!
-    for (const side of [-1, 1]) {
-      const gog = mk(geos.goggleLensGeo, mats.goggleAmber, false);
-      gog.position.set(side * 0.072, 0.382, 0.215);
-      gog.rotation.y = side * 0.22;
-      headGroup.add(gog);
-    }
-    const lEar = mk(geos.earcupGeo, teamAccentMat, false);
-    lEar.position.set(-0.242, 0.24, 0.0);
-    const rEar = mk(geos.earcupGeo, teamAccentMat, false);
-    rEar.position.set(0.242, 0.24, 0.0);
-    const mic = mk(geos.micArmGeo, mats.gearDark, false);
-    mic.position.set(-0.195, 0.175, 0.12);
-    mic.rotation.y = 0.54;
-    headGroup.add(dome, capPeak, lEar, rEar, mic);
-  } else {
-    const hood = mk(geos.reconHoodGeo, helmetMat);
-    hood.position.set(0, 0.44, -0.015);
-    const monocle = mk(geos.monocleGeo, teamAccentMat, false);
-    monocle.position.set(0.075, 0.245, 0.265);
-    const band = mk(geos.visorGeo, teamAccentMat, false);
-    band.scale.set(0.82, 0.4, 0.38);
-    band.position.set(0, 0.355, 0.165);
-    headGroup.add(hood, monocle, band);
-  }
 
-  // --- ARTICULATED TWO-SEGMENT TUX FLIPPERS (Shoulder -> Forearm -> Tactical Glove & Thumb) ---
+      if (classSpec.helmetStyle === 'tactical') {
+        const mount = mk(geos.nvgMountGeo, mats.gearDark, false);
+        mount.position.set(0, 0.455, 0.175);
+        hTmp.add(mount);
+        for (const side of [-1, 1]) {
+          const tube = mk(geos.nvgTubeGeo, mats.gearMid, false);
+          tube.position.set(side * 0.045, 0.482, 0.215);
+          tube.rotation.x = -0.35;
+          const lens = mk(geos.eyeGlintGeo, mats.nvgGlow, false);
+          lens.position.set(side * 0.045, 0.497, 0.262);
+          hTmp.add(tube, lens);
+        }
+      } else {
+        const shield = mk(geos.heavyVisorGeo, mats.visorGlass, false);
+        shield.position.set(0, 0.245, 0.02);
+        hTmp.add(shield);
+      }
+    } else if (classSpec.helmetStyle === 'medic') {
+      const dome = mk(geos.helmetDomeGeo, helmetMat);
+      dome.position.set(0, 0.27, -0.01);
+      const band = mk(geos.medicBandGeo, mats.medicWhite, false);
+      band.position.set(0, 0.312, -0.01);
+      const crossV = mk(geos.crossVGeo, mats.medicRed, false);
+      crossV.position.set(0, 0.355, 0.258);
+      const crossH = mk(geos.crossHGeo, mats.medicRed, false);
+      crossH.position.set(0, 0.355, 0.258);
+      hTmp.add(dome, band, crossV, crossH);
+    } else if (classSpec.helmetStyle === 'cap') {
+      const dome = mk(geos.helmetDomeGeo, helmetMat);
+      dome.scale.set(0.92, 0.8, 0.94);
+      dome.position.set(0, 0.295, -0.01);
+      const capPeak = mk(geos.capBrimGeo, helmetMat, false);
+      capPeak.position.set(0, 0.335, 0.23);
+      for (const side of [-1, 1]) {
+        const gog = mk(geos.goggleLensGeo, mats.goggleAmber, false);
+        gog.position.set(side * 0.072, 0.382, 0.215);
+        gog.rotation.y = side * 0.22;
+        hTmp.add(gog);
+      }
+      const lEar = mk(geos.earcupGeo, teamAccentMat, false);
+      lEar.position.set(-0.242, 0.24, 0.0);
+      const rEar = mk(geos.earcupGeo, teamAccentMat, false);
+      rEar.position.set(0.242, 0.24, 0.0);
+      const mic = mk(geos.micArmGeo, mats.gearDark, false);
+      mic.position.set(-0.195, 0.175, 0.12);
+      mic.rotation.y = 0.54;
+      hTmp.add(dome, capPeak, lEar, rEar, mic);
+    } else {
+      const hood = mk(geos.reconHoodGeo, helmetMat);
+      hood.position.set(0, 0.44, -0.015);
+      const monocle = mk(geos.monocleGeo, teamAccentMat, false);
+      monocle.position.set(0.075, 0.245, 0.265);
+      const band = mk(geos.visorGeo, teamAccentMat, false);
+      band.scale.set(0.82, 0.4, 0.38);
+      band.position.set(0, 0.355, 0.165);
+      hTmp.add(hood, monocle, band);
+    }
+  });
+
+  // --- ARTICULATED TWO-SEGMENT TUX FLIPPERS (BATCHED & CACHED!) ---
   const buildFlipper = (side: -1 | 1) => {
     const shoulder = new THREE.Group();
     shoulder.position.set(side * 0.34, 0.78, 0.04);
-    shoulder.add(mk(geos.upperFlipperGeo, mats.featherBlack));
-
-    if (classSpec.helmetStyle === 'medic') {
-      const armBand = mk(geos.medicArmbandGeo, mats.medicWhite, false);
-      armBand.position.set(0, -0.1, 0.01);
-      const stripe = mk(geos.medicArmbandGeo, mats.medicRed, false);
-      stripe.scale.set(1.04, 0.42, 1.04);
-      stripe.position.set(0, -0.1, 0.01);
-      shoulder.add(armBand, stripe);
-    }
+    const upperKey = `upperFlip:${classSpec.helmetStyle === 'medic' ? 'medic' : 'std'}`;
+    bakeAndAttachCachedGroup(cache, upperKey, shoulder, castShadow, shadowMeshes, (uTmp) => {
+      uTmp.add(mk(geos.upperFlipperGeo, mats.featherBlack));
+      if (classSpec.helmetStyle === 'medic') {
+        const armBand = mk(geos.medicArmbandGeo, mats.medicWhite, false);
+        armBand.position.set(0, -0.1, 0.01);
+        const stripe = mk(geos.medicArmbandGeo, mats.medicRed, false);
+        stripe.scale.set(1.04, 0.42, 1.04);
+        stripe.position.set(0, -0.1, 0.01);
+        uTmp.add(armBand, stripe);
+      }
+    });
 
     const forearm = new THREE.Group();
     forearm.position.set(0, -0.21, 0.02);
-    forearm.add(mk(geos.lowerFlipperGeo, mats.featherBlack));
-
-    // Tactical wrist cuff with team IFF accent + armored operator glove + thumb
-    const cuff = mk(geos.gloveCuffGeo, teamAccentMat, false);
-    cuff.position.set(0, -0.145, 0.015);
-    const palm = mk(geos.glovePalmGeo, mats.gloveMat, false);
-    palm.position.set(0, -0.205, 0.022);
-    const thumb = mk(geos.gloveThumbGeo, mats.gloveMat, false);
-    thumb.position.set(-side * 0.036, -0.21, 0.056);
-    thumb.rotation.set(0.5, 0, side * 0.4);
-    forearm.add(cuff, palm, thumb);
+    bakeAndAttachCachedGroup(cache, `forearm:${team}:${side}`, forearm, castShadow, shadowMeshes, (fTmp) => {
+      fTmp.add(mk(geos.lowerFlipperGeo, mats.featherBlack));
+      const cuff = mk(geos.gloveCuffGeo, teamAccentMat, false);
+      cuff.position.set(0, -0.145, 0.015);
+      const palm = mk(geos.glovePalmGeo, mats.gloveMat, false);
+      palm.position.set(0, -0.205, 0.022);
+      const thumb = mk(geos.gloveThumbGeo, mats.gloveMat, false);
+      thumb.position.set(-side * 0.036, -0.21, 0.056);
+      thumb.rotation.set(0.5, 0, side * 0.4);
+      fTmp.add(cuff, palm, thumb);
+    });
 
     shoulder.add(forearm);
     bodyPivot.add(shoulder);
@@ -1544,7 +1634,7 @@ export function createTuxSoldierRig(
   const rightFlipper = rightArm.shoulder;
   const rightForearm = rightArm.forearm;
 
-  // --- THIRD-PERSON AUTHENTIC 3D WEAPON ---
+  // --- THIRD-PERSON AUTHENTIC 3D WEAPON (BATCHED & CACHED!) ---
   const weaponPivot = new THREE.Group();
   const isPistol = weaponId === 'p99_tux' || weaponId === 'deagle_rm';
   const isLmg = weaponId === 'm249_krnl' || weaponId === 'pkm_sys';
@@ -1554,7 +1644,15 @@ export function createTuxSoldierRig(
   weaponPivot.position.set(weaponBaseX, weaponBaseY, weaponBaseZ);
   bodyPivot.add(weaponPivot);
 
-  const muzzleZ = buildThirdPersonWeapon(weaponPivot, weaponId, cache, false);
+  let muzzleZ = cache.weaponMuzzles.get(weaponId) ?? 0.78;
+  if (cache.weaponMuzzles.has(weaponId)) {
+    bakeAndAttachCachedGroup(cache, `wpn:${weaponId}`, weaponPivot, false, shadowMeshes, () => {});
+  } else {
+    bakeAndAttachCachedGroup(cache, `wpn:${weaponId}`, weaponPivot, false, shadowMeshes, (wTmp) => {
+      muzzleZ = buildThirdPersonWeapon(wTmp, weaponId, cache, false);
+    });
+    cache.weaponMuzzles.set(weaponId, muzzleZ);
+  }
 
   const muzzleFlash = new THREE.Sprite(cache.muzzleSpriteMat);
   muzzleFlash.position.set(0, 0.02, muzzleZ);
@@ -1562,21 +1660,23 @@ export function createTuxSoldierRig(
   muzzleFlash.visible = false;
   weaponPivot.add(muzzleFlash);
 
-  // --- SCULPTED THREE-TOED WEBBED GOLDEN-ORANGE TUX FEET ---
-  const buildFoot = (xPos: number, yawOut: number) => {
+  // --- SCULPTED THREE-TOED WEBBED GOLDEN-ORANGE TUX FEET (BATCHED & CACHED!) ---
+  const buildFoot = (xPos: number, yawOut: number, sideTag: 'L' | 'R') => {
     const foot = new THREE.Group();
     foot.position.set(xPos, 0.0, 0.04);
-    const pad = mk(geos.webbedFootGeo, mats.footOrange, false);
-    pad.rotation.y = yawOut;
-    const ankle = mk(geos.footAnkleGeo, mats.featherBlack, false);
-    const strap = mk(geos.ankleStrapGeo, mats.gearDark, false);
-    foot.add(pad, ankle, strap);
+    bakeAndAttachCachedGroup(cache, `foot:${sideTag}`, foot, false, shadowMeshes, (ftTmp) => {
+      const pad = mk(geos.webbedFootGeo, mats.footOrange, false);
+      pad.rotation.y = yawOut;
+      const ankle = mk(geos.footAnkleGeo, mats.featherBlack, false);
+      const strap = mk(geos.ankleStrapGeo, mats.gearDark, false);
+      ftTmp.add(pad, ankle, strap);
+    });
     root.add(foot);
     return foot;
   };
 
-  const leftFoot = buildFoot(-0.175, 0.22);
-  const rightFoot = buildFoot(0.175, -0.22);
+  const leftFoot = buildFoot(-0.175, 0.22, 'L');
+  const rightFoot = buildFoot(0.175, -0.22, 'R');
 
   // Weapon-tailored base arm poses: positive Z on left & negative Z on right swing flippers INWARD toward the weapon!
   const leftBaseShoulderX = isPistol ? -0.92 : -0.82;

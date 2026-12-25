@@ -1172,101 +1172,9 @@ function createShockRingTexture(): THREE.CanvasTexture {
   return finishTexture(c, 1, 1, 1, true, true);
 }
 
-function createBumpMapTexture(
-  kind: 'concrete' | 'corrugated' | 'wood' | 'armor',
-  size: number,
-  aniso: number
-): THREE.CanvasTexture {
-  const [c, ctx] = makeCanvas(size);
-  const rand = mulberry32(kind === 'concrete' ? 1201 : kind === 'corrugated' ? 1301 : kind === 'wood' ? 1401 : 1501);
-  ctx.fillStyle = '#808080';
-  ctx.fillRect(0, 0, size, size);
-
-  if (kind === 'corrugated') {
-    const ribs = 16;
-    const ribW = size / ribs;
-    for (let i = 0; i < ribs; i++) {
-      const x = i * ribW;
-      const grad = ctx.createLinearGradient(x, 0, x + ribW, 0);
-      grad.addColorStop(0, '#2a2a2a');
-      grad.addColorStop(0.24, '#e4e4e4');
-      grad.addColorStop(0.55, '#dcdcdc');
-      grad.addColorStop(0.82, '#3a3a3a');
-      grad.addColorStop(1, '#262626');
-      ctx.fillStyle = grad;
-      ctx.fillRect(x, 0, ribW, size);
-    }
-    ctx.fillStyle = '#b4b4b4';
-    ctx.fillRect(0, 0, size, size * 0.088);
-    ctx.fillRect(0, size * 0.912, size, size * 0.088);
-  } else if (kind === 'wood') {
-    const planks = 6;
-    const pH = size / planks;
-    for (let i = 0; i < planks; i++) {
-      const base = 132 + Math.floor((rand() - 0.5) * 26);
-      ctx.fillStyle = `rgb(${base},${base},${base})`;
-      ctx.fillRect(0, i * pH, size, pH - 2);
-      ctx.fillStyle = '#202020';
-      ctx.fillRect(0, (i + 1) * pH - 2, size, 2.5);
-    }
-    const f = size * 0.1;
-    ctx.strokeStyle = '#d8d8d8';
-    ctx.lineWidth = f;
-    ctx.strokeRect(f / 2, f / 2, size - f, size - f);
-    ctx.beginPath();
-    ctx.moveTo(f, f);
-    ctx.lineTo(size - f, size - f);
-    ctx.strokeStyle = '#c8c8c8';
-    ctx.lineWidth = f * 0.72;
-    ctx.stroke();
-  } else {
-    // Concrete or Armor plate recessed joints + bolts + surface grain
-    for (let i = 0; i < size * 10; i++) {
-      const v = 110 + Math.floor(rand() * 38);
-      ctx.fillStyle = `rgb(${v},${v},${v})`;
-      ctx.fillRect(rand() * size, rand() * size, 2, 2);
-    }
-    const step = size / 2;
-    ctx.strokeStyle = '#1c1c1c';
-    ctx.lineWidth = Math.max(2, size / 96);
-    for (let i = 0; i <= size; i += step) {
-      ctx.beginPath();
-      ctx.moveTo(i, 0);
-      ctx.lineTo(i, size);
-      ctx.stroke();
-      ctx.beginPath();
-      ctx.moveTo(0, i);
-      ctx.lineTo(size, i);
-      ctx.stroke();
-    }
-    const inset = size * 0.075;
-    const br = Math.max(2, size / 75);
-    for (let gx = 0; gx < 2; gx++) {
-      for (let gy = 0; gy < 2; gy++) {
-        const bx = gx * step;
-        const by = gy * step;
-        for (const [dx, dy] of [
-          [inset, inset],
-          [step - inset, inset],
-          [inset, step - inset],
-          [step - inset, step - inset],
-        ]) {
-          ctx.fillStyle = kind === 'armor' ? '#e6e6e6' : '#262626';
-          ctx.beginPath();
-          ctx.arc(bx + dx, by + dy, br, 0, Math.PI * 2);
-          ctx.fill();
-        }
-      }
-    }
-  }
-
-  return finishTexture(c, 1, 1, aniso, false);
-}
-
 export function createTextureLibrary(size: number, maxAnisotropy: number): TextureLibrary {
   const aniso = Math.min(4, Math.max(1, maxAnisotropy));
   const texSize = Math.max(128, Math.min(512, size));
-  const bumpSize = Math.min(256, texSize);
 
   const snowGround = createSnowTexture(texSize, aniso);
   const desertGround = createDesertGroundTexture(texSize, aniso);
@@ -1293,10 +1201,6 @@ export function createTextureLibrary(size: number, maxAnisotropy: number): Textu
   const reticleReflexAmber = createHoloReticleTexture('#ffbf24', '#ff7b00', 'chevron');
   const reticleLmgGreen = createHoloReticleTexture('#34f5a8', '#00d97e', 'lmg');
   const flagEmblem = createFlagEmblemTexture();
-  const bumpConcrete = createBumpMapTexture('concrete', bumpSize, aniso);
-  const bumpCorrugated = createBumpMapTexture('corrugated', bumpSize, aniso);
-  const bumpWood = createBumpMapTexture('wood', bumpSize, aniso);
-  const bumpArmor = createBumpMapTexture('armor', bumpSize, aniso);
   const bulletDecal = createBulletDecalTexture();
   const contactShadow = createContactShadowTexture();
   const shockRing = createShockRingTexture();
@@ -1327,10 +1231,6 @@ export function createTextureLibrary(size: number, maxAnisotropy: number): Textu
     reticleReflexAmber,
     reticleLmgGreen,
     flagEmblem,
-    bumpConcrete,
-    bumpCorrugated,
-    bumpWood,
-    bumpArmor,
     bulletDecal,
     contactShadow,
     shockRing,
@@ -1362,10 +1262,6 @@ export function createTextureLibrary(size: number, maxAnisotropy: number): Textu
     reticleReflexAmber,
     reticleLmgGreen,
     flagEmblem,
-    bumpConcrete,
-    bumpCorrugated,
-    bumpWood,
-    bumpArmor,
     bulletDecal,
     contactShadow,
     shockRing,

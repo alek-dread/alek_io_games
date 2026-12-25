@@ -75,83 +75,25 @@ export function buildIronBasinMap(textures: TextureLibrary, shadowsEnabled: bool
   disposableGeos.push(terrainMesh.geometry);
   disposableMats.push(terrainMesh.material as THREE.Material);
 
-  // Shared desert-tinted industrial Phong & Lambert materials with optional procedural bump relief!
+  // Ultra-fast Lambert for matte architectural surfaces + clean bump-free Phong sheen on metals/glass!
   const mats: Record<MatBucketKey, THREE.Material> = {
-    concrete: new THREE.MeshPhongMaterial({
-      map: textures.concrete,
-      bumpMap: textures.bumpConcrete ?? null,
-      bumpScale: 0.025,
-      color: 0xe8dcc8,
-      specular: 0x3b342b,
-      shininess: 14,
-    }),
-    concreteDark: new THREE.MeshPhongMaterial({
-      map: textures.concreteDark,
-      bumpMap: textures.bumpConcrete ?? null,
-      bumpScale: 0.028,
-      color: 0xc2b8a8,
-      specular: 0x383530,
-      shininess: 16,
-    }),
-    hangarMetal: new THREE.MeshPhongMaterial({
-      map: textures.hangarMetal,
-      bumpMap: textures.bumpCorrugated ?? null,
-      bumpScale: 0.034,
-      color: 0xb2b8bc,
-      specular: 0x6f757a,
-      shininess: 42,
-    }),
-    containerBlue: new THREE.MeshPhongMaterial({
-      map: textures.containerBlue,
-      bumpMap: textures.bumpCorrugated ?? null,
-      bumpScale: 0.036,
-      specular: 0x4b749e,
-      shininess: 36,
-    }),
-    containerRed: new THREE.MeshPhongMaterial({
-      map: textures.containerRed,
-      bumpMap: textures.bumpCorrugated ?? null,
-      bumpScale: 0.036,
-      specular: 0x8f4e4e,
-      shininess: 36,
-    }),
-    containerOlive: new THREE.MeshPhongMaterial({
-      map: textures.containerOlive,
-      bumpMap: textures.bumpCorrugated ?? null,
-      bumpScale: 0.036,
-      specular: 0x526955,
-      shininess: 30,
-    }),
-    containerHazard: new THREE.MeshPhongMaterial({
-      map: textures.containerHazard,
-      bumpMap: textures.bumpCorrugated ?? null,
-      bumpScale: 0.036,
-      specular: 0x997442,
-      shininess: 34,
-    }),
-    woodCrate: new THREE.MeshPhongMaterial({
-      map: textures.woodCrate,
-      bumpMap: textures.bumpWood ?? null,
-      bumpScale: 0.026,
-      specular: 0x3b2c1d,
-      shininess: 12,
-    }),
+    concrete: new THREE.MeshLambertMaterial({ map: textures.concrete, color: 0xe8dcc8 }),
+    concreteDark: new THREE.MeshLambertMaterial({ map: textures.concreteDark, color: 0xc2b8a8 }),
+    hangarMetal: new THREE.MeshLambertMaterial({ map: textures.hangarMetal, color: 0xb2b8bc }),
+    containerBlue: new THREE.MeshLambertMaterial({ map: textures.containerBlue }),
+    containerRed: new THREE.MeshLambertMaterial({ map: textures.containerRed }),
+    containerOlive: new THREE.MeshLambertMaterial({ map: textures.containerOlive }),
+    containerHazard: new THREE.MeshLambertMaterial({ map: textures.containerHazard }),
+    woodCrate: new THREE.MeshLambertMaterial({ map: textures.woodCrate }),
     sandbag: new THREE.MeshLambertMaterial({ map: textures.sandbag, color: 0xe6d4b2 }),
-    armorPlate: new THREE.MeshPhongMaterial({
-      map: textures.armorPlate,
-      bumpMap: textures.bumpArmor ?? null,
-      bumpScale: 0.03,
-      color: 0x9aa4ac,
-      specular: 0x737e88,
-      shininess: 52,
-    }),
+    armorPlate: new THREE.MeshPhongMaterial({ map: textures.armorPlate, color: 0x9aa4ac, specular: 0x67727c, shininess: 44 }),
     asphalt: new THREE.MeshLambertMaterial({ map: textures.asphalt, color: 0xb0aba2 }),
-    steelDark: new THREE.MeshPhongMaterial({ color: 0x3b4048, specular: 0x7c8694, shininess: 56 }),
-    accentBlue: new THREE.MeshPhongMaterial({ color: 0x0ea5e9, specular: 0x7dd3fc, shininess: 46 }),
-    accentRed: new THREE.MeshPhongMaterial({ color: 0xdc2626, specular: 0xfca5a5, shininess: 46 }),
-    snowRoof: new THREE.MeshLambertMaterial({ color: 0xd6bfa0 }), // sandy weathered industrial roof
+    steelDark: new THREE.MeshPhongMaterial({ color: 0x3b4048, specular: 0x737e8c, shininess: 50 }),
+    accentBlue: new THREE.MeshLambertMaterial({ color: 0x0ea5e9 }),
+    accentRed: new THREE.MeshLambertMaterial({ color: 0xdc2626 }),
+    snowRoof: new THREE.MeshLambertMaterial({ color: 0xd6bfa0 }),
     hazardStripe: new THREE.MeshLambertMaterial({ map: textures.hazardStripe }),
-    glassTint: new THREE.MeshPhongMaterial({ color: 0x16324f, specular: 0xfde68a, shininess: 115 }),
+    glassTint: new THREE.MeshPhongMaterial({ color: 0x16324f, specular: 0xfde68a, shininess: 110 }),
     lampGlow: new THREE.MeshBasicMaterial({ color: 0xffe8a6 }),
   };
   disposableMats.push(...Object.values(mats));
@@ -738,8 +680,8 @@ export function buildIronBasinMap(textures: TextureLibrary, shadowsEnabled: bool
   // Sculpted Arid Mediterranean Cypress / Steppe Pine (3 instanced meshes total with organic bough droop & AO!)
   const trunkGeo = new THREE.CylinderGeometry(0.18, 0.38, 3.25, 7);
   trunkGeo.translate(0, 1.6, 0);
-  const crownLowGeo = buildSculptedConiferTierGeo(2.2, 4.3, 4.05, 10, 41, false);
-  const crownTopGeo = buildSculptedConiferTierGeo(1.52, 3.55, 6.25, 9, 53, false);
+  const crownLowGeo = buildSculptedConiferTierGeo(2.2, 4.3, 4.05, 8, 41, false);
+  const crownTopGeo = buildSculptedConiferTierGeo(1.52, 3.55, 6.25, 7, 53, false);
   const trunkMat = new THREE.MeshLambertMaterial({ color: 0x5d422e });
   const foliageMat = new THREE.MeshLambertMaterial({ color: 0xffffff, vertexColors: true });
   disposableGeos.push(trunkGeo, crownLowGeo, crownTopGeo);

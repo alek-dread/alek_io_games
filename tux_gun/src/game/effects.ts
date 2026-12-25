@@ -188,8 +188,8 @@ export class EffectsManager {
     }
     this.root.add(this.tracerMesh);
 
-    // 2. Pooled Multi-purpose Particles (Feathers, Sparks, Snow Puffs, Explosion Fire/Smoke — 1 draw call!)
-    const partGeo = new THREE.IcosahedronGeometry(0.16, 1);
+    // 2. Pooled Multi-purpose Particles (Feathers, Sparks, Snow Puffs, Explosion Fire/Smoke — 1 draw call, 20 tris/puff!)
+    const partGeo = new THREE.IcosahedronGeometry(0.16, 0);
     const partMat = new THREE.MeshBasicMaterial({ color: 0xffffff });
     this.particleMesh = new THREE.InstancedMesh(partGeo, partMat, MAX_PARTICLES_CAP);
     this.particleMesh.frustumCulled = false;
