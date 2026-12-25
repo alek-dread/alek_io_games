@@ -147,8 +147,9 @@ export function attachSnowCapShader(mat: THREE.MeshStandardMaterial, strength = 
         float snowAmt = smoothstep(0.32, 0.72, normalize(vSnowWorldNorm).y) * ${strength.toFixed(3)};
         // Cool desaturation on granite sides + crisp alpine snow dusting on top surfaces!
         float rockLuma = dot(diffuseColor.rgb, vec3(0.299, 0.587, 0.114));
-        vec3 coldGranite = mix(diffuseColor.rgb, vec3(rockLuma) * vec3(0.84, 0.91, 1.02), 0.72);
-        diffuseColor.rgb = mix(coldGranite, vec3(0.72, 0.78, 0.85), snowAmt);`
+        vec3 coldGranite = mix(diffuseColor.rgb, vec3(rockLuma) * vec3(0.92, 0.96, 1.04), 0.70);
+        coldGranite = max(coldGranite, vec3(0.11, 0.12, 0.14));
+        diffuseColor.rgb = mix(coldGranite, vec3(0.74, 0.79, 0.85), snowAmt);`
       )
       .replace(
         '#include <roughnessmap_fragment>',
@@ -332,20 +333,34 @@ export class AssetBank {
           }
           // Calibrate specific CC0 asset finishes for cohesive battlefield lighting
           if (id === 'oil_drum_red') {
-            stdMat.color.setHex(0xb82222);
-            stdMat.roughness = 0.46;
-            stdMat.metalness = 0.38;
+            stdMat.color.setHex(0xb03e3a);
+            stdMat.roughness = 0.5;
+            stdMat.metalness = 0.34;
+            stdMat.envMapIntensity = 0.9;
           } else if (id === 'shipping_container') {
-            stdMat.roughness = 0.62;
-            stdMat.metalness = 0.32;
+            stdMat.roughness = 0.64;
+            stdMat.metalness = 0.28;
+            stdMat.envMapIntensity = 0.95;
           } else if (id === 'snow_spruce') {
-            stdMat.color.setHex(0xd0dce8);
+            stdMat.color.setHex(0xdce3ec);
             stdMat.roughness = Math.max(stdMat.roughness, 0.88);
-            stdMat.envMapIntensity = 0.42;
+            stdMat.envMapIntensity = 0.82;
+          } else if (id === 'alpine_fir') {
+            stdMat.color.setHex(0xc8d2c4);
+            stdMat.roughness = Math.max(stdMat.roughness, 0.86);
+            stdMat.envMapIntensity = 0.88;
+          } else if (id === 'desert_cypress') {
+            stdMat.color.setHex(0xe2ead8);
+            stdMat.roughness = Math.max(stdMat.roughness, 0.84);
+            stdMat.envMapIntensity = 0.96;
+          } else if (id === 'military_crate') {
+            stdMat.color.setHex(0xd6cab6);
+            stdMat.roughness = Math.max(stdMat.roughness, 0.84);
+            stdMat.envMapIntensity = 0.82;
           } else if (id === 'sandbag_wall' || id === 'jersey_barrier') {
-            stdMat.color.setHex(0xd8d2c6);
+            stdMat.color.setHex(0xdcd6ca);
             stdMat.roughness = Math.max(stdMat.roughness, 0.9);
-            stdMat.envMapIntensity = 0.52;
+            stdMat.envMapIntensity = 0.78;
           }
           stdMat.needsUpdate = true;
 

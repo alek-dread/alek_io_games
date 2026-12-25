@@ -403,9 +403,9 @@ function createTerrainMaterial(
   const mat = new THREE.MeshStandardMaterial({
     color: 0xffffff,
     vertexColors: true,
-    roughness: isDesert ? 0.92 : 0.84,
+    roughness: isDesert ? 0.92 : 0.85,
     metalness: 0.02,
-    envMapIntensity: isDesert ? 0.62 : 0.72,
+    envMapIntensity: isDesert ? 0.78 : 0.82,
   });
 
   mat.onBeforeCompile = (shader) => {
@@ -473,17 +473,20 @@ function createTerrainMaterial(
         vec3 rockCol = sampleDualAlbedo(uRockDiff, cliffUv, 0.13, 0.036);
         vec3 roadCol = sampleDualAlbedo(uRoadDiff, twp, 0.22, 0.065);
 
-        // Normalize balanced snow, warm sandstone & weathered tarmac (prevents highlight clipping!)
+        // Normalize balanced snow, warm sandstone & weathered tarmac (prevents highlight clipping & oversaturation!)
         if (uIsDesert < 0.5) {
-          baseCol = mix(baseCol, vec3(0.66, 0.72, 0.80), 0.28);
-          rockCol *= vec3(0.84, 0.88, 0.94);
-          roadCol = mix(roadCol * vec3(1.12, 1.16, 1.22), vec3(0.32, 0.36, 0.40), 0.28);
+          baseCol = mix(baseCol, vec3(0.72, 0.77, 0.83), 0.24);
+          rockCol = mix(rockCol * vec3(0.90, 0.94, 0.99), vec3(0.32, 0.36, 0.41), 0.14);
+          roadCol = mix(roadCol * vec3(1.18, 1.21, 1.26), vec3(0.27, 0.30, 0.34), 0.28);
         } else {
-          baseCol *= vec3(0.96, 0.88, 0.76);
-          // Rich sedimentary sandstone strata bands on desert canyon slopes
-          float strata = 0.84 + 0.16 * sin(vTerrainWorldPos.y * 2.1 + sin(twp.x * 0.06 + twp.y * 0.05) * 1.8);
-          rockCol *= vec3(1.02, 0.84, 0.68) * strata;
-          roadCol = mix(roadCol * vec3(1.26, 1.16, 1.02), vec3(0.42, 0.36, 0.31), 0.34);
+          // Warm sun-baked desert steppe sand — natural ochre richness without acidic burnt-orange clipping
+          float sandL = dot(baseCol, vec3(0.2126, 0.7152, 0.0722));
+          baseCol = mix(vec3(sandL), baseCol, 0.84) * vec3(1.03, 0.94, 0.82);
+          // Natural sedimentary sandstone strata bands on desert canyon slopes
+          float strata = 0.86 + 0.14 * sin(vTerrainWorldPos.y * 2.1 + sin(twp.x * 0.06 + twp.y * 0.05) * 1.8);
+          float rockL = dot(rockCol, vec3(0.2126, 0.7152, 0.0722));
+          rockCol = mix(vec3(rockL), rockCol, 0.84) * vec3(1.04, 0.87, 0.71) * strata;
+          roadCol = mix(roadCol * vec3(1.24, 1.16, 1.04), vec3(0.41, 0.36, 0.31), 0.34);
         }
 
         // Macro organic breakup modulation (completely eliminates large-scale flat uniformity)
@@ -651,14 +654,14 @@ export function buildIronTerrainMesh(
   const splats = new Float32Array(pos.count * 4);
   const normalTmp = new THREE.Vector3();
 
-  const sandLight = new THREE.Color(0xf0dec0);
-  const sandWarm = new THREE.Color(0xd6b588);
-  const wadiClay = new THREE.Color(0xa6835e);
-  const vergeDust = new THREE.Color(0xb6a58e);
-  const roadCol = new THREE.Color(0xa69b8a);
-  const cliffRock = new THREE.Color(0xb87650);
-  const cliffDark = new THREE.Color(0x885336);
-  const ridgeCap = new THREE.Color(0xe6c89d);
+  const sandLight = new THREE.Color(0xebe2d0);
+  const sandWarm = new THREE.Color(0xd7c4a6);
+  const wadiClay = new THREE.Color(0xb2987c);
+  const vergeDust = new THREE.Color(0xbdb09c);
+  const roadCol = new THREE.Color(0xada394);
+  const cliffRock = new THREE.Color(0xb69072);
+  const cliffDark = new THREE.Color(0x906d52);
+  const ridgeCap = new THREE.Color(0xe5d3b6);
   const col = new THREE.Color();
 
   for (let i = 0; i < pos.count; i++) {
@@ -739,10 +742,10 @@ export function buildSkyAndMountains(): THREE.Group {
     depthWrite: false,
     fog: false,
     uniforms: {
-      topColor: { value: new THREE.Color(0x103564) },
-      midColor: { value: new THREE.Color(0x467eb4) },
-      horizonColor: { value: new THREE.Color(0xb2cce4) },
-      sunDir: { value: new THREE.Vector3(0.55, 0.52, -0.65).normalize() },
+      topColor: { value: new THREE.Color(0x2f6cb0) },
+      midColor: { value: new THREE.Color(0x70a5d6) },
+      horizonColor: { value: new THREE.Color(0xcde0f0) },
+      sunDir: { value: new THREE.Vector3(78, 92, -68).normalize() },
     },
     vertexShader: `
       varying vec3 vWorldDir;
@@ -789,30 +792,32 @@ export function buildSkyAndMountains(): THREE.Group {
         float h = clamp(d.y, 0.0, 1.0);
         float sunAmt = max(dot(d, sunDir), 0.0);
 
-        // Crisp alpine Rayleigh scattering gradient + low horizon aerial haze
-        vec3 sky = mix(horizonColor, midColor, pow(smoothstep(0.0, 0.32, h), 0.85));
-        sky = mix(sky, topColor, smoothstep(0.18, 0.88, h));
-        // Subtle Mie golden forward-scatter glow near the sun
-        float mie = pow(sunAmt, 5.0) * (1.0 - smoothstep(0.0, 0.58, h));
-        sky += vec3(0.95, 0.84, 0.68) * mie * 0.30;
+        // Crisp alpine Rayleigh scattering gradient + soft aerial horizon haze
+        vec3 sky = mix(horizonColor, midColor, pow(smoothstep(0.0, 0.34, h), 0.85));
+        sky = mix(sky, topColor, smoothstep(0.20, 0.90, h));
+        // Gentle Mie forward-scatter warmth near the sun
+        float mie = pow(sunAmt, 4.5) * (1.0 - smoothstep(0.0, 0.65, h));
+        sky += vec3(0.85, 0.78, 0.66) * mie * 0.22;
 
-        // High-altitude crisp volumetric-style alpine clouds (4-octave fBM with sunlit rim + cool underside)
+        // Soft airy daytime alpine clouds (4-octave fBM with natural sunlit top + cool sky underside)
         if (d.y > 0.03) {
           vec2 uv = d.xz / (d.y + 0.18) * 1.12;
           float baseN = fbm4(uv);
           float detailN = fbm4(uv * 2.2 + sunDir.xz * 0.25);
-          float cloudMask = smoothstep(0.50, 0.78, baseN) * smoothstep(0.03, 0.18, d.y) * (1.0 - smoothstep(0.72, 0.96, d.y));
-          float selfShadow = clamp((baseN - detailN) * 1.9 + 0.52 + sunAmt * 0.38, 0.0, 1.0);
-          vec3 cloudShadow = vec3(0.54, 0.65, 0.78);
-          vec3 cloudLit = vec3(0.86, 0.88, 0.90) + vec3(0.18, 0.14, 0.08) * pow(sunAmt, 8.0);
-          vec3 cloudCol = mix(cloudShadow, cloudLit, smoothstep(0.2, 0.88, selfShadow));
-          sky = mix(sky, cloudCol, cloudMask * 0.68);
+          float cloudMask = smoothstep(0.50, 0.79, baseN) * smoothstep(0.03, 0.20, d.y) * (1.0 - smoothstep(0.72, 0.96, d.y));
+          float selfShadow = clamp((baseN - detailN) * 1.6 + 0.56 + sunAmt * 0.28, 0.0, 1.0);
+          vec3 cloudShadow = vec3(0.48, 0.56, 0.66);
+          vec3 cloudLit = vec3(0.84, 0.87, 0.90) + vec3(0.08, 0.07, 0.04) * pow(sunAmt, 8.0);
+          vec3 cloudCol = mix(cloudShadow, cloudLit, smoothstep(0.18, 0.88, selfShadow));
+          sky = mix(sky, cloudCol, cloudMask * 0.65);
         }
 
-        // Crisp physical solar corona + tight glowing sun disk
-        sky += vec3(0.95, 0.85, 0.68) * pow(sunAmt, 48.0) * 0.34;
-        sky += vec3(2.0, 1.85, 1.60) * smoothstep(0.9991, 0.99985, sunAmt);
+        // Soft physical solar corona + realistic glowing sun disk
+        sky += vec3(0.85, 0.78, 0.64) * pow(sunAmt, 42.0) * 0.26;
+        sky += vec3(1.85, 1.75, 1.55) * smoothstep(0.9991, 0.99985, sunAmt);
         gl_FragColor = vec4(sky, 1.0);
+        #include <tonemapping_fragment>
+        #include <colorspace_fragment>
       }
     `,
   });
@@ -895,8 +900,8 @@ export function buildSkyAndMountains(): THREE.Group {
   // Smooth painterly alpine massif shader with crisp sunlit ridges, glacial blue shadow faces & aerial horizon haze!
   const mMat = new THREE.ShaderMaterial({
     uniforms: {
-      uSunDir: { value: new THREE.Vector3(0.55, 0.52, -0.65).normalize() },
-      uFogColor: { value: new THREE.Color(0xb2cce4) },
+      uSunDir: { value: new THREE.Vector3(78, 92, -68).normalize() },
+      uFogColor: { value: new THREE.Color(0xcce0f0) },
     },
     vertexShader: `
       attribute vec3 color;
@@ -931,14 +936,16 @@ export function buildSkyAndMountains(): THREE.Group {
                    + vnoise(vWPos.xz * 0.14 + vec2(vWPos.y * 0.18, 0.0)) * 0.35;
         float ndl = clamp(dot(n, uSunDir) * 0.72 + 0.38 + (crag - 0.5) * 0.28, 0.0, 1.0);
         float snowMask = smoothstep(14.0, 38.0, vWPos.y + (crag - 0.5) * 14.0) * smoothstep(0.22, 0.72, n.y + 0.22);
-        vec3 rockBase = mix(vec3(0.20, 0.26, 0.34), vec3(0.38, 0.44, 0.52), crag);
-        vec3 snowBase = vec3(0.70, 0.76, 0.84);
+        vec3 rockBase = mix(vec3(0.20, 0.25, 0.32), vec3(0.36, 0.42, 0.49), crag);
+        vec3 snowBase = vec3(0.68, 0.74, 0.81);
         vec3 albedo = mix(rockBase, snowBase, snowMask);
-        vec3 lit = albedo * mix(vec3(0.42, 0.54, 0.72), vec3(0.96, 0.94, 0.90), ndl);
+        vec3 lit = albedo * mix(vec3(0.48, 0.58, 0.74), vec3(0.94, 0.93, 0.90), ndl);
         float dist = length(vWPos.xz);
-        float haze = smoothstep(205.0, 440.0, dist) * 0.66 + (1.0 - smoothstep(0.0, 28.0, vWPos.y)) * 0.44;
-        vec3 finalCol = mix(lit, uFogColor, clamp(haze, 0.0, 0.88));
+        float haze = smoothstep(205.0, 440.0, dist) * 0.64 + (1.0 - smoothstep(0.0, 28.0, vWPos.y)) * 0.42;
+        vec3 finalCol = mix(lit, uFogColor, clamp(haze, 0.0, 0.86));
         gl_FragColor = vec4(finalCol, 1.0);
+        #include <tonemapping_fragment>
+        #include <colorspace_fragment>
       }
     `,
   });
@@ -960,10 +967,10 @@ export function buildDesertSkyAndMesas(): THREE.Group {
     depthWrite: false,
     fog: false,
     uniforms: {
-      topColor: { value: new THREE.Color(0x114076) },
-      midColor: { value: new THREE.Color(0x5286b6) },
-      horizonColor: { value: new THREE.Color(0xd8b888) },
-      sunDir: { value: new THREE.Vector3(0.62, 0.44, -0.65).normalize() },
+      topColor: { value: new THREE.Color(0x3872b0) },
+      midColor: { value: new THREE.Color(0x7fb0d6) },
+      horizonColor: { value: new THREE.Color(0xdfceb2) },
+      sunDir: { value: new THREE.Vector3(82, 98, -62).normalize() },
     },
     vertexShader: `
       varying vec3 vWorldDir;
@@ -1010,25 +1017,27 @@ export function buildDesertSkyAndMesas(): THREE.Group {
         float h = clamp(d.y, 0.0, 1.0);
         float sunAmt = max(dot(d, sunDir), 0.0);
 
-        vec3 sky = mix(horizonColor, midColor, pow(smoothstep(0.0, 0.34, h), 0.82));
-        sky = mix(sky, topColor, smoothstep(0.22, 0.88, h));
-        float mie = pow(sunAmt, 4.0) * (1.0 - smoothstep(0.0, 0.52, h));
-        sky += vec3(1.0, 0.76, 0.44) * mie * 0.38;
+        vec3 sky = mix(horizonColor, midColor, pow(smoothstep(0.0, 0.36, h), 0.84));
+        sky = mix(sky, topColor, smoothstep(0.24, 0.90, h));
+        float mie = pow(sunAmt, 4.0) * (1.0 - smoothstep(0.0, 0.58, h));
+        sky += vec3(0.88, 0.74, 0.54) * mie * 0.24;
 
         if (d.y > 0.04) {
           vec2 uv = d.xz / (d.y + 0.22) * 0.96;
           float baseN = fbm4(uv);
           float detailN = fbm4(uv * 2.3 + sunDir.xz * 0.2);
           float cloud = smoothstep(0.56, 0.84, baseN) * smoothstep(0.04, 0.22, d.y) * (1.0 - smoothstep(0.68, 0.94, d.y));
-          float lit = clamp((baseN - detailN) * 1.8 + 0.55 + sunAmt * 0.42, 0.0, 1.0);
-          vec3 cloudCol = mix(vec3(0.72, 0.64, 0.54), vec3(0.92, 0.85, 0.74), smoothstep(0.2, 0.86, lit));
-          sky = mix(sky, cloudCol, cloud * 0.52);
+          float lit = clamp((baseN - detailN) * 1.5 + 0.56 + sunAmt * 0.30, 0.0, 1.0);
+          vec3 cloudCol = mix(vec3(0.58, 0.57, 0.55), vec3(0.86, 0.84, 0.79), smoothstep(0.18, 0.86, lit));
+          sky = mix(sky, cloudCol, cloud * 0.50);
         }
 
-        // Crisp desert sun corona + bright HDR solar disk (clean realistic scale!)
-        sky += vec3(0.95, 0.76, 0.46) * pow(sunAmt, 42.0) * 0.42;
-        sky += vec3(2.2, 1.90, 1.45) * smoothstep(0.9990, 0.99985, sunAmt);
+        // Soft desert sun corona + bright HDR solar disk (clean realistic scale!)
+        sky += vec3(0.88, 0.74, 0.52) * pow(sunAmt, 40.0) * 0.28;
+        sky += vec3(1.95, 1.78, 1.48) * smoothstep(0.9990, 0.99985, sunAmt);
         gl_FragColor = vec4(sky, 1.0);
+        #include <tonemapping_fragment>
+        #include <colorspace_fragment>
       }
     `,
   });
@@ -1105,8 +1114,8 @@ export function buildDesertSkyAndMesas(): THREE.Group {
   // Smooth stratified red-rock sandstone canyon shader + golden desert atmospheric haze!
   const mMat = new THREE.ShaderMaterial({
     uniforms: {
-      uSunDir: { value: new THREE.Vector3(0.62, 0.44, -0.65).normalize() },
-      uFogColor: { value: new THREE.Color(0xd8b888) },
+      uSunDir: { value: new THREE.Vector3(82, 98, -62).normalize() },
+      uFogColor: { value: new THREE.Color(0xdfceb2) },
     },
     vertexShader: `
       attribute vec3 color;
@@ -1140,17 +1149,19 @@ export function buildDesertSkyAndMesas(): THREE.Group {
         float n1 = vnoise(vWPos.xz * 0.035);
         float strata = 0.5 + 0.5 * sin(vWPos.y * 0.62 + n1 * 3.5);
         float fineBand = 0.5 + 0.5 * sin(vWPos.y * 2.1 + n1 * 5.0);
-        vec3 redRock = vec3(0.54, 0.28, 0.17);
-        vec3 ochreRock = vec3(0.72, 0.48, 0.29);
-        vec3 capSand = vec3(0.84, 0.68, 0.48);
+        vec3 redRock = vec3(0.30, 0.19, 0.13);
+        vec3 ochreRock = vec3(0.44, 0.31, 0.21);
+        vec3 capSand = vec3(0.55, 0.44, 0.33);
         vec3 albedo = mix(redRock, ochreRock, strata * 0.72 + fineBand * 0.28);
         albedo = mix(albedo, capSand, smoothstep(0.68, 0.92, n.y));
-        float ndl = clamp(dot(n, uSunDir) * 0.7 + 0.42 + (fineBand - 0.5) * 0.18, 0.0, 1.0);
-        vec3 lit = albedo * mix(vec3(0.56, 0.48, 0.48), vec3(1.12, 0.99, 0.84), ndl);
+        float ndl = clamp(dot(n, uSunDir) * 0.65 + 0.45 + (fineBand - 0.5) * 0.16, 0.0, 1.0);
+        vec3 lit = albedo * mix(vec3(0.58, 0.54, 0.54), vec3(1.04, 0.97, 0.88), ndl);
         float dist = length(vWPos.xz);
-        float haze = smoothstep(290.0, 560.0, dist) * 0.68 + (1.0 - smoothstep(0.0, 24.0, vWPos.y)) * 0.36;
-        vec3 finalCol = mix(lit, uFogColor, clamp(haze, 0.0, 0.88));
+        float haze = smoothstep(285.0, 560.0, dist) * 0.68 + (1.0 - smoothstep(0.0, 26.0, vWPos.y)) * 0.38;
+        vec3 finalCol = mix(lit, uFogColor, clamp(haze, 0.0, 0.86));
         gl_FragColor = vec4(finalCol, 1.0);
+        #include <tonemapping_fragment>
+        #include <colorspace_fragment>
       }
     `,
   });

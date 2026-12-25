@@ -463,10 +463,10 @@ export function buildTuxOutpostMap(
   disposableMats.push(...Object.values(mats));
 
   const containerTintMap: Partial<Record<MatBucketKey, number>> = {
-    containerBlue: 0x6ea8e0,
-    containerRed: 0xe05858,
-    containerOlive: 0x7ea27c,
-    containerHazard: 0xf0ad42,
+    containerBlue: 0x86aed2,
+    containerRed: 0xcf7870,
+    containerOlive: 0x94ab8f,
+    containerHazard: 0xdcb16a,
   };
 
   // Helper to place solid box with visual (upgrading solid containers/sandbags/crates to CC0 GLB instances!) + exact collision + minimap
@@ -1454,7 +1454,7 @@ export function buildTuxOutpostMap(
     disposableGeos.push(fGeo);
     const flagMat = new THREE.MeshStandardMaterial({
       map: textures.flagEmblem,
-      color: cp.initialOwner === 'blue' ? 0x22b8ff : cp.initialOwner === 'red' ? 0xff4757 : 0xcad3de,
+      color: cp.initialOwner === 'blue' ? 0x3596d4 : cp.initialOwner === 'red' ? 0xd25252 : 0xd0d8e2,
       roughness: 0.85,
       metalness: 0.02,
       side: THREE.DoubleSide,
@@ -1674,17 +1674,17 @@ export function buildTuxOutpostMap(
     const fMat = fv.flagMesh.material as THREE.MeshLambertMaterial;
     const rMat = fv.ringMesh.material as THREE.MeshBasicMaterial;
     if (contested) {
-      fMat.color.setHex(0xfacc15);
-      rMat.color.setHex(0xfacc15);
+      fMat.color.setHex(0xe5bd38);
+      rMat.color.setHex(0xe5bd38);
     } else if (owner === 'blue' || progress > 0.15) {
-      fMat.color.setHex(0x0ea5e9);
-      rMat.color.setHex(0x38bdf8);
+      fMat.color.setHex(0x3596d4);
+      rMat.color.setHex(0x4ea6dc);
     } else if (owner === 'red' || progress < -0.15) {
-      fMat.color.setHex(0xef4444);
-      rMat.color.setHex(0xf87171);
+      fMat.color.setHex(0xd25252);
+      rMat.color.setHex(0xdf6a6a);
     } else {
-      fMat.color.setHex(0xe2e8f0);
-      rMat.color.setHex(0xf8fafc);
+      fMat.color.setHex(0xd8e0e8);
+      rMat.color.setHex(0xe8eef4);
     }
   };
 
@@ -1717,14 +1717,14 @@ export function buildTuxOutpostMap(
     mapId: 'outpost_kernel',
     terrain: OUTPOST_TERRAIN,
     atmosphere: {
-      bgColor: 0xcde2f2,
-      fogColor: 0xd0e3f4,
-      fogDensityMult: 0.92,
-      sunColor: 0xfff3dd,
-      sunIntensity: 2.35,
-      hemiSky: 0xbadfff,
-      hemiGround: 0x5c6d80,
-      hemiIntensity: 0.72,
+      bgColor: 0xcde0f0,
+      fogColor: 0xcde0f0,
+      fogDensityMult: 0.72,
+      sunColor: 0xfff6e8,
+      sunIntensity: 1.98,
+      hemiSky: 0xd2e6f9,
+      hemiGround: 0x9cb0c4,
+      hemiIntensity: 1.06,
       weatherKind: 'snow',
       menuOrbitRadius: 72,
       menuOrbitHeight: 34,

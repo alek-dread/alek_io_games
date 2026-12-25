@@ -90,10 +90,10 @@ export function buildIronBasinMap(
   disposableMats.push(...Object.values(mats));
 
   const containerTintMap: Partial<Record<MatBucketKey, number>> = {
-    containerBlue: 0x6ea8e0,
-    containerRed: 0xe05858,
-    containerOlive: 0x7ea27c,
-    containerHazard: 0xf0ad42,
+    containerBlue: 0x86aed2,
+    containerRed: 0xcf7870,
+    containerOlive: 0x94ab8f,
+    containerHazard: 0xdcb16a,
   };
 
   const addSolid = (
@@ -918,9 +918,9 @@ export function buildIronBasinMap(
     disposableGeos.push(fGeo);
     const flagMat = new THREE.MeshStandardMaterial({
       map: textures.flagEmblem,
-      color: cp.initialOwner === 'blue' ? 0x22b8ff : cp.initialOwner === 'red' ? 0xff4757 : 0xf1f5f9,
-      roughness: 0.78,
-      metalness: 0.04,
+      color: cp.initialOwner === 'blue' ? 0x3596d4 : cp.initialOwner === 'red' ? 0xd25252 : 0xe4e8ee,
+      roughness: 0.82,
+      metalness: 0.03,
       side: THREE.DoubleSide,
     });
     const flagMesh = new THREE.Mesh(fGeo, flagMat);
@@ -1185,17 +1185,17 @@ export function buildIronBasinMap(
     const fMat = fv.flagMesh.material as THREE.MeshLambertMaterial;
     const rMat = fv.ringMesh.material as THREE.MeshBasicMaterial;
     if (contested) {
-      fMat.color.setHex(0xfacc15);
-      rMat.color.setHex(0xfacc15);
+      fMat.color.setHex(0xe5bd38);
+      rMat.color.setHex(0xe5bd38);
     } else if (owner === 'blue' || progress > 0.15) {
-      fMat.color.setHex(0x0ea5e9);
-      rMat.color.setHex(0x38bdf8);
+      fMat.color.setHex(0x3596d4);
+      rMat.color.setHex(0x4ea6dc);
     } else if (owner === 'red' || progress < -0.15) {
-      fMat.color.setHex(0xef4444);
-      rMat.color.setHex(0xf87171);
+      fMat.color.setHex(0xd25252);
+      rMat.color.setHex(0xdf6a6a);
     } else {
-      fMat.color.setHex(0xf1f5f9);
-      rMat.color.setHex(0xf8fafc);
+      fMat.color.setHex(0xe4e8ee);
+      rMat.color.setHex(0xeef2f6);
     }
   };
 
@@ -1226,14 +1226,14 @@ export function buildIronBasinMap(
     mapId: 'iron_basin',
     terrain: IRON_BASIN_TERRAIN,
     atmosphere: {
-      bgColor: 0xe3cba6,
-      fogColor: 0xe5cca6,
-      fogDensityMult: 0.56, // clearer long-range sightlines for armored tank duels!
-      sunColor: 0xffe6bc,
-      sunIntensity: 2.55,
-      hemiSky: 0xdbeafe,
-      hemiGround: 0x8f6b47,
-      hemiIntensity: 0.72,
+      bgColor: 0xdfceb2,
+      fogColor: 0xdfceb2,
+      fogDensityMult: 0.44, // clearer long-range sightlines for armored tank duels!
+      sunColor: 0xfff2dc,
+      sunIntensity: 2.12,
+      hemiSky: 0xd2e4f6,
+      hemiGround: 0xbea68a,
+      hemiIntensity: 1.08,
       weatherKind: 'dust',
       menuOrbitRadius: 118,
       menuOrbitHeight: 50,

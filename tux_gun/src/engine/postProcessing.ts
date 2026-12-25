@@ -7,19 +7,20 @@ import type { MapId, QualityPreset } from '../types';
 
 /**
  * Commercial filmic finish pass:
- * - Subtle atmospheric vignette
- * - Per-map cinematic color grading (crisp alpine cool-shadow/warm-sun OR sunlit arid amber contrast)
- * - ACES Filmic Tone Mapping + sRGB output encoding + subtle blue-noise-style dither to prevent sky banding!
+ * - Subtle atmospheric split-toning in linear HDR
+ * - Exact Khronos PBR Neutral Tone Mapping (matches Three.js r172 THREE.NeutralToneMapping:
+ *   accurate natural colors without ACES hue-skew or AgX grey veil, smooth highlight roll-off, rich shadow detail)
+ * - Exact IEC 61966-2-1 linear -> sRGB encoding + subtle perceptual polish + dither against sky banding
  */
 const FilmicGradeShader = {
   uniforms: {
     tDiffuse: { value: null },
-    uExposure: { value: 1.04 },
-    uSaturation: { value: 1.07 },
-    uContrast: { value: 1.05 },
-    uVignette: { value: 0.22 },
-    uTintShadows: { value: new THREE.Vector3(0.95, 0.99, 1.05) },
-    uTintHighlights: { value: new THREE.Vector3(1.03, 1.01, 0.96) },
+    uExposure: { value: 0.90 },
+    uSaturation: { value: 1.0 },
+    uContrast: { value: 1.0 },
+    uVignette: { value: 0.08 },
+    uTintShadows: { value: new THREE.Vector3(0.985, 0.995, 1.02) },
+    uTintHighlights: { value: new THREE.Vector3(1.015, 1.0, 0.985) },
   },
   vertexShader: `
     varying vec2 vUv;
@@ -38,13 +39,26 @@ const FilmicGradeShader = {
     uniform vec3 uTintHighlights;
     varying vec2 vUv;
 
-    vec3 acesFilm(vec3 x) {
-      const float a = 2.51;
-      const float b = 0.03;
-      const float c = 2.43;
-      const float d = 0.59;
-      const float e = 0.14;
-      return clamp((x * (a * x + b)) / (x * (c * x + d) + e), 0.0, 1.0);
+    // Exact Khronos PBR Neutral Tone Mapping (identical to Three.js THREE.NeutralToneMapping)
+    vec3 neutralToneMapping(vec3 color) {
+      const float StartCompression = 0.8 - 0.04;
+      const float Desaturation = 0.15;
+      float x = min(color.r, min(color.g, color.b));
+      float offset = x < 0.08 ? x - 6.25 * x * x : 0.04;
+      color -= offset;
+      float peak = max(color.r, max(color.g, color.b));
+      if (peak < StartCompression) return max(color, vec3(0.0));
+      float d = 1.0 - StartCompression;
+      float newPeak = 1.0 - d * d / (peak + d - StartCompression);
+      color *= newPeak / peak;
+      float g = 1.0 - 1.0 / (Desaturation * (peak - newPeak) + 1.0);
+      return mix(color, vec3(newPeak), g);
+    }
+
+    vec3 linearToSRGB(vec3 c) {
+      vec3 lo = c * 12.92;
+      vec3 hi = 1.055 * pow(max(c, vec3(0.0)), vec3(1.0 / 2.4)) - 0.055;
+      return mix(lo, hi, step(vec3(0.0031308), c));
     }
 
     float ditherHash(vec2 p) {
@@ -53,28 +67,32 @@ const FilmicGradeShader = {
 
     void main() {
       vec4 texel = texture2D(tDiffuse, vUv);
-      vec3 col = texel.rgb * uExposure;
+      vec3 col = max(texel.rgb, vec3(0.0)) * uExposure;
 
-      // Subtle split-toning in linear HDR before ACES tone mapping
+      // Subtle split-toning in linear HDR before tone mapping
       float lum = dot(col, vec3(0.2126, 0.7152, 0.0722));
-      float hiMask = smoothstep(0.18, 1.15, lum);
+      float hiMask = smoothstep(0.14, 0.95, lum);
       col *= mix(uTintShadows, uTintHighlights, hiMask);
 
-      // ACES Filmic tone curve
-      col = acesFilm(col);
+      // Khronos PBR Neutral tone mapping (crisp colors, zero grey veil, smooth daylight highlights)
+      col = neutralToneMapping(col);
 
-      // Gentle contrast & vibrance polish
+      // Exact linear -> sRGB perceptual encoding
+      col = linearToSRGB(clamp(col, 0.0, 1.0));
+
+      // Gentle perceptual vibrance/saturation polish in sRGB space (never crushes shadows)
       float luma = dot(col, vec3(0.2126, 0.7152, 0.0722));
       col = mix(vec3(luma), col, uSaturation);
-      col = clamp((col - 0.5) * uContrast + 0.5, 0.0, 1.0);
+      if (abs(uContrast - 1.0) > 0.001) {
+        col = clamp((col - 0.5) * uContrast + 0.5, 0.0, 1.0);
+      }
 
-      // Subtle cinematic edge vignette (keeps center crisp for FPS target readability!)
+      // Very subtle edge vignette (preserves center clarity & open daylight feel)
       vec2 centered = vUv - 0.5;
-      float vig = 1.0 - dot(centered, centered) * uVignette * 1.55;
-      col *= clamp(vig, 0.80, 1.0);
+      float vig = 1.0 - dot(centered, centered) * uVignette * 1.35;
+      col *= clamp(vig, 0.90, 1.0);
 
-      // Linear -> sRGB encoding + tiny dither against sky gradient banding
-      col = pow(max(col, vec3(0.0)), vec3(1.0 / 2.2));
+      // Tiny dither to prevent 8-bit sky gradient banding
       col += ditherHash(gl_FragCoord.xy) / 255.0;
 
       gl_FragColor = vec4(clamp(col, 0.0, 1.0), texel.a);
@@ -111,8 +129,8 @@ export class PostProcessPipeline {
     if (!shouldEnable) {
       this.disposeComposer();
       this.enabled = false;
-      this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-      this.renderer.toneMappingExposure = mapId === 'iron_basin' ? 0.90 : 0.86;
+      this.renderer.toneMapping = THREE.NeutralToneMapping;
+      this.renderer.toneMappingExposure = mapId === 'iron_basin' ? 0.98 : 0.97;
       return;
     }
 
@@ -146,7 +164,7 @@ export class PostProcessPipeline {
       // Strict HDR-only selective bloom (1.75): sunlit snow, trees & concrete NEVER bloom;
       // only emissive floodlights, glowing optics, tracers, muzzle flashes & fireballs glow softly!
       const bloomRes = new THREE.Vector2(Math.max(1, Math.floor(w * 0.5)), Math.max(1, Math.floor(h * 0.5)));
-      const bloomPass = new UnrealBloomPass(bloomRes, quality === 'high' ? 0.20 : 0.14, 0.42, 1.75);
+      const bloomPass = new UnrealBloomPass(bloomRes, quality === 'high' ? 0.16 : 0.12, 0.45, 1.75);
       const gradePass = new ShaderPass(FilmicGradeShader);
 
       composer.addPass(renderPass);
@@ -160,7 +178,7 @@ export class PostProcessPipeline {
       this.composer.setPixelRatio(dpr);
       this.composer.setSize(w, h);
       if (this.bloomPass) {
-        this.bloomPass.strength = quality === 'high' ? 0.20 : 0.14;
+        this.bloomPass.strength = quality === 'high' ? 0.16 : 0.12;
       }
     }
 
@@ -171,24 +189,27 @@ export class PostProcessPipeline {
   }
 
   applyMapGrade(mapId: MapId): void {
-    if (!this.gradePass) return;
+    if (!this.gradePass) {
+      this.renderer.toneMappingExposure = mapId === 'iron_basin' ? 0.98 : 0.97;
+      return;
+    }
     const u = this.gradePass.uniforms;
     if (mapId === 'iron_basin') {
-      // Balanced sunlit desert canyon look: rich ochre highlights + grounded readable shadows
-      u.uExposure.value = 0.89;
-      u.uSaturation.value = 1.07;
-      u.uContrast.value = 1.03;
-      u.uVignette.value = 0.15;
-      (u.uTintShadows.value as THREE.Vector3).set(0.96, 0.98, 1.04);
-      (u.uTintHighlights.value as THREE.Vector3).set(1.02, 1.0, 0.95);
+      // Natural sunlit arid daylight: airy brightness, warm golden earth, clear blue sky, detailed shadows
+      u.uExposure.value = 0.98;
+      u.uSaturation.value = 0.94;
+      u.uContrast.value = 1.0;
+      u.uVignette.value = 0.07;
+      (u.uTintShadows.value as THREE.Vector3).set(0.99, 0.995, 1.02);
+      (u.uTintHighlights.value as THREE.Vector3).set(1.01, 1.0, 0.988);
     } else {
-      // Crisp grounded alpine look: zero snow glare, readable weapon/asphalt shadows, sharp readability!
-      u.uExposure.value = 0.86;
-      u.uSaturation.value = 1.07;
-      u.uContrast.value = 1.02;
-      u.uVignette.value = 0.14;
-      (u.uTintShadows.value as THREE.Vector3).set(0.94, 0.98, 1.05);
-      (u.uTintHighlights.value as THREE.Vector3).set(1.01, 1.0, 0.97);
+      // Crisp, luminous alpine winter daylight: clean sunlit snow, sky-filled shadows, fresh natural color
+      u.uExposure.value = 0.97;
+      u.uSaturation.value = 0.97;
+      u.uContrast.value = 1.0;
+      u.uVignette.value = 0.07;
+      (u.uTintShadows.value as THREE.Vector3).set(0.988, 0.996, 1.02);
+      (u.uTintHighlights.value as THREE.Vector3).set(1.012, 1.0, 0.988);
     }
   }
 

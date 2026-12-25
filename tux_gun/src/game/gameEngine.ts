@@ -270,8 +270,8 @@ export class TuxGunEngine {
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.shadowMap.enabled = q.shadows;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
-    this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.04;
+    this.renderer.toneMapping = THREE.NeutralToneMapping;
+    this.renderer.toneMappingExposure = 0.97;
 
     this.scene = new THREE.Scene();
     this.scene.background = new THREE.Color(0xcde2f2);
@@ -418,7 +418,7 @@ export class TuxGunEngine {
     if (this.disposed) return;
     if (env) {
       this.scene.environment = env.envMap;
-      this.scene.environmentIntensity = mapId === 'iron_basin' ? 0.64 : 0.58;
+      this.scene.environmentIntensity = mapId === 'iron_basin' ? 0.88 : 0.88;
       this.applyMapAtmosphere();
     }
   }
@@ -547,12 +547,10 @@ export class TuxGunEngine {
     this.fog.density = q.fogDensity * atm.fogDensityMult;
     this.hemiLight.color.setHex(atm.hemiSky);
     this.hemiLight.groundColor.setHex(atm.hemiGround);
-    // Physically balanced HDRI IBL + hemi fill + directional sun (prevents snow/concrete overexposure!)
-    this.hemiLight.intensity = hasEnv ? atm.hemiIntensity * 0.48 : atm.hemiIntensity * 0.85;
+    // Natural outdoor daylight balance: clear sun volume + soft sky/ground diffuse bounce + HDRI IBL
+    this.hemiLight.intensity = hasEnv ? atm.hemiIntensity * 0.72 : atm.hemiIntensity * 1.12;
     this.sunLight.color.setHex(atm.sunColor);
-    this.sunLight.intensity = hasEnv
-      ? atm.sunIntensity * (this.map.mapId === 'iron_basin' ? 1.02 : 0.96)
-      : atm.sunIntensity * 0.96;
+    this.sunLight.intensity = hasEnv ? atm.sunIntensity * 0.94 : atm.sunIntensity;
     if (this.map.mapId === 'iron_basin') {
       this.sunDir.set(82, 98, -62).normalize();
     } else {

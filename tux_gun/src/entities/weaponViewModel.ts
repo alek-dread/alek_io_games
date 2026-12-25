@@ -374,13 +374,13 @@ export class WeaponViewModel {
     // Physically-based firearm finishes with Poly Haven micro-relief & HDRI specular reflections!
     const gunDark = this.addMat(
       new THREE.MeshStandardMaterial({
-        color: 0x768292,
+        color: 0x8894a4,
         map: metalTex,
         normalMap: armorNor,
         normalScale: new THREE.Vector2(0.18, 0.18),
-        roughness: 0.32,
-        metalness: 0.84,
-        envMapIntensity: 1.25,
+        roughness: 0.35,
+        metalness: 0.76,
+        envMapIntensity: 1.35,
       })
     );
     const gunMid = this.addMat(
