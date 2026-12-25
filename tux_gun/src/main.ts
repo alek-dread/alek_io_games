@@ -123,8 +123,9 @@ function bootstrap(): void {
         const showActors =
           engine.net.isOnline || engine.settings.mode !== 'freeroam' || engine.freeRoamBotsEnabled;
         const actors = engine.getMinimapActors();
+        const vehicles = engine.getMinimapVehicles();
         if (snapshot.playerAlive) {
-          minimap.render(engine.player, actors, engine.flags, engine.uavActiveTime > 0, showActors);
+          minimap.render(engine.player, actors, engine.flags, engine.uavActiveTime > 0, showActors, vehicles);
         } else {
           const availIds = new Set(engine.getAvailablePlayerSpawns().map((s) => s.id));
           minimap.renderDeployMap(
@@ -136,7 +137,8 @@ function bootstrap(): void {
             engine.selectedSpawnId,
             engine.uavActiveTime > 0,
             showActors,
-            performance.now() * 0.001
+            performance.now() * 0.001,
+            vehicles
           );
         }
       }
@@ -158,9 +160,12 @@ function bootstrap(): void {
     onClientMatchEntered: () => {
       if (hud) hud.enterActiveMatchUI();
     },
+    onMapChanged: (map) => {
+      if (minimap) minimap.setMapData(map);
+    },
   });
 
-  minimap = new TacticalMinimap(minimapCanvas, engine.getMapData().minimapRects);
+  minimap = new TacticalMinimap(minimapCanvas, engine.getMapData());
 
   hud = new HudController(initialSettings, {
     onStartMatch: (settings) => {

@@ -2058,11 +2058,26 @@ export class TuxGunEngine {
     let hitPlayer = false;
     let hitBot: TuxBot | null = null;
     let hitClient: HostClientTrack | null = null;
+    let hitVehicle: MilitaryVehicle | null = null;
+    let hitVehicleRear = false;
     let hitHead = false;
     let hitZoneMult = 1.0;
 
-    // 1. Check Host human player
-    if (ev.bot.team !== this.player.team && this.player.alive) {
+    // 0. Check enemy military vehicles
+    for (let vi = 0; vi < this.vehicles.length; vi++) {
+      const veh = this.vehicles[vi];
+      if (!veh.alive || !veh.team || veh.team === ev.bot.team) continue;
+      const vh = veh.raycastHitbox(ev.origin, ev.dir, maxDist);
+      if (vh && vh.distance < maxDist) {
+        maxDist = vh.distance;
+        endPt = vh.point;
+        hitVehicle = veh;
+        hitVehicleRear = vh.rearHit;
+      }
+    }
+
+    // 1. Check Host human player (only when on foot; vehicle armor protects occupant!)
+    if (ev.bot.team !== this.player.team && this.player.alive && !this.playerVehicle) {
       const pRes = raycastTuxHitbox(
         ev.origin,
         ev.dir,
@@ -2075,6 +2090,7 @@ export class TuxGunEngine {
         maxDist = pRes.distance;
         endPt = pRes.point;
         hitPlayer = true;
+        hitVehicle = null;
         hitHead = pRes.headshot;
         hitZoneMult = pRes.damageMult;
       } else {
@@ -2106,15 +2122,16 @@ export class TuxGunEngine {
         endPt = cRes.point;
         hitClient = c;
         hitPlayer = false;
+        hitVehicle = null;
         hitHead = cRes.headshot;
         hitZoneMult = cRes.damageMult;
       }
     }
 
-    // 3. Check enemy bots
+    // 3. Check enemy bots on foot
     for (let i = 0; i < this.bots.length; i++) {
       const other = this.bots[i];
-      if (!other.alive || other.team === ev.bot.team) continue;
+      if (!other.alive || other.team === ev.bot.team || other.vehicleId !== null) continue;
       const bRes = raycastTuxHitbox(ev.origin, ev.dir, other.pos, other.crouching, maxDist, other.yaw);
       if (bRes && bRes.distance < maxDist) {
         maxDist = bRes.distance;
@@ -2122,6 +2139,7 @@ export class TuxGunEngine {
         hitBot = other;
         hitPlayer = false;
         hitClient = null;
+        hitVehicle = null;
         hitHead = bRes.headshot;
         hitZoneMult = bRes.damageMult;
       }
@@ -2148,7 +2166,23 @@ export class TuxGunEngine {
       });
     }
 
-    if (hitPlayer) {
+    if (hitVehicle) {
+      const raw = computeBallisticDamage(spec, maxDist, false, 1.0);
+      const isHeavyAp = spec.armorPen >= 0.48;
+      this.applyDamageToVehicle(
+        hitVehicle,
+        raw,
+        !isHeavyAp,
+        isHeavyAp,
+        false,
+        hitVehicleRear,
+        endPt,
+        ev.bot.id,
+        ev.bot.name,
+        ev.bot.team,
+        spec.shortName
+      );
+    } else if (hitPlayer) {
       const raw = computeBallisticDamage(spec, maxDist, hitHead, hitZoneMult);
       const fairDmg = Math.max(6, Math.round(raw * 0.62));
       this.applyDamageToPlayer(

@@ -5,6 +5,7 @@ import type {
   GameSettings,
   HudSnapshot,
   Language,
+  MapId,
   QualityPreset,
   ScoreboardRow,
   Team,
@@ -15,6 +16,7 @@ import {
   applyStaticTranslations,
   getClassText,
   getFlagName,
+  getMapTitle,
   getModeLabel,
   getStanceLabel,
   getWeaponText,
@@ -103,6 +105,31 @@ export class HudController {
   private stanceLabel = el<HTMLSpanElement>('stance-label');
   private stimStatus = el<HTMLSpanElement>('stim-status');
   private revivePromptEl = el<HTMLDivElement>('revive-prompt');
+  private vehiclePromptEl = el<HTMLDivElement>('vehicle-prompt');
+  private weaponPanel = el<HTMLDivElement>('weapon-panel');
+  private vehicleHud = el<HTMLDivElement>('vehicle-hud');
+  private vehName = el<HTMLElement>('veh-name');
+  private vehSpeed = el<HTMLSpanElement>('veh-speed');
+  private vehHpFill = el<HTMLDivElement>('veh-hp-fill');
+  private vehHpVal = el<HTMLElement>('veh-hp-val');
+  private vehSlot1 = el<HTMLDivElement>('veh-slot-1');
+  private vehSlot2 = el<HTMLDivElement>('veh-slot-2');
+  private vehPrimaryName = el<HTMLElement>('veh-primary-name');
+  private vehPrimaryAmmo = el<HTMLSpanElement>('veh-primary-ammo');
+  private vehSecondaryName = el<HTMLElement>('veh-secondary-name');
+  private vehSecondaryStatus = el<HTMLSpanElement>('veh-secondary-status');
+  private vehReloadBar = el<HTMLDivElement>('veh-reload-bar');
+  private vehReloadFill = el<HTMLDivElement>('veh-reload-fill');
+  private vehCamMode = el<HTMLSpanElement>('veh-cam-mode');
+  private vehRepairBadge = el<HTMLSpanElement>('veh-repair-badge');
+  private vehOpticsOverlay = el<HTMLDivElement>('vehicle-optics-overlay');
+  private vehOpticsRange = el<HTMLSpanElement>('veh-optics-range');
+  private vehOpticsStatus = el<HTMLSpanElement>('veh-optics-status');
+  private brandMapKicker = el<HTMLDivElement>('brand-map-kicker');
+  private backdropMapTitle = el<HTMLSpanElement>('backdrop-map-title');
+  private backdropMapSub = el<HTMLElement>('backdrop-map-sub');
+  private deployMapTitle = el<HTMLHeadingElement>('deploy-map-title');
+  private scoreboardTitle = el<HTMLHeadingElement>('scoreboard-title');
   private classBrief = el<HTMLDivElement>('class-brief');
   private streakValue = el<HTMLElement>('streak-value');
 
@@ -368,6 +395,17 @@ export class HudController {
       }, 1800);
     });
 
+    // Map selection
+    document.querySelectorAll<HTMLButtonElement>('#map-selector .bf-map-btn').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const mapId = btn.dataset.map as MapId;
+        if (mapId !== 'outpost_kernel' && mapId !== 'iron_basin') return;
+        this.settings.mapId = mapId;
+        this.syncMenuValues();
+        this.actions.onSettingsChanged({ ...this.settings });
+      });
+    });
+
     // Mode selection
     document.querySelectorAll<HTMLButtonElement>('#mode-selector .bf-mode-btn').forEach((btn) => {
       btn.addEventListener('click', () => {
@@ -543,6 +581,11 @@ export class HudController {
     });
     el<HTMLSelectElement>('opt-language').value = lang;
 
+    document.querySelectorAll<HTMLButtonElement>('#map-selector .bf-map-btn').forEach((b) => {
+      b.classList.toggle('active', b.dataset.map === this.settings.mapId);
+    });
+    this.syncMapLabels(this.settings.mapId);
+
     document.querySelectorAll<HTMLButtonElement>('#mode-selector .bf-mode-btn').forEach((b) => {
       b.classList.toggle('active', b.dataset.mode === this.settings.mode);
     });
@@ -588,6 +631,17 @@ export class HudController {
     el<HTMLInputElement>('opt-vol').value = String(Math.round(this.settings.volume * 100));
     el<HTMLElement>('val-vol').textContent = `${Math.round(this.settings.volume * 100)}%`;
     el<HTMLInputElement>('opt-telemetry').checked = this.settings.showTelemetry;
+  }
+
+  private syncMapLabels(mapId: MapId): void {
+    const lang = this.settings.language;
+    const isIron = mapId === 'iron_basin';
+    const title = getMapTitle(mapId, lang);
+    this.brandMapKicker.textContent = title;
+    this.deployMapTitle.textContent = title;
+    this.scoreboardTitle.textContent = isIron ? t('scoreboardTitleIron', undefined, lang) : t('scoreboardTitle', undefined, lang);
+    this.backdropMapTitle.textContent = isIron ? t('backdropMapIron', undefined, lang) : t('backdropMap', undefined, lang);
+    this.backdropMapSub.textContent = isIron ? t('backdropSubIron', undefined, lang) : t('backdropSub', undefined, lang);
   }
 
   private hideAllModals(): void {
@@ -690,7 +744,15 @@ export class HudController {
     const badge = el<HTMLDivElement>('gameover-badge');
     badge.textContent = playerWon ? t('goVictory') : t('goDefeat');
     badge.classList.toggle('defeat', !playerWon);
-    el<HTMLHeadingElement>('gameover-title').textContent = winner === 'blue' ? t('goWinBlue') : t('goWinRed');
+    const isIron = this.settings.mapId === 'iron_basin';
+    el<HTMLHeadingElement>('gameover-title').textContent =
+      winner === 'blue'
+        ? isIron
+          ? t('goWinBlueIron')
+          : t('goWinBlue')
+        : isIron
+          ? t('goWinRedIron')
+          : t('goWinRed');
     el<HTMLParagraphElement>('gameover-subtitle').textContent = t('goSubtitle', {
       blue: blueScore,
       red: redScore,
@@ -864,6 +926,67 @@ export class HudController {
       this.revivePromptEl.classList.add('hidden');
     }
 
+    if (snap.enterVehiclePrompt && snap.playerAlive && !snap.vehicle) {
+      this.vehiclePromptEl.textContent = snap.enterVehiclePrompt;
+      this.vehiclePromptEl.classList.remove('hidden');
+    } else {
+      this.vehiclePromptEl.classList.add('hidden');
+    }
+
+    // Military Vehicle HUD vs Infantry Weapon Panel
+    if (snap.vehicle && snap.playerAlive) {
+      const v = snap.vehicle;
+      this.weaponPanel.classList.add('hidden');
+      this.vehicleHud.classList.remove('hidden');
+      this.vehName.textContent = v.name;
+      this.vehSpeed.textContent = `${v.speedKmh} KM/H`;
+      const vPct = Math.max(0, Math.min(100, (v.hp / Math.max(1, v.maxHp)) * 100));
+      this.vehHpFill.style.width = `${vPct}%`;
+      this.vehHpFill.style.background =
+        vPct < 25 ? '#ff4757' : vPct < 55 ? '#f59e0b' : 'linear-gradient(90deg, #10b981, #34d399)';
+      this.vehHpVal.textContent = `${v.hp}/${v.maxHp}`;
+
+      this.vehPrimaryName.textContent = v.primaryName;
+      this.vehPrimaryAmmo.textContent = v.primaryReloading
+        ? t('vehReloading')
+        : `${v.primaryAmmo}/${v.primaryMaxAmmo}`;
+      this.vehSlot1.classList.toggle('active', v.weaponSlot === 'primary');
+
+      if (v.secondaryName) {
+        this.vehSlot2.classList.remove('hidden');
+        this.vehSecondaryName.textContent = v.secondaryName;
+        this.vehSecondaryStatus.textContent =
+          v.secondaryCooldown > 0.15 ? `${v.secondaryCooldown.toFixed(1)}${t('unitSec')}` : t('vehReady');
+        this.vehSlot2.classList.toggle('active', v.weaponSlot === 'secondary');
+      } else {
+        this.vehSlot2.classList.add('hidden');
+      }
+
+      if (v.primaryReloading) {
+        this.vehReloadBar.classList.remove('hidden');
+        this.vehReloadFill.style.width = `${Math.round(v.primaryReloadProgress * 100)}%`;
+      } else {
+        this.vehReloadBar.classList.add('hidden');
+      }
+
+      this.vehCamMode.textContent = v.cameraMode === 'third' ? t('vehCamThird') : t('vehCamFirst');
+      this.vehRepairBadge.classList.toggle('hidden', !v.repairing);
+
+      // Armored Gunner Optics Overlay (2.5x FCS)
+      this.vehOpticsOverlay.classList.toggle('hidden', !v.opticsActive);
+      if (v.opticsActive) {
+        this.vehOpticsRange.textContent =
+          v.opticsRange !== null ? `RNG ${v.opticsRange}${t('unitMeter')}` : 'RNG ---';
+        this.vehOpticsStatus.textContent = v.primaryReloading
+          ? `${t('vehReloading')} ${Math.round(v.primaryReloadProgress * 100)}%`
+          : `${v.primaryName} • ${t('vehReady')}`;
+      }
+    } else {
+      this.weaponPanel.classList.remove('hidden');
+      this.vehicleHud.classList.add('hidden');
+      this.vehOpticsOverlay.classList.add('hidden');
+    }
+
     // Killstreak slots
     this.streakValue.textContent = String(snap.streak);
     document.querySelectorAll<HTMLDivElement>('#streak-panel .streak-slot').forEach((slot) => {
@@ -936,9 +1059,13 @@ export class HudController {
     }
 
     // Crosshair & Scope (bespoke Slot-3 tactical reticle themes!)
-    this.scopeOverlay.classList.toggle('hidden', !snap.isScoped || !snap.playerAlive);
+    this.scopeOverlay.classList.toggle('hidden', !snap.isScoped || !snap.playerAlive || Boolean(snap.vehicle));
     const keepShieldCrosshair = snap.activeSlot === 'gadget' && snap.slot3Id === 'shield';
-    const hideCrosshair = snap.isScoped || !snap.playerAlive || (!keepShieldCrosshair && snap.adsAlpha > 0.65);
+    const hideCrosshair =
+      snap.isScoped ||
+      !snap.playerAlive ||
+      Boolean(snap.vehicle?.opticsActive) ||
+      (!snap.vehicle && !keepShieldCrosshair && snap.adsAlpha > 0.65);
     this.crosshair.classList.toggle('hidden', hideCrosshair);
     if (snap.activeSlot === 'gadget') {
       this.crosshair.dataset.slot3 = snap.slot3Id;

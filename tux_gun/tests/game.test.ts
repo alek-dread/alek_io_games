@@ -1,15 +1,24 @@
 import { describe, expect, it } from 'vitest';
 import * as THREE from 'three';
-import { getTerrainHeight, getTerrainNormal, getZoneName, isOnRoad } from '../src/engine/terrain';
+import {
+  getIronTerrainHeight,
+  getIronTerrainNormal,
+  getTerrainHeight,
+  getTerrainNormal,
+  getZoneName,
+  isOnIronRoad,
+  isOnRoad,
+} from '../src/engine/terrain';
 import { CollisionWorld } from '../src/engine/collision';
 import { createTuxAssetCache, createTuxSoldierRig, raycastTuxHitbox } from '../src/entities/tuxModel';
+import { createVehicleAssetCache, MilitaryVehicle } from '../src/entities/vehicles';
 import { computeBallisticDamage, computeTicketBleed, stepCapturePoints } from '../src/game/conquestRules';
 import { CLASS_IDS, CLASSES, QUALITY_PRESETS, WEAPONS } from '../src/config/weapons';
 import { PlayerController } from '../src/game/player';
 import { EffectsManager } from '../src/game/effects';
 import { findNavPath, findNearestNavNode } from '../src/game/botAI';
 import type { CapturePointState, WeaponId } from '../src/types';
-import { buildTuxOutpostMap, type NavNode } from '../src/world/mapBuilder';
+import { buildMapById, buildTuxOutpostMap, type NavNode } from '../src/world/mapBuilder';
 import type { TextureLibrary } from '../src/engine/textures';
 import { WeaponViewModel } from '../src/entities/weaponViewModel';
 import { SoundEngine } from '../src/audio/soundEngine';
@@ -760,6 +769,13 @@ describe('SoundEngine Web Audio Reliability & 12 Weapon Signatures', () => {
       sfx.playUavSonar();
       sfx.playStimHeal();
       sfx.playSpotPing();
+      sfx.playTankCannon(0);
+      sfx.playTankCannon(55);
+      sfx.playAutocannon(10);
+      sfx.playHeavyMg(15);
+      sfx.playArmorRicochet(8);
+      sfx.playVehicleEnginePulse(true, 0.7);
+      sfx.playVehicleEnginePulse(false, 0.4);
       expect(convolversCreated).toBeGreaterThanOrEqual(1);
       expect(buffersCreated).toBeGreaterThanOrEqual(14); // noise + 12 unique weapon PCM samples + stereo IR!
       expect(waveShapersCreated).toBeGreaterThanOrEqual(2);
@@ -898,6 +914,8 @@ describe('Unique Class 3rd Equipment Slot (Independent from E Gadget)', () => {
     const tex = new THREE.DataTexture(new Uint8Array([255, 255, 255, 255]), 1, 1) as unknown as THREE.CanvasTexture;
     const mockTex = {
       snowGround: tex,
+      desertGround: tex,
+      repairPad: tex,
       concrete: tex,
       concreteDark: tex,
       asphalt: tex,
@@ -993,6 +1011,207 @@ describe('Unique Class 3rd Equipment Slot (Independent from E Gadget)', () => {
     expect(blasts.length).toBe(2);
     expect(fx.countOwnerC4('sup1')).toBe(0);
     fx.dispose();
+  });
+});
+
+describe('Map 2: Iron Arc Basin (400×400m Armored Vehicle Warfare)', () => {
+  const makeMockTextures = (): TextureLibrary => {
+    const tex = new THREE.DataTexture(new Uint8Array([255, 255, 255, 255]), 1, 1) as unknown as THREE.CanvasTexture;
+    return {
+      snowGround: tex,
+      desertGround: tex,
+      repairPad: tex,
+      concrete: tex,
+      concreteDark: tex,
+      asphalt: tex,
+      helipad: tex,
+      woodCrate: tex,
+      sandbag: tex,
+      containerBlue: tex,
+      containerRed: tex,
+      containerOlive: tex,
+      containerHazard: tex,
+      hangarMetal: tex,
+      armorPlate: tex,
+      hazardStripe: tex,
+      gunWood: tex,
+      muzzleFlash: tex,
+      softParticle: tex,
+      vestBlue: tex,
+      vestRed: tex,
+      reticleHoloCyan: tex,
+      reticleReflexAmber: tex,
+      reticleLmgGreen: tex,
+      flagEmblem: tex,
+      dispose: () => {},
+    };
+  };
+
+  it('sculpts armored highway flats, hull-down tank ridges D/E, and depressed central canyon wadi', () => {
+    const hqBlue = getIronTerrainHeight(0, 154);
+    const hqRed = getIronTerrainHeight(0, -154);
+    const foundry = getIronTerrainHeight(-112, 10);
+    const refinery = getIronTerrainHeight(112, -10);
+    const redoubtD = getIronTerrainHeight(-64, 84);
+    const artilleryE = getIronTerrainHeight(64, -84);
+    const wadiCenter = getIronTerrainHeight(0, 0);
+
+    expect(hqBlue).toBeCloseTo(1.5, 1);
+    expect(hqRed).toBeCloseTo(1.5, 1);
+    expect(foundry).toBeCloseTo(1.8, 1);
+    expect(refinery).toBeCloseTo(2.0, 1);
+    expect(redoubtD).toBeCloseTo(5.5, 1);
+    expect(artilleryE).toBeCloseTo(5.5, 1);
+    expect(wadiCenter).toBeLessThan(-2.5);
+    expect(redoubtD).toBeGreaterThan(foundry + 3.0);
+
+    const n = getIronTerrainNormal(40, 40);
+    expect(n.length()).toBeCloseTo(1.0, 4);
+    expect(isOnIronRoad(0, 90)).toBe(true);
+    expect(getZoneName(-112, 10, 'ru', 'iron_basin')).toContain('ЗАВОД');
+    expect(getZoneName(-112, 10, 'en', 'iron_basin')).toContain('FOUNDRY');
+    expect(getZoneName(112, -10, 'ru', 'iron_basin')).toContain('НЕФТЕБАЗА');
+    expect(getZoneName(0, 0, 'en', 'iron_basin')).toContain('VIADUCT');
+  });
+
+  it('builds Iron Arc Basin within draw-call budget, keeps all infantry & vehicle spawns unobstructed, and connects all NavNodes', () => {
+    const map = buildMapById('iron_basin', makeMockTextures(), false);
+    expect(map.mapId).toBe('iron_basin');
+    expect(map.capturePoints.length).toBe(5);
+    expect(map.vehicleSpawns.length).toBe(12);
+    expect(map.repairPads.length).toBe(4);
+    expect(map.barrels.length).toBeGreaterThanOrEqual(14);
+
+    let meshCount = 0;
+    map.root.traverse((obj) => {
+      if ((obj as THREE.Mesh).isMesh) meshCount++;
+    });
+    expect(meshCount).toBeLessThan(125);
+
+    // Every infantry spawn anchor must start cleanly unobstructed
+    for (const anchor of map.spawnAnchors) {
+      for (const pt of anchor.points) {
+        const probe = pt.clone();
+        const vel = new THREE.Vector3();
+        const res = map.collision.resolveCharacterMove(probe, vel, 0.44, 1.78, 0.016);
+        expect(res.hitWall, `Iron Basin spawn ${anchor.id} at (${pt.x}, ${pt.z}) overlapped obstacle`).toBe(false);
+      }
+    }
+
+    // Every vehicle spawn bay must have clear maneuver room without starting wedged inside a wall!
+    for (const vs of map.vehicleSpawns) {
+      const sy = map.collision.sampleFloorHeight(vs.x, map.terrain.getHeight(vs.x, vs.z) + 4, vs.z, 1.0).y;
+      const probe = new THREE.Vector3(vs.x, sy, vs.z);
+      const vel = new THREE.Vector3();
+      const res = map.collision.resolveCharacterMove(probe, vel, 2.5, 2.4, 0.016);
+      expect(res.hitWall, `Vehicle spawn ${vs.id} at (${vs.x}, ${vs.z}) overlapped obstacle`).toBe(false);
+    }
+
+    // BFS reachability from HQ Blue to 100% of NavNodes
+    const startIdx = map.navNodes.findIndex((n) => n.tag === 'hq_blue');
+    const redIdx = map.navNodes.findIndex((n) => n.tag === 'hq_red');
+    expect(startIdx).toBeGreaterThanOrEqual(0);
+    expect(redIdx).toBeGreaterThanOrEqual(0);
+    const visited = new Set<number>([startIdx]);
+    const queue = [startIdx];
+    while (queue.length > 0) {
+      const cur = queue.shift()!;
+      for (const nb of map.navNodes[cur].neighbors) {
+        if (!visited.has(nb)) {
+          visited.add(nb);
+          queue.push(nb);
+        }
+      }
+    }
+    expect(visited.size).toBe(map.navNodes.length);
+
+    const route = findNavPath(map.navNodes, startIdx, redIdx, 5);
+    expect(route.length).toBeGreaterThan(4);
+    expect(route[route.length - 1]).toBe(redIdx);
+
+    // Verify Iron Viaduct upper deck at (0, 0) is elevated at y = 4.6m while wadi beneath is at y < -2.5m
+    const bridgeFloor = map.collision.sampleFloorHeight(0, 5.0, 0, 1.0);
+    expect(bridgeFloor.y).toBeCloseTo(4.6, 1);
+    const wadiFloor = map.collision.sampleFloorHeight(0, -2.5, 0, 1.0);
+    expect(wadiFloor.y).toBeLessThan(-2.5);
+
+    map.dispose();
+  });
+
+  it('drives, aims turrets, raycasts OBB hitboxes, and enforces armor ricochet & rear-armor crits across MBT, IFV, and Buggy', () => {
+    const tex = makeMockTextures();
+    const map = buildMapById('iron_basin', tex, false);
+    const vCache = createVehicleAssetCache(tex);
+    const vehicles = map.vehicleSpawns.slice(0, 3).map((def) => {
+      const v = new MilitaryVehicle(def, vCache, false);
+      v.resetToSpawn(map.collision, 'blue');
+      return v;
+    });
+
+    const [tank, ifv, buggy] = vehicles;
+    expect(tank.type).toBe('tank');
+    expect(ifv.type).toBe('ifv');
+    expect(buggy.type).toBe('buggy');
+
+    // Drive Tank forward along the HQ apron & slew turret independently
+    const startZ = tank.pos.z;
+    tank.board('p1', 'Tux-Driver', 'blue', false);
+    for (let step = 0; step < 30; step++) {
+      tank.updatePhysics(0.05, 1, 0, false, 0.8, 0.12, map.collision, vehicles);
+    }
+    expect(tank.pos.z).toBeLessThan(startZ - 6);
+    expect(tank.turretYaw).toBeCloseTo(0.8, 1);
+    expect(tank.turretPitch).toBeCloseTo(0.12, 1);
+
+    // OBB raycast detects frontal hit (rearHit=false) and rear hit (rearHit=true)
+    const frontHit = tank.raycastHitbox(
+      new THREE.Vector3(tank.pos.x, tank.pos.y + 1.2, tank.pos.z - 15),
+      new THREE.Vector3(0, 0, 1),
+      40
+    );
+    expect(frontHit).not.toBeNull();
+    expect(frontHit?.rearHit).toBe(false);
+
+    const rearHit = tank.raycastHitbox(
+      new THREE.Vector3(tank.pos.x, tank.pos.y + 1.2, tank.pos.z + 15),
+      new THREE.Vector3(0, 0, -1),
+      40
+    );
+    expect(rearHit).not.toBeNull();
+    expect(rearHit?.rearHit).toBe(true);
+
+    // Small-arms rounds ricochet harmlessly off heavy Tank armor
+    const ric = tank.takeDamage(28, true, false, false, false);
+    expect(ric.ricochet).toBe(true);
+    expect(ric.appliedDamage).toBe(0);
+    expect(tank.hp).toBe(tank.maxHp);
+
+    // Rear-armor RPG hit deals 1.5x critical damage!
+    const frontRpg = tank.takeDamage(180, false, false, true, false);
+    const rearRpg = tank.takeDamage(180, false, false, true, true);
+    expect(frontRpg.rearCrit).toBe(false);
+    expect(rearRpg.rearCrit).toBe(true);
+    expect(rearRpg.appliedDamage).toBeGreaterThan(frontRpg.appliedDamage);
+
+    // Final explosive finishes Tank cleanly and starts respawn timer
+    const killRes = tank.takeDamage(500, false, false, true, true);
+    expect(killRes.destroyed).toBe(true);
+    expect(tank.alive).toBe(false);
+    expect(tank.respawnTimer).toBeGreaterThan(10);
+
+    // Localized HUD state
+    const hudRu = ifv.getHudState('third', false, null, 'ru');
+    const hudEn = ifv.getHudState('first', true, 142, 'en');
+    expect(hudRu.name).toContain('BASH-80');
+    expect(hudEn.opticsRange).toBe(142);
+
+    // Safe exit position doesn't clip into walls
+    const exitPos = buggy.getSafeExitPosition(map.collision);
+    expect(Number.isFinite(exitPos.x) && Number.isFinite(exitPos.y) && Number.isFinite(exitPos.z)).toBe(true);
+
+    for (const v of vehicles) v.dispose();
+    vCache.dispose();
+    map.dispose();
   });
 });
 

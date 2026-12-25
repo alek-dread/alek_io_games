@@ -1,6 +1,6 @@
-import type { CapturePointState, Team } from '../types';
-import { getTerrainHeight, isOnRoad, PLAYABLE_BOUND } from '../engine/terrain';
-import type { MinimapRect } from '../world/mapBuilder';
+import type { CapturePointState, Team, VehicleType } from '../types';
+import { OUTPOST_TERRAIN, type TerrainProvider } from '../engine/terrain';
+import type { BuiltMap, MinimapRect } from '../world/mapBuilder';
 import type { PlayerController } from '../game/player';
 
 export interface MinimapActor {
@@ -11,10 +11,20 @@ export interface MinimapActor {
   fireVisibleTimer: number;
 }
 
+export interface MinimapVehicle {
+  x: number;
+  z: number;
+  yaw: number;
+  type: VehicleType;
+  team: Team | null;
+  alive: boolean;
+  occupied: boolean;
+}
+
 /**
  * High-speed cached Canvas2D Tactical Minimap (Battlefield/CoD radar):
- * Pre-renders static terrain + roads + building footprints once to an offscreen buffer,
- * then overlays live flags, UAV sweep, allies, spotted/firing enemies, and player FOV cone!
+ * Pre-renders static terrain + roads + building footprints once per map to an offscreen buffer,
+ * then overlays live flags, UAV sweep, military vehicles, allies, spotted enemies, and player FOV cone!
  */
 export class TacticalMinimap {
   private ctx: CanvasRenderingContext2D;
@@ -24,7 +34,11 @@ export class TacticalMinimap {
   private size: number;
   private uavSweepAngle = 0;
 
-  constructor(canvas: HTMLCanvasElement, rects: MinimapRect[]) {
+  private terrain: TerrainProvider = OUTPOST_TERRAIN;
+  private hqBluePos: [number, number] = [0, 96];
+  private hqRedPos: [number, number] = [0, -96];
+
+  constructor(canvas: HTMLCanvasElement, mapOrRects: BuiltMap | MinimapRect[]) {
     const ctx = canvas.getContext('2d');
     if (!ctx) throw new Error('Minimap 2D context failed');
     this.ctx = ctx;
@@ -33,11 +47,68 @@ export class TacticalMinimap {
     this.staticLayer = document.createElement('canvas');
     this.staticLayer.width = this.staticSize;
     this.staticLayer.height = this.staticSize;
-    this.bakeStaticMap(rects);
+
+    if (Array.isArray(mapOrRects)) {
+      this.bakeStaticMap(mapOrRects);
+    } else {
+      this.setMapData(mapOrRects);
+    }
+  }
+
+  setMapData(map: BuiltMap): void {
+    this.terrain = map.terrain;
+    this.hqBluePos = map.hqBluePos;
+    this.hqRedPos = map.hqRedPos;
+    this.bakeStaticMap(map.minimapRects);
   }
 
   private worldToPx(v: number, targetSize = this.size): number {
-    return ((v + PLAYABLE_BOUND) / (PLAYABLE_BOUND * 2)) * targetSize;
+    const bound = this.terrain.playableBound;
+    return ((v + bound) / (bound * 2)) * targetSize;
+  }
+
+  private drawVehicles(
+    ctx: CanvasRenderingContext2D,
+    vehicles: MinimapVehicle[],
+    playerTeam: Team,
+    targetSize: number,
+    scale = 1
+  ): void {
+    for (let i = 0; i < vehicles.length; i++) {
+      const v = vehicles[i];
+      if (!v.alive) continue;
+      const vx = this.worldToPx(v.x, targetSize);
+      const vy = this.worldToPx(v.z, targetSize);
+      const col =
+        !v.occupied
+          ? '#e2e8f0'
+          : v.team === playerTeam
+            ? playerTeam === 'blue'
+              ? '#38bdf8'
+              : '#fb7185'
+            : v.team === 'blue'
+              ? '#22b8ff'
+              : '#ff4757';
+
+      const heading = Math.atan2(-Math.cos(v.yaw), -Math.sin(v.yaw));
+      const w = (v.type === 'tank' ? 7.6 : v.type === 'ifv' ? 6.6 : 5.2) * scale;
+      const h = (v.type === 'tank' ? 4.8 : v.type === 'ifv' ? 4.2 : 3.4) * scale;
+
+      ctx.save();
+      ctx.translate(vx, vy);
+      ctx.rotate(heading);
+      ctx.fillStyle = v.occupied ? col : 'rgba(226, 232, 240, 0.72)';
+      ctx.strokeStyle = 'rgba(7, 14, 24, 0.9)';
+      ctx.lineWidth = 1.1;
+      ctx.fillRect(-w * 0.5, -h * 0.5, w, h);
+      ctx.strokeRect(-w * 0.5, -h * 0.5, w, h);
+      // Forward barrel tick for tanks & IFVs
+      if (v.type !== 'buggy') {
+        ctx.fillStyle = '#f8fafc';
+        ctx.fillRect(w * 0.25, -0.7 * scale, w * 0.55, 1.4 * scale);
+      }
+      ctx.restore();
+    }
   }
 
   /**
@@ -52,7 +123,8 @@ export class TacticalMinimap {
     selectedSpawnId: string,
     uavActive: boolean,
     showActors: boolean,
-    pulsePhase: number
+    pulsePhase: number,
+    vehicles: MinimapVehicle[] = []
   ): void {
     let ctx = this.deployCtxCache.get(deployCanvas);
     if (!ctx) {
@@ -67,6 +139,10 @@ export class TacticalMinimap {
 
     ctx.fillStyle = 'rgba(8, 22, 38, 0.22)';
     ctx.fillRect(0, 0, s, s);
+
+    if (vehicles.length > 0) {
+      this.drawVehicles(ctx, vehicles, playerTeam, s, 1.3);
+    }
 
     if (showActors) {
       for (const b of actors) {
@@ -112,7 +188,6 @@ export class TacticalMinimap {
         ctx.stroke();
 
         if (isSelected) {
-          // Iconic Battlefield 4 corner crosshair ticks on chosen spawn!
           ctx.strokeStyle = '#ffffff';
           ctx.lineWidth = 2;
           for (const [dx, dy] of [
@@ -145,11 +220,9 @@ export class TacticalMinimap {
       ctx.fillText(code, mx, my + 0.5);
     };
 
-    // HQ Blue & HQ Red anchors
-    drawMarker('hq_blue', 0, 96, 'HQ', '#22b8ff', availableSpawnIds.has('hq_blue'));
-    drawMarker('hq_red', 0, -96, 'HQ', '#ff4757', availableSpawnIds.has('hq_red'));
+    drawMarker('hq_blue', this.hqBluePos[0], this.hqBluePos[1], 'HQ', '#22b8ff', availableSpawnIds.has('hq_blue'));
+    drawMarker('hq_red', this.hqRedPos[0], this.hqRedPos[1], 'HQ', '#ff4757', availableSpawnIds.has('hq_red'));
 
-    // Flags A-E
     for (const f of flags) {
       const col = f.contested
         ? '#facc15'
@@ -173,14 +246,14 @@ export class TacticalMinimap {
     availableSpawnIds: Set<string>
   ): string | null {
     const candidates: Array<{ id: string; x: number; z: number }> = [
-      { id: 'hq_blue', x: 0, z: 96 },
-      { id: 'hq_red', x: 0, z: -96 },
+      { id: 'hq_blue', x: this.hqBluePos[0], z: this.hqBluePos[1] },
+      { id: 'hq_red', x: this.hqRedPos[0], z: this.hqRedPos[1] },
     ];
     for (const f of flags) {
       candidates.push({ id: f.id, x: f.x, z: f.z });
     }
     let bestId: string | null = null;
-    let bestDist = 26; // generous click radius
+    let bestDist = 26;
     for (const c of candidates) {
       if (!availableSpawnIds.has(c.id)) continue;
       const mx = this.worldToPx(c.x, canvasSize);
@@ -199,15 +272,23 @@ export class TacticalMinimap {
     if (!ctx) return;
 
     const s = this.staticSize;
-    // Render crisp shaded elevation + roads grid at 2px resolution
+    const bound = this.terrain.playableBound;
+    const isDesert = this.terrain.mapId === 'iron_basin';
     const step = 2;
     for (let py = 0; py < s; py += step) {
-      const wz = (py / s) * (PLAYABLE_BOUND * 2) - PLAYABLE_BOUND;
+      const wz = (py / s) * (bound * 2) - bound;
       for (let px = 0; px < s; px += step) {
-        const wx = (px / s) * (PLAYABLE_BOUND * 2) - PLAYABLE_BOUND;
-        const h = getTerrainHeight(wx, wz);
-        if (isOnRoad(wx, wz)) {
-          ctx.fillStyle = '#334155';
+        const wx = (px / s) * (bound * 2) - bound;
+        const h = this.terrain.getHeight(wx, wz);
+        if (this.terrain.isOnRoad(wx, wz)) {
+          ctx.fillStyle = isDesert ? '#474c54' : '#334155';
+        } else if (isDesert) {
+          if (h < -1.2) {
+            ctx.fillStyle = '#3d2c1e';
+          } else {
+            const shade = Math.max(0, Math.min(48, Math.round((h + 2) * 4.2)));
+            ctx.fillStyle = `rgb(${56 + shade},${44 + Math.round(shade * 0.85)},${30 + Math.round(shade * 0.6)})`;
+          }
         } else if (h < -0.5) {
           ctx.fillStyle = '#1e3a52';
         } else {
@@ -218,7 +299,6 @@ export class TacticalMinimap {
       }
     }
 
-    // Subtle tactical grid lines
     ctx.strokeStyle = 'rgba(148, 163, 184, 0.12)';
     ctx.lineWidth = 1;
     const gridStep = s / 6;
@@ -233,8 +313,7 @@ export class TacticalMinimap {
       ctx.stroke();
     }
 
-    // Architectural footprints (Hangar, Command Bunker, Containers, Bridge)
-    const scale = s / (PLAYABLE_BOUND * 2);
+    const scale = s / (bound * 2);
     for (const r of rects) {
       const cx = this.worldToPx(r.x, s);
       const cz = this.worldToPx(r.z, s);
@@ -253,14 +332,14 @@ export class TacticalMinimap {
     actors: MinimapActor[],
     flags: CapturePointState[],
     uavActive: boolean,
-    showActors: boolean
+    showActors: boolean,
+    vehicles: MinimapVehicle[] = []
   ): void {
     const ctx = this.ctx;
     const s = this.size;
     ctx.clearRect(0, 0, s, s);
     ctx.drawImage(this.staticLayer, 0, 0, s, s);
 
-    // UAV rotating radar sweep visual
     if (uavActive) {
       this.uavSweepAngle = (this.uavSweepAngle + 0.08) % (Math.PI * 2);
       ctx.save();
@@ -278,7 +357,10 @@ export class TacticalMinimap {
       ctx.restore();
     }
 
-    // Capture Flags A-E
+    if (vehicles.length > 0) {
+      this.drawVehicles(ctx, vehicles, player.team, s, 0.95);
+    }
+
     ctx.font = 'bold 9px monospace';
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
@@ -306,7 +388,6 @@ export class TacticalMinimap {
       ctx.fillText(f.code, fx, fy + 0.5);
     }
 
-    // Allies & visible Enemies (team-aware for Blue OR Red human players!)
     if (showActors) {
       for (const b of actors) {
         if (!b.alive) continue;
@@ -331,18 +412,15 @@ export class TacticalMinimap {
       }
     }
 
-    // Player view cone & directional chevron
     if (player.alive) {
       const px = this.worldToPx(player.pos.x);
       const py = this.worldToPx(player.pos.z);
-      // Forward dir in XZ is (-sin(yaw), -cos(yaw)) -> canvas angle atan2(dy, dx)
       const heading = Math.atan2(-Math.cos(player.yaw), -Math.sin(player.yaw));
 
       ctx.save();
       ctx.translate(px, py);
       ctx.rotate(heading);
 
-      // View FOV cone
       ctx.fillStyle = 'rgba(56, 189, 248, 0.22)';
       ctx.beginPath();
       ctx.moveTo(0, 0);
@@ -350,7 +428,6 @@ export class TacticalMinimap {
       ctx.closePath();
       ctx.fill();
 
-      // Player triangle arrow
       ctx.fillStyle = '#ffffff';
       ctx.strokeStyle = '#0284c7';
       ctx.lineWidth = 1.4;

@@ -2237,3 +2237,300 @@ body {
     display: none;
   }
 }
+
+
+/* ========================================================================= */
+/* MAP SELECTOR CARDS & MILITARY VEHICLE HUD / ARMORED OPTICS                */
+/* ========================================================================= */
+.bf-map-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+
+.bf-map-btn {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 3px;
+  padding: 9px 10px;
+  text-align: left;
+  background: rgba(15, 23, 42, 0.72);
+  border: 1px solid rgba(148, 163, 184, 0.25);
+  border-left: 3px solid rgba(148, 163, 184, 0.45);
+  color: var(--text);
+  cursor: pointer;
+  transition: border-color 0.14s, background 0.14s, transform 0.12s;
+}
+
+.bf-map-btn strong {
+  font-size: 12px;
+  letter-spacing: 0.05em;
+}
+
+.bf-map-btn span {
+  font-size: 10px;
+  color: var(--muted);
+  line-height: 1.25;
+}
+
+.bf-map-btn:hover {
+  background: rgba(30, 41, 59, 0.9);
+  border-color: rgba(56, 189, 248, 0.55);
+}
+
+.bf-map-btn.active {
+  background: rgba(14, 165, 233, 0.16);
+  border-color: rgba(56, 189, 248, 0.75);
+  border-left-color: #38bdf8;
+}
+
+.bf-map-btn[data-map='iron_basin'].active {
+  background: rgba(245, 158, 11, 0.16);
+  border-color: rgba(251, 191, 36, 0.78);
+  border-left-color: #fbbf24;
+}
+
+#vehicle-prompt {
+  position: absolute;
+  bottom: 24%;
+  left: 50%;
+  transform: translateX(-50%);
+  padding: 7px 16px;
+  border-radius: 6px;
+  background: rgba(9, 15, 25, 0.88);
+  border: 1.5px solid #fbbf24;
+  color: #fef3c7;
+  font-family: var(--font-mono);
+  font-size: 13px;
+  font-weight: 800;
+  letter-spacing: 0.06em;
+  box-shadow: 0 6px 22px rgba(0, 0, 0, 0.55);
+}
+
+#vehicle-hud {
+  position: absolute;
+  right: 18px;
+  bottom: 18px;
+  width: 332px;
+  background: var(--bg-dark);
+  border: 1px solid rgba(251, 191, 36, 0.45);
+  border-right: 4px solid #f59e0b;
+  border-radius: 8px;
+  padding: 10px 14px;
+  backdrop-filter: blur(6px);
+  box-shadow: 0 12px 30px rgba(0, 0, 0, 0.48);
+}
+
+.veh-hud-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: 7px;
+}
+
+.veh-hud-head strong {
+  font-size: 14px;
+  letter-spacing: 0.06em;
+  color: #fef3c7;
+}
+
+.veh-speed {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  font-weight: 800;
+  color: #38bdf8;
+  background: rgba(14, 165, 233, 0.14);
+  border: 1px solid rgba(56, 189, 248, 0.35);
+  border-radius: 4px;
+  padding: 2px 7px;
+}
+
+.veh-hp-row {
+  display: grid;
+  grid-template-columns: 44px 1fr 64px;
+  align-items: center;
+  gap: 8px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  margin-bottom: 8px;
+}
+
+.veh-hp-track {
+  height: 9px;
+  border-radius: 4px;
+  background: rgba(255, 255, 255, 0.1);
+  overflow: hidden;
+}
+
+#veh-hp-fill {
+  height: 100%;
+  width: 100%;
+  transition: width 0.08s linear;
+}
+
+.veh-weapons-row {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+  margin-bottom: 6px;
+}
+
+.veh-w-slot {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 6px 8px;
+  border-radius: 5px;
+  background: rgba(255, 255, 255, 0.05);
+  border: 1px solid rgba(148, 163, 184, 0.22);
+  font-size: 11px;
+}
+
+.veh-w-slot.active {
+  background: rgba(245, 158, 11, 0.18);
+  border-color: #fbbf24;
+}
+
+.veh-w-slot strong {
+  font-size: 11px;
+  letter-spacing: 0.03em;
+}
+
+.veh-ammo {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: #38bdf8;
+}
+
+#veh-reload-bar {
+  height: 4px;
+  border-radius: 3px;
+  background: rgba(255, 255, 255, 0.12);
+  margin-bottom: 6px;
+  overflow: hidden;
+}
+
+#veh-reload-fill {
+  height: 100%;
+  width: 0%;
+  background: #fbbf24;
+}
+
+.veh-meta-row {
+  display: flex;
+  justify-content: space-between;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  color: var(--muted);
+  margin-bottom: 4px;
+}
+
+#veh-repair-badge {
+  color: #34d399;
+  font-weight: 800;
+}
+
+/* Armored Gunner 2.5x Digital FCS Optics */
+#vehicle-optics-overlay {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  z-index: 6;
+  background: radial-gradient(circle at center, rgba(16, 185, 129, 0.04) 44vh, rgba(3, 8, 14, 0.94) 68vh);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+}
+
+.veh-optics-frame {
+  position: relative;
+  width: 72vh;
+  height: 52vh;
+  border: 1.5px solid rgba(52, 211, 153, 0.32);
+}
+
+.veh-optics-h {
+  position: absolute;
+  left: 14%;
+  right: 14%;
+  top: 50%;
+  height: 1.5px;
+  background: rgba(52, 211, 153, 0.85);
+  box-shadow: 0 0 8px rgba(52, 211, 153, 0.7);
+}
+
+.veh-optics-v {
+  position: absolute;
+  top: 16%;
+  bottom: 16%;
+  left: 50%;
+  width: 1.5px;
+  background: rgba(52, 211, 153, 0.85);
+  box-shadow: 0 0 8px rgba(52, 211, 153, 0.7);
+}
+
+.veh-optics-chevron {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 16px;
+  height: 16px;
+  margin: -8px 0 0 -8px;
+  border: 2px solid #34f5a8;
+  border-radius: 50%;
+  box-shadow: 0 0 12px #10b981;
+}
+
+.veh-optics-ticks {
+  position: absolute;
+  left: 50%;
+  top: 52%;
+  width: 44px;
+  height: 76px;
+  transform: translateX(-50%);
+  background: repeating-linear-gradient(
+    to bottom,
+    transparent 0,
+    transparent 14px,
+    rgba(52, 211, 153, 0.78) 14px,
+    rgba(52, 211, 153, 0.78) 16px
+  );
+}
+
+.veh-optics-corner {
+  position: absolute;
+  width: 24px;
+  height: 24px;
+  border-color: #34f5a8;
+  border-style: solid;
+  border-width: 0;
+}
+
+.veh-optics-corner.tl { top: -2px; left: -2px; border-top-width: 3px; border-left-width: 3px; }
+.veh-optics-corner.tr { top: -2px; right: -2px; border-top-width: 3px; border-right-width: 3px; }
+.veh-optics-corner.bl { bottom: -2px; left: -2px; border-bottom-width: 3px; border-left-width: 3px; }
+.veh-optics-corner.br { bottom: -2px; right: -2px; border-bottom-width: 3px; border-right-width: 3px; }
+
+.veh-optics-readout {
+  margin-top: 14px;
+  display: flex;
+  gap: 20px;
+  padding: 5px 16px;
+  border-radius: 4px;
+  background: rgba(4, 16, 14, 0.82);
+  border: 1px solid rgba(52, 211, 153, 0.45);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  letter-spacing: 0.08em;
+  color: #34f5a8;
+}
+
+.veh-optics-sub {
+  margin-top: 6px;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  letter-spacing: 0.08em;
+  color: rgba(167, 243, 208, 0.78);
+}

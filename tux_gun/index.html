@@ -39,6 +39,26 @@
         </div>
       </div>
 
+      <!-- Armored Vehicle 2.5x Digital Gunner Optics Overlay -->
+      <div id="vehicle-optics-overlay" class="hidden" aria-hidden="true">
+        <div class="veh-optics-frame">
+          <div class="veh-optics-h"></div>
+          <div class="veh-optics-v"></div>
+          <div class="veh-optics-chevron"></div>
+          <div class="veh-optics-ticks"></div>
+          <div class="veh-optics-corner tl"></div>
+          <div class="veh-optics-corner tr"></div>
+          <div class="veh-optics-corner bl"></div>
+          <div class="veh-optics-corner br"></div>
+        </div>
+        <div class="veh-optics-readout">
+          <span id="veh-optics-title" data-i18n="vehOpticsLabel">ОПТИКА БРОНЕТЕХНИКИ 2.5x</span>
+          <span id="veh-optics-range">RNG ---м</span>
+          <span id="veh-optics-status" data-i18n="vehReady">ГОТОВ</span>
+        </div>
+        <div class="veh-optics-sub" data-i18n="vehOpticsHint">ПКМ: ВЫХОД ИЗ ПРИЦЕЛА • ЛКМ: ОГОНЬ</div>
+      </div>
+
       <!-- World-Projected 3D Markers (Flags, Spotted Enemies, Allies) -->
       <div id="world-markers" aria-hidden="true"></div>
 
@@ -116,6 +136,7 @@
         <!-- Score & Streak Center Popups -->
         <div id="score-popups"></div>
         <div id="revive-prompt" class="hidden"></div>
+        <div id="vehicle-prompt" class="hidden"></div>
         <div id="banner-toast" class="hidden"></div>
 
         <!-- Bottom-Left Health, Armor & Stance -->
@@ -176,6 +197,37 @@
           <div id="weapon-controls-hint" class="weapon-controls-hint" data-i18n="weaponControlsHint">ЛКМ Огонь • ПКМ Прицел • 1/2/3 Слоты • R Перезарядка • F Осмотр</div>
         </div>
 
+        <!-- Bottom-Right Military Vehicle HUD Panel -->
+        <div id="vehicle-hud" class="hidden">
+          <div class="veh-hud-head">
+            <strong id="veh-name">Танк MBT «TUX-90»</strong>
+            <span id="veh-speed" class="veh-speed">0 KM/H</span>
+          </div>
+          <div class="veh-hp-row">
+            <span>ARMOR</span>
+            <div class="veh-hp-track"><div id="veh-hp-fill"></div></div>
+            <strong id="veh-hp-val">520/520</strong>
+          </div>
+          <div class="veh-weapons-row">
+            <div id="veh-slot-1" class="veh-w-slot active">
+              <span class="w-slot-key">1</span>
+              <strong id="veh-primary-name">125мм ПУШКА</strong>
+              <span id="veh-primary-ammo" class="veh-ammo">1/1</span>
+            </div>
+            <div id="veh-slot-2" class="veh-w-slot">
+              <span class="w-slot-key">2</span>
+              <strong id="veh-secondary-name">7.62 ПУЛЕМЁТ</strong>
+              <span id="veh-secondary-status" class="veh-ammo">ГОТОВ</span>
+            </div>
+          </div>
+          <div id="veh-reload-bar" class="hidden"><div id="veh-reload-fill"></div></div>
+          <div class="veh-meta-row">
+            <span id="veh-cam-mode" data-i18n="vehCamThird">C: 3-Е ЛИЦО</span>
+            <span id="veh-repair-badge" class="hidden" data-i18n="vehRepairing">РЕМОНТ БРОНИ...</span>
+          </div>
+          <div class="weapon-controls-hint" data-i18n="vehControlsHint">WASD Езда • Shift Форсаж • ЛКМ Огонь • ПКМ Оптика • 1/2 Оружие • C Камера • F Выйти</div>
+        </div>
+
         <!-- Free Roam Quick Bar -->
         <div id="freeroam-bar" class="hidden">
           <span data-i18n="freeroamLabel">СВОБОДНАЯ КАРТА:</span>
@@ -190,7 +242,7 @@
             <header class="bf-deploy-top">
               <div class="bf-deploy-title-group">
                 <span class="bf-tag" data-i18n="deployTag">ВЫСАДКА</span>
-                <h2 data-i18n="outpostName">АВАНПОСТ «ЯДРО»</h2>
+                <h2 id="deploy-map-title" data-i18n="outpostName">АВАНПОСТ «ЯДРО»</h2>
               </div>
               <div class="bf-deploy-scores">
                 <span class="blue-text"><span data-i18n="teamBlue">ЯДРО</span> <strong id="deploy-score-blue">200</strong></span>
@@ -249,7 +301,7 @@
       <div id="scoreboard" class="hidden">
         <div class="scoreboard-card">
           <div class="scoreboard-head">
-            <h2 data-i18n="scoreboardTitle">АВАНПОСТ «ЯДРО» — ТАБЛИЦА БОЯ</h2>
+            <h2 id="scoreboard-title" data-i18n="scoreboardTitle">АВАНПОСТ «ЯДРО» — ТАБЛИЦА БОЯ</h2>
             <span id="scoreboard-mode" data-i18n="modeConquest">ЗАХВАТ ТОЧЕК</span>
           </div>
           <div class="scoreboard-grid">
@@ -292,7 +344,7 @@
         <aside class="bf-menu-rail">
           <header class="bf-brand">
             <div class="bf-brand-text">
-              <div class="bf-brand-kicker" data-i18n="outpostName">АВАНПОСТ «ЯДРО»</div>
+              <div id="brand-map-kicker" class="bf-brand-kicker" data-i18n="outpostName">АВАНПОСТ «ЯДРО»</div>
               <h1>TUX <span>GUN</span></h1>
             </div>
             <div id="lang-switcher" class="lang-toggle" role="group" aria-label="Language">
@@ -311,6 +363,20 @@
 
           <!-- TAB 1: PLAY (Simple, Clean, Immediate) -->
           <div id="tab-play" class="bf-tab-pane">
+            <div class="bf-block">
+              <div class="bf-section-label" data-i18n="secMapSelect">КАРТА БОЯ</div>
+              <div class="bf-map-grid" id="map-selector">
+                <button type="button" class="bf-map-btn active" data-map="outpost_kernel">
+                  <strong data-i18n="mapOutpostName">АВАНПОСТ «ЯДРО»</strong>
+                  <span data-i18n="mapOutpostDesc">260×260м • Альпийская база • Пехота</span>
+                </button>
+                <button type="button" class="bf-map-btn" data-map="iron_basin">
+                  <strong data-i18n="mapIronName">ЖЕЛЕЗНАЯ ДУГА</strong>
+                  <span data-i18n="mapIronDesc">400×400м • Танки, БМП и багги</span>
+                </button>
+              </div>
+            </div>
+
             <div class="bf-block">
               <div class="bf-section-label" data-i18n="secGameMode">РЕЖИМ ИГРЫ</div>
               <div class="bf-mode-list" id="mode-selector">
@@ -499,6 +565,8 @@
               <div><span data-i18n="ctrlGrenade">Осколочная граната</span><strong>G</strong></div>
               <div><span data-i18n="ctrlGadget">Гаджет класса (ГП-25 / Аптечка / Мина / Ящик / Датчик)</span><strong>E</strong></div>
               <div><span data-i18n="ctrlSpot">Пометить врага</span><strong>Q</strong></div>
+              <div><span data-i18n="ctrlVehicleEnter">Сесть / выйти из техники</span><strong>F</strong></div>
+              <div><span data-i18n="ctrlVehicleCam">Камера техники (3-е / 1-е лицо)</span><strong>C</strong></div>
               <div><span data-i18n="ctrlStreaks">БПЛА / Авиаудар / Броня</span><strong>4 / 5 / 6</strong></div>
               <div><span data-i18n="ctrlScorePause">Таблица боя / Пауза</span><strong>Tab / Esc</strong></div>
             </div>
@@ -514,8 +582,8 @@
 
         <!-- Minimal Scenic Map Label on Right Side over Live 3D View -->
         <div class="bf-backdrop-caption">
-          <span data-i18n="backdropMap">КАРТА: АВАНПОСТ «ЯДРО»</span>
-          <strong data-i18n="backdropSub">ОТРЯДЫ TUX LINUX • ОТКРЫТЫЙ СЕКТОР 260×260м</strong>
+          <span id="backdrop-map-title" data-i18n="backdropMap">КАРТА: АВАНПОСТ «ЯДРО»</span>
+          <strong id="backdrop-map-sub" data-i18n="backdropSub">ОТРЯДЫ TUX LINUX • ОТКРЫТЫЙ СЕКТОР 260×260м</strong>
         </div>
       </div>
 
