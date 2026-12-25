@@ -1,0 +1,724 @@
+import * as THREE from 'three';
+import { getZoneLabel } from '../i18n';
+import type { Language, MapId } from '../types';
+
+export const MAP_HALF_SIZE = 128; // Outpost Kernel: 256m x 256m open alpine basin
+export const PLAYABLE_BOUND = 118; // Outpost Kernel natural ridge border
+
+export const IRON_MAP_HALF_SIZE = 200; // Iron Arc Basin: 400m x 400m armored theater
+export const IRON_PLAYABLE_BOUND = 186; // Iron Arc Basin sandstone mesa rim
+
+export interface TerrainProvider {
+  mapId: MapId;
+  halfSize: number;
+  playableBound: number;
+  defaultSurface: 'snow' | 'rock';
+  getHeight: (x: number, z: number) => number;
+  getNormal: (x: number, z: number, target?: THREE.Vector3) => THREE.Vector3;
+  isOnRoad: (x: number, z: number) => boolean;
+  getZoneName: (x: number, z: number, lang?: Language) => string;
+}
+
+interface FlatPad {
+  x: number;
+  z: number;
+  rx: number;
+  rz: number;
+  targetY: number;
+  feather: number;
+}
+
+/**
+ * Deterministic level pads for Map 1: Outpost Kernel (Alpine).
+ */
+const FLAT_PADS: FlatPad[] = [
+  // HQ Blue (South)
+  { x: 0, z: 96, rx: 24, rz: 18, targetY: 1.0, feather: 14 },
+  // HQ Red (North)
+  { x: 0, z: -96, rx: 24, rz: 18, targetY: 1.0, feather: 14 },
+  // Point A — Hangar (West)
+  { x: -66, z: 6, rx: 24, rz: 26, targetY: 1.2, feather: 14 },
+  // Point B — Radar Hill (East elevated plateau)
+  { x: 64, z: -12, rx: 19, rz: 19, targetY: 6.2, feather: 17 },
+  // Point C — Command Hub (Center)
+  { x: 0, z: 0, rx: 25, rz: 25, targetY: 0.9, feather: 13 },
+  // Point D — Cargo Yard (South-West)
+  { x: -40, z: 54, rx: 22, rz: 19, targetY: 0.7, feather: 13 },
+  // Point E — Bridge & Checkpoint (North-East, flanking the shallow frozen ravine)
+  { x: 38, z: -54, rx: 22, rz: 18, targetY: 1.1, feather: 13 },
+];
+
+/**
+ * Deterministic level pads for Map 2: Iron Arc Basin (Armored Warfare Steppe/Canyon).
+ */
+const IRON_FLAT_PADS: FlatPad[] = [
+  // HQ Blue Armor Motorpool (South)
+  { x: 0, z: 154, rx: 32, rz: 22, targetY: 1.5, feather: 18 },
+  // HQ Red Armor Staging (North)
+  { x: 0, z: -154, rx: 32, rz: 22, targetY: 1.5, feather: 18 },
+  // Sector A — Tank Foundry (West Armor Lane)
+  { x: -112, z: 10, rx: 28, rz: 28, targetY: 1.8, feather: 18 },
+  // Sector B — Fuel Refinery (East Flank Lane)
+  { x: 112, z: -10, rx: 28, rz: 26, targetY: 2.0, feather: 18 },
+  // Sector D — Southern Redoubt (SW Hull-Down Ridge)
+  { x: -64, z: 84, rx: 22, rz: 20, targetY: 5.5, feather: 24 },
+  // Sector E — Artillery Ridge (NE Hull-Down Ridge)
+  { x: 64, z: -84, rx: 22, rz: 20, targetY: 5.5, feather: 24 },
+  // Bridge C South Approach Apron (flush with Iron Viaduct South ramp)
+  { x: 0, z: 36, rx: 16, rz: 12, targetY: 1.2, feather: 14 },
+  // Bridge C North Approach Apron (flush with Iron Viaduct North ramp)
+  { x: 0, z: -36, rx: 16, rz: 12, targetY: 1.2, feather: 14 },
+];
+
+function smoothstep(edge0: number, edge1: number, x: number): number {
+  const t = Math.max(0, Math.min(1, (x - edge0) / (edge1 - edge0)));
+  return t * t * (3 - 2 * t);
+}
+
+export function distanceToSegment2D(
+  px: number,
+  pz: number,
+  ax: number,
+  az: number,
+  bx: number,
+  bz: number
+): number {
+  const abx = bx - ax;
+  const abz = bz - az;
+  const lenSq = abx * abx + abz * abz;
+  if (lenSq < 1e-6) return Math.hypot(px - ax, pz - az);
+  const t = Math.max(0, Math.min(1, ((px - ax) * abx + (pz - az) * abz) / lenSq));
+  return Math.hypot(px - (ax + abx * t), pz - (az + abz * t));
+}
+
+// ============================================================================
+// MAP 1: OUTPOST KERNEL (ALPINE SNOW)
+// ============================================================================
+
+/**
+ * Pure O(1) deterministic terrain height at world (x, z) for Outpost Kernel.
+ */
+export function getTerrainHeight(x: number, z: number): number {
+  // Base gently rolling alpine basin
+  let h =
+    Math.sin(x * 0.028) * Math.cos(z * 0.025) * 2.1 +
+    Math.sin(x * 0.062 + 1.1) * Math.sin(z * 0.058 - 0.5) * 0.95 +
+    Math.cos((x + z) * 0.019) * 1.4;
+
+  // Scenic tactical mid-ridges for flanking cover
+  const wnDist = Math.hypot((x + 56) / 26, (z + 52) / 22);
+  if (wnDist < 1.3) {
+    h += (1 - smoothstep(0.25, 1.3, wnDist)) * 4.4;
+  }
+
+  const seDist = Math.hypot((x - 58) / 28, (z - 52) / 25);
+  if (seDist < 1.35) {
+    h += (1 - smoothstep(0.2, 1.35, seDist)) * 5.2;
+  }
+
+  // Shallow frozen ravine running beneath Point E bridge
+  const ravineAxis = (x - 38) * 0.65 - (z + 54) * 0.76;
+  const ravineAlong = Math.abs((x - 38) * 0.76 + (z + 54) * 0.65);
+  if (ravineAlong < 24 && Math.abs(ravineAxis) < 11) {
+    const acrossFactor = 1 - smoothstep(2.5, 11, Math.abs(ravineAxis));
+    const alongFactor = 1 - smoothstep(12, 24, ravineAlong);
+    h -= acrossFactor * alongFactor * 2.8;
+  }
+
+  for (let i = 0; i < FLAT_PADS.length; i++) {
+    const pad = FLAT_PADS[i];
+    const dx = Math.max(0, Math.abs(x - pad.x) - pad.rx);
+    const dz = Math.max(0, Math.abs(z - pad.z) - pad.rz);
+    const dist = Math.hypot(dx, dz);
+    if (dist < pad.feather) {
+      const blend = 1 - smoothstep(0, pad.feather, dist);
+      h = h * (1 - blend) + pad.targetY * blend;
+    }
+  }
+
+  const edgeDist = Math.max(Math.abs(x), Math.abs(z));
+  if (edgeDist > PLAYABLE_BOUND - 8) {
+    const rim = smoothstep(PLAYABLE_BOUND - 8, MAP_HALF_SIZE + 28, edgeDist);
+    const ridgeNoise = 1 + 0.35 * Math.sin(x * 0.09) * Math.cos(z * 0.08);
+    h += rim * rim * 26 * ridgeNoise;
+  }
+
+  return h;
+}
+
+export function getTerrainNormal(x: number, z: number, target = new THREE.Vector3()): THREE.Vector3 {
+  const eps = 0.6;
+  const hL = getTerrainHeight(x - eps, z);
+  const hR = getTerrainHeight(x + eps, z);
+  const hD = getTerrainHeight(x, z - eps);
+  const hU = getTerrainHeight(x, z + eps);
+  return target.set(hL - hR, 2 * eps, hD - hU).normalize();
+}
+
+export type GroundSurface = 'snow' | 'road' | 'rock' | 'ice' | 'sand';
+
+export function isOnRoad(x: number, z: number): boolean {
+  if (Math.abs(x) < 4.5 && Math.abs(z) < 98) return true;
+  if (Math.abs(z - 2) < 4.2 && x > -68 && x < 54) return true;
+  if (distanceToSegment2D(x, z, 0, 74, -40, 54) < 4.2) return true;
+  if (distanceToSegment2D(x, z, -40, 54, -66, 6) < 3.8) return true;
+  if (distanceToSegment2D(x, z, 0, -72, 38, -54) < 4.2) return true;
+  if (distanceToSegment2D(x, z, 38, -54, 64, -12) < 3.8) return true;
+  return false;
+}
+
+export function getGroundSurface(x: number, z: number): GroundSurface {
+  const h = getTerrainHeight(x, z);
+  if (h < -0.5) return 'ice';
+  if (isOnRoad(x, z)) return 'road';
+  const normal = getTerrainNormal(x, z);
+  if (normal.y < 0.87) return 'rock';
+  return 'snow';
+}
+
+export function getZoneName(x: number, z: number, lang?: Language, mapId: MapId = 'outpost_kernel'): string {
+  if (mapId === 'iron_basin') {
+    return getIronZoneName(x, z, lang);
+  }
+  if (z > 76 && Math.abs(x) < 42) return getZoneLabel('hq_blue', lang);
+  if (z < -76 && Math.abs(x) < 42) return getZoneLabel('hq_red', lang);
+  if (Math.hypot(x + 66, z - 6) < 28) return getZoneLabel('flag_a', lang);
+  if (Math.hypot(x - 64, z + 12) < 26) return getZoneLabel('flag_b', lang);
+  if (Math.hypot(x, z) < 28) return getZoneLabel('flag_c', lang);
+  if (Math.hypot(x + 40, z - 54) < 25) return getZoneLabel('flag_d', lang);
+  if (Math.hypot(x - 38, z + 54) < 25) return getZoneLabel('flag_e', lang);
+  if (x < -30 && z < -20) return getZoneLabel('nw_ridge', lang);
+  if (x > 30 && z > 20) return getZoneLabel('se_slope', lang);
+  return getZoneLabel('outpost', lang);
+}
+
+// ============================================================================
+// MAP 2: IRON ARC BASIN (400x400m ARMORED VEHICLE THEATER)
+// ============================================================================
+
+/**
+ * Pure O(1) deterministic terrain height for Iron Arc Basin:
+ * - Wide drivable steppe plains & gently undulating tank dunes
+ * - East-West central dry canyon / wadi (z ≈ -18..+18) dipped to y = -3.4m so tanks can drive under Viaduct C
+ * - Gentle tank-grade hull-down ridges at Sector D (-64, +84) and Sector E (+64, -84)
+ * - Outer flanking hills (NW Mesa & SE Dune Ridge) for long-range tank duels
+ * - Steep sandstone mesa rim beyond IRON_PLAYABLE_BOUND (186m)
+ */
+export function getIronTerrainHeight(x: number, z: number): number {
+  // Base wide gently rolling steppe (smooth enough for high-speed buggy/tank chases!)
+  let h =
+    1.4 +
+    Math.sin(x * 0.017) * Math.cos(z * 0.016) * 2.2 +
+    Math.sin(x * 0.036 + 0.8) * Math.sin(z * 0.034 - 0.6) * 0.95 +
+    Math.cos((x - z) * 0.013) * 1.1;
+
+  // Flanking tactical tank hull-down hills:
+  // SE Overlook Dune (x=+76, z=+76)
+  const seDist = Math.hypot((x - 76) / 36, (z - 76) / 30);
+  if (seDist < 1.35) {
+    h += (1 - smoothstep(0.22, 1.35, seDist)) * 5.0;
+  }
+  // NW Overlook Mesa (x=-76, z=-76)
+  const nwDist = Math.hypot((x + 76) / 36, (z + 76) / 30);
+  if (nwDist < 1.35) {
+    h += (1 - smoothstep(0.22, 1.35, nwDist)) * 5.0;
+  }
+
+  // Central East-West Dry Canyon / Wadi running under Iron Viaduct (x=0, z=0)
+  // Curves gently between Tank Foundry A (-112, 10) and Fuel Refinery B (+112, -10)
+  const wadiCenterZ = Math.sin(x * 0.018) * 5.0;
+  const wadiDistZ = Math.abs(z - wadiCenterZ);
+  const wadiSpanX = Math.abs(x);
+  if (wadiSpanX < 138 && wadiDistZ < 24) {
+    const across = 1 - smoothstep(7.5, 24, wadiDistZ);
+    const along = 1 - smoothstep(82, 138, wadiSpanX);
+    // Flatten the wadi floor cleanly around -3.3m under the bridge so vehicles drive smoothly through!
+    const wadiDepth = across * along;
+    h = h * (1 - wadiDepth) + -3.3 * wadiDepth;
+  }
+
+  // Blend cleanly into flattened strategic landmark pads
+  for (let i = 0; i < IRON_FLAT_PADS.length; i++) {
+    const pad = IRON_FLAT_PADS[i];
+    const dx = Math.max(0, Math.abs(x - pad.x) - pad.rx);
+    const dz = Math.max(0, Math.abs(z - pad.z) - pad.rz);
+    const dist = Math.hypot(dx, dz);
+    if (dist < pad.feather) {
+      const blend = 1 - smoothstep(0, pad.feather, dist);
+      h = h * (1 - blend) + pad.targetY * blend;
+    }
+  }
+
+  // Natural terraced sandstone mesa border outside playable arena
+  const edgeDist = Math.max(Math.abs(x), Math.abs(z));
+  if (edgeDist > IRON_PLAYABLE_BOUND - 10) {
+    const rim = smoothstep(IRON_PLAYABLE_BOUND - 10, IRON_MAP_HALF_SIZE + 34, edgeDist);
+    const mesaStep = 1 + 0.3 * Math.sin(x * 0.06) * Math.cos(z * 0.065);
+    h += rim * rim * 34 * mesaStep;
+  }
+
+  return h;
+}
+
+export function getIronTerrainNormal(x: number, z: number, target = new THREE.Vector3()): THREE.Vector3 {
+  const eps = 0.8;
+  const hL = getIronTerrainHeight(x - eps, z);
+  const hR = getIronTerrainHeight(x + eps, z);
+  const hD = getIronTerrainHeight(x, z - eps);
+  const hU = getIronTerrainHeight(x, z + eps);
+  return target.set(hL - hR, 2 * eps, hD - hU).normalize();
+}
+
+/**
+ * Wide armored highway & tank-trail network across Iron Arc Basin.
+ */
+export function isOnIronRoad(x: number, z: number): boolean {
+  // Central North-South Armored Highway (HQ Blue <-> Iron Viaduct C <-> HQ Red)
+  if (Math.abs(x) < 7.5 && Math.abs(z) < 158) return true;
+  // West Armor Loop: HQ Blue -> Redoubt D -> Tank Foundry A -> NW Crossing -> HQ Red
+  if (distanceToSegment2D(x, z, 0, 144, -64, 84) < 6.2) return true;
+  if (distanceToSegment2D(x, z, -64, 84, -112, 10) < 6.2) return true;
+  if (distanceToSegment2D(x, z, -112, 10, -82, -78) < 6.2) return true;
+  if (distanceToSegment2D(x, z, -82, -78, 0, -144) < 6.2) return true;
+  // East Armor Loop: HQ Blue -> SE Crossing -> Fuel Refinery B -> Artillery Ridge E -> HQ Red
+  if (distanceToSegment2D(x, z, 0, 144, 82, 78) < 6.2) return true;
+  if (distanceToSegment2D(x, z, 82, 78, 112, -10) < 6.2) return true;
+  if (distanceToSegment2D(x, z, 112, -10, 64, -84) < 6.2) return true;
+  if (distanceToSegment2D(x, z, 64, -84, 0, -144) < 6.2) return true;
+  // Mid-map East-West Wadi Tank Trail (A <-> Wadi Underpass <-> B)
+  if (Math.abs(z - Math.sin(x * 0.018) * 5.0) < 5.2 && Math.abs(x) < 112) return true;
+  // Cross connectors from D/E toward Central Viaduct approaches
+  if (distanceToSegment2D(x, z, -64, 84, 0, 42) < 5.2) return true;
+  if (distanceToSegment2D(x, z, 64, -84, 0, -42) < 5.2) return true;
+  return false;
+}
+
+export function getIronZoneName(x: number, z: number, lang?: Language): string {
+  if (z > 122 && Math.abs(x) < 62) return getZoneLabel('iron_hq_blue', lang);
+  if (z < -122 && Math.abs(x) < 62) return getZoneLabel('iron_hq_red', lang);
+  if (Math.hypot(x + 112, z - 10) < 38) return getZoneLabel('iron_flag_a', lang);
+  if (Math.hypot(x - 112, z + 10) < 38) return getZoneLabel('iron_flag_b', lang);
+  if (Math.hypot(x, z) < 34) return getZoneLabel('iron_flag_c', lang);
+  if (Math.hypot(x + 64, z - 84) < 34) return getZoneLabel('iron_flag_d', lang);
+  if (Math.hypot(x - 64, z + 84) < 34) return getZoneLabel('iron_flag_e', lang);
+  if (Math.abs(z) < 22 && Math.abs(x) < 130) return getZoneLabel('iron_wadi', lang);
+  if (x < -36 && z < -36) return getZoneLabel('iron_nw_mesa', lang);
+  if (x > 36 && z > 36) return getZoneLabel('iron_se_dunes', lang);
+  return getZoneLabel('iron_basin', lang);
+}
+
+export const OUTPOST_TERRAIN: TerrainProvider = {
+  mapId: 'outpost_kernel',
+  halfSize: MAP_HALF_SIZE,
+  playableBound: PLAYABLE_BOUND,
+  defaultSurface: 'snow',
+  getHeight: getTerrainHeight,
+  getNormal: getTerrainNormal,
+  isOnRoad,
+  getZoneName: (x, z, lang) => getZoneName(x, z, lang, 'outpost_kernel'),
+};
+
+export const IRON_BASIN_TERRAIN: TerrainProvider = {
+  mapId: 'iron_basin',
+  halfSize: IRON_MAP_HALF_SIZE,
+  playableBound: IRON_PLAYABLE_BOUND,
+  defaultSurface: 'rock',
+  getHeight: getIronTerrainHeight,
+  getNormal: getIronTerrainNormal,
+  isOnRoad: isOnIronRoad,
+  getZoneName: (x, z, lang) => getIronZoneName(x, z, lang),
+};
+
+export function getTerrainProvider(mapId: MapId): TerrainProvider {
+  return mapId === 'iron_basin' ? IRON_BASIN_TERRAIN : OUTPOST_TERRAIN;
+}
+
+/**
+ * Generates the single vertex-colored alpine terrain mesh (1 draw call!).
+ */
+export function buildTerrainMesh(snowTexture: THREE.Texture, segments = 112): THREE.Mesh {
+  const totalSize = MAP_HALF_SIZE * 2 + 56;
+  const geom = new THREE.PlaneGeometry(totalSize, totalSize, segments, segments);
+  geom.rotateX(-Math.PI / 2);
+
+  const pos = geom.attributes.position as THREE.BufferAttribute;
+  const colors = new Float32Array(pos.count * 3);
+  const normalTmp = new THREE.Vector3();
+
+  const snowCol = new THREE.Color(0xeef5fc);
+  const snowShadowCol = new THREE.Color(0xcbdbe8);
+  const roadCol = new THREE.Color(0x525d6b);
+  const rockCol = new THREE.Color(0x66727f);
+  const iceCol = new THREE.Color(0x9bc5de);
+  const col = new THREE.Color();
+
+  for (let i = 0; i < pos.count; i++) {
+    const x = pos.getX(i);
+    const z = pos.getZ(i);
+    const y = getTerrainHeight(x, z);
+    pos.setY(i, y);
+
+    getTerrainNormal(x, z, normalTmp);
+    const slope = 1 - normalTmp.y;
+
+    if (y < -0.55) {
+      col.copy(iceCol);
+    } else if (isOnRoad(x, z)) {
+      col.copy(roadCol);
+    } else if (slope > 0.14) {
+      const rockMix = Math.min(1, (slope - 0.14) * 5.2);
+      col.copy(snowCol).lerp(rockCol, rockMix);
+    } else {
+      const shade = 0.5 + 0.5 * Math.sin(x * 0.07) * Math.cos(z * 0.06);
+      col.copy(snowShadowCol).lerp(snowCol, shade * 0.75 + 0.25);
+    }
+
+    if (y > 8) {
+      col.lerp(snowCol, Math.min(0.45, (y - 8) * 0.03));
+    }
+
+    colors[i * 3] = col.r;
+    colors[i * 3 + 1] = col.g;
+    colors[i * 3 + 2] = col.b;
+  }
+
+  geom.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+  geom.computeVertexNormals();
+
+  const mat = new THREE.MeshLambertMaterial({
+    map: snowTexture,
+    vertexColors: true,
+  });
+
+  const mesh = new THREE.Mesh(geom, mat);
+  mesh.receiveShadow = true;
+  mesh.name = 'terrain';
+  return mesh;
+}
+
+/**
+ * Generates the single vertex-colored desert-steppe canyon terrain mesh for Iron Arc Basin (1 draw call!).
+ */
+export function buildIronTerrainMesh(desertTexture: THREE.Texture, segments = 128): THREE.Mesh {
+  const totalSize = IRON_MAP_HALF_SIZE * 2 + 80;
+  const geom = new THREE.PlaneGeometry(totalSize, totalSize, segments, segments);
+  geom.rotateX(-Math.PI / 2);
+
+  const pos = geom.attributes.position as THREE.BufferAttribute;
+  const colors = new Float32Array(pos.count * 3);
+  const normalTmp = new THREE.Vector3();
+
+  const sandLight = new THREE.Color(0xdcc296);
+  const sandWarm = new THREE.Color(0xc49f6c);
+  const wadiClay = new THREE.Color(0x9a754e);
+  const roadCol = new THREE.Color(0x4c5259);
+  const cliffRock = new THREE.Color(0x8c563a);
+  const ridgeCap = new THREE.Color(0xd2ad7c);
+  const col = new THREE.Color();
+
+  for (let i = 0; i < pos.count; i++) {
+    const x = pos.getX(i);
+    const z = pos.getZ(i);
+    const y = getIronTerrainHeight(x, z);
+    pos.setY(i, y);
+
+    getIronTerrainNormal(x, z, normalTmp);
+    const slope = 1 - normalTmp.y;
+
+    if (isOnIronRoad(x, z) && y > -3.5) {
+      col.copy(roadCol);
+    } else if (slope > 0.1) {
+      const rockMix = Math.min(1, (slope - 0.1) * 5.8);
+      col.copy(sandWarm).lerp(cliffRock, rockMix);
+    } else if (y < -1.1) {
+      const wadiMix = Math.min(1, (-1.1 - y) * 0.45);
+      col.copy(sandWarm).lerp(wadiClay, wadiMix);
+    } else {
+      const patch = 0.5 + 0.5 * Math.sin(x * 0.042 + 0.5) * Math.cos(z * 0.038 - 0.3);
+      col.copy(sandWarm).lerp(sandLight, patch * 0.78 + 0.22);
+    }
+
+    if (y > 9) {
+      col.lerp(cliffRock, Math.min(0.65, (y - 9) * 0.032));
+    } else if (y > 4.5 && slope <= 0.1 && !isOnIronRoad(x, z)) {
+      col.lerp(ridgeCap, 0.35);
+    }
+
+    colors[i * 3] = col.r;
+    colors[i * 3 + 1] = col.g;
+    colors[i * 3 + 2] = col.b;
+  }
+
+  geom.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+  geom.computeVertexNormals();
+
+  const mat = new THREE.MeshLambertMaterial({
+    map: desertTexture,
+    vertexColors: true,
+  });
+
+  const mesh = new THREE.Mesh(geom, mat);
+  mesh.receiveShadow = true;
+  mesh.name = 'terrain_iron_basin';
+  return mesh;
+}
+
+/**
+ * Lightweight gradient sky dome + crisp alpine mountain silhouette horizon ring (2 draw calls total).
+ */
+export function buildSkyAndMountains(): THREE.Group {
+  const group = new THREE.Group();
+
+  const skyGeo = new THREE.SphereGeometry(430, 24, 14);
+  const skyMat = new THREE.ShaderMaterial({
+    side: THREE.BackSide,
+    depthWrite: false,
+    fog: false,
+    uniforms: {
+      topColor: { value: new THREE.Color(0x2d6aa6) },
+      midColor: { value: new THREE.Color(0x88b9e0) },
+      horizonColor: { value: new THREE.Color(0xdceaf5) },
+      sunDir: { value: new THREE.Vector3(0.55, 0.52, -0.65).normalize() },
+    },
+    vertexShader: `
+      varying vec3 vWorldDir;
+      void main() {
+        vec4 wp = modelMatrix * vec4(position, 1.0);
+        vWorldDir = normalize(position);
+        gl_Position = projectionMatrix * viewMatrix * wp;
+      }
+    `,
+    fragmentShader: `
+      uniform vec3 topColor;
+      uniform vec3 midColor;
+      uniform vec3 horizonColor;
+      uniform vec3 sunDir;
+      varying vec3 vWorldDir;
+      float hash(vec2 p) {
+        return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453);
+      }
+      float vnoise(vec2 p) {
+        vec2 i = floor(p);
+        vec2 f = fract(p);
+        f = f * f * (3.0 - 2.0 * f);
+        return mix(
+          mix(hash(i), hash(i + vec2(1.0, 0.0)), f.x),
+          mix(hash(i + vec2(0.0, 1.0)), hash(i + vec2(1.0, 1.0)), f.x),
+          f.y
+        );
+      }
+      void main() {
+        vec3 d = normalize(vWorldDir);
+        float h = clamp(d.y, 0.0, 1.0);
+        vec3 sky = mix(horizonColor, midColor, smoothstep(0.0, 0.28, h));
+        sky = mix(sky, topColor, smoothstep(0.24, 0.85, h));
+
+        if (d.y > 0.04) {
+          vec2 uv = d.xz / (d.y + 0.22) * 1.45;
+          float n = vnoise(uv) * 0.62 + vnoise(uv * 2.3 + 4.1) * 0.38;
+          float cloud = smoothstep(0.56, 0.82, n) * smoothstep(0.04, 0.24, d.y) * (1.0 - smoothstep(0.68, 0.96, d.y));
+          vec3 cloudCol = mix(vec3(0.86, 0.91, 0.97), vec3(1.0, 0.99, 0.97), max(dot(d, sunDir), 0.0));
+          sky = mix(sky, cloudCol, cloud * 0.58);
+        }
+
+        float sunAmt = max(dot(d, sunDir), 0.0);
+        sky += vec3(1.0, 0.94, 0.82) * pow(sunAmt, 36.0) * 0.55;
+        sky += vec3(1.0, 0.98, 0.92) * smoothstep(0.9965, 0.9992, sunAmt) * 0.95;
+        gl_FragColor = vec4(sky, 1.0);
+      }
+    `,
+  });
+  const skyMesh = new THREE.Mesh(skyGeo, skyMat);
+  skyMesh.frustumCulled = false;
+  group.add(skyMesh);
+
+  const ringSegs = 72;
+  const innerR = 178;
+  const outerR = 325;
+  const positions: number[] = [];
+  const colors: number[] = [];
+  const indices: number[] = [];
+
+  const baseCol = new THREE.Color(0x6d8299);
+  const peakCol = new THREE.Color(0xeef6fc);
+  const tmpCol = new THREE.Color();
+
+  for (let i = 0; i <= ringSegs; i++) {
+    const a = (i / ringSegs) * Math.PI * 2;
+    const ca = Math.cos(a);
+    const sa = Math.sin(a);
+
+    const peakH =
+      38 +
+      Math.sin(a * 5 + 0.4) * 18 +
+      Math.cos(a * 11 - 1.2) * 14 +
+      Math.sin(a * 19 + 2.3) * 8;
+
+    positions.push(ca * innerR, 4, sa * innerR);
+    colors.push(baseCol.r, baseCol.g, baseCol.b);
+
+    const midR = (innerR + outerR) * 0.5;
+    positions.push(ca * midR, peakH, sa * midR);
+    tmpCol.copy(baseCol).lerp(peakCol, Math.min(1, (peakH - 18) / 42));
+    colors.push(tmpCol.r, tmpCol.g, tmpCol.b);
+
+    positions.push(ca * outerR, -12, sa * outerR);
+    colors.push(baseCol.r * 0.85, baseCol.g * 0.88, baseCol.b * 0.92);
+  }
+
+  for (let i = 0; i < ringSegs; i++) {
+    const b = i * 3;
+    const n = (i + 1) * 3;
+    indices.push(b, n, b + 1);
+    indices.push(b + 1, n, n + 1);
+    indices.push(b + 1, n + 1, b + 2);
+    indices.push(b + 2, n + 1, n + 2);
+  }
+
+  const mGeo = new THREE.BufferGeometry();
+  mGeo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  mGeo.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
+  mGeo.setIndex(indices);
+  mGeo.computeVertexNormals();
+
+  const mMat = new THREE.MeshLambertMaterial({
+    vertexColors: true,
+    flatShading: true,
+  });
+  const mountains = new THREE.Mesh(mGeo, mMat);
+  group.add(mountains);
+
+  return group;
+}
+
+/**
+ * Warm golden desert sky dome + red-ochre sandstone mesa ring for Iron Arc Basin (2 draw calls total!).
+ */
+export function buildDesertSkyAndMesas(): THREE.Group {
+  const group = new THREE.Group();
+
+  const skyGeo = new THREE.SphereGeometry(560, 24, 14);
+  const skyMat = new THREE.ShaderMaterial({
+    side: THREE.BackSide,
+    depthWrite: false,
+    fog: false,
+    uniforms: {
+      topColor: { value: new THREE.Color(0x28679e) },
+      midColor: { value: new THREE.Color(0x7caad0) },
+      horizonColor: { value: new THREE.Color(0xebd2ad) },
+      sunDir: { value: new THREE.Vector3(0.62, 0.44, -0.65).normalize() },
+    },
+    vertexShader: `
+      varying vec3 vWorldDir;
+      void main() {
+        vec4 wp = modelMatrix * vec4(position, 1.0);
+        vWorldDir = normalize(position);
+        gl_Position = projectionMatrix * viewMatrix * wp;
+      }
+    `,
+    fragmentShader: `
+      uniform vec3 topColor;
+      uniform vec3 midColor;
+      uniform vec3 horizonColor;
+      uniform vec3 sunDir;
+      varying vec3 vWorldDir;
+      float hash(vec2 p) {
+        return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453);
+      }
+      float vnoise(vec2 p) {
+        vec2 i = floor(p);
+        vec2 f = fract(p);
+        f = f * f * (3.0 - 2.0 * f);
+        return mix(
+          mix(hash(i), hash(i + vec2(1.0, 0.0)), f.x),
+          mix(hash(i + vec2(0.0, 1.0)), hash(i + vec2(1.0, 1.0)), f.x),
+          f.y
+        );
+      }
+      void main() {
+        vec3 d = normalize(vWorldDir);
+        float h = clamp(d.y, 0.0, 1.0);
+        vec3 sky = mix(horizonColor, midColor, smoothstep(0.0, 0.32, h));
+        sky = mix(sky, topColor, smoothstep(0.28, 0.88, h));
+
+        if (d.y > 0.06) {
+          vec2 uv = d.xz / (d.y + 0.25) * 1.25;
+          float n = vnoise(uv) * 0.65 + vnoise(uv * 2.4 + 3.2) * 0.35;
+          float cloud = smoothstep(0.62, 0.86, n) * smoothstep(0.06, 0.26, d.y) * (1.0 - smoothstep(0.65, 0.94, d.y));
+          vec3 cloudCol = mix(vec3(0.95, 0.89, 0.78), vec3(1.0, 0.97, 0.90), max(dot(d, sunDir), 0.0));
+          sky = mix(sky, cloudCol, cloud * 0.42);
+        }
+
+        float sunAmt = max(dot(d, sunDir), 0.0);
+        sky += vec3(1.0, 0.86, 0.62) * pow(sunAmt, 24.0) * 0.65;
+        sky += vec3(1.0, 0.96, 0.86) * smoothstep(0.996, 0.999, sunAmt) * 0.98;
+        gl_FragColor = vec4(sky, 1.0);
+      }
+    `,
+  });
+  const skyMesh = new THREE.Mesh(skyGeo, skyMat);
+  skyMesh.frustumCulled = false;
+  group.add(skyMesh);
+
+  // Distant 360-degree terraced sandstone mesas
+  const ringSegs = 80;
+  const innerR = 265;
+  const outerR = 450;
+  const positions: number[] = [];
+  const colors: number[] = [];
+  const indices: number[] = [];
+
+  const baseCol = new THREE.Color(0x9b6d4c);
+  const cliffCol = new THREE.Color(0xb8764b);
+  const capCol = new THREE.Color(0xdcb486);
+  const tmpCol = new THREE.Color();
+
+  for (let i = 0; i <= ringSegs; i++) {
+    const a = (i / ringSegs) * Math.PI * 2;
+    const ca = Math.cos(a);
+    const sa = Math.sin(a);
+
+    // Flat-topped mesa silhouettes via clamped sine bands
+    const rawH =
+      42 +
+      Math.sin(a * 4 + 0.8) * 18 +
+      Math.cos(a * 9 - 0.6) * 12 +
+      Math.sin(a * 17 + 1.4) * 7;
+    const mesaH = Math.min(62, Math.max(22, Math.round(rawH / 8) * 8));
+
+    positions.push(ca * innerR, 2, sa * innerR);
+    colors.push(baseCol.r, baseCol.g, baseCol.b);
+
+    const midR = (innerR + outerR) * 0.48;
+    positions.push(ca * midR, mesaH, sa * midR);
+    tmpCol.copy(cliffCol).lerp(capCol, Math.min(1, (mesaH - 22) / 38));
+    colors.push(tmpCol.r, tmpCol.g, tmpCol.b);
+
+    positions.push(ca * outerR, -18, sa * outerR);
+    colors.push(baseCol.r * 0.82, baseCol.g * 0.78, baseCol.b * 0.72);
+  }
+
+  for (let i = 0; i < ringSegs; i++) {
+    const b = i * 3;
+    const n = (i + 1) * 3;
+    indices.push(b, n, b + 1);
+    indices.push(b + 1, n, n + 1);
+    indices.push(b + 1, n + 1, b + 2);
+    indices.push(b + 2, n + 1, n + 2);
+  }
+
+  const mGeo = new THREE.BufferGeometry();
+  mGeo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  mGeo.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
+  mGeo.setIndex(indices);
+  mGeo.computeVertexNormals();
+
+  const mMat = new THREE.MeshLambertMaterial({
+    vertexColors: true,
+    flatShading: true,
+  });
+  const mesas = new THREE.Mesh(mGeo, mMat);
+  group.add(mesas);
+
+  return group;
+}

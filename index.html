@@ -1,274 +1,261 @@
 <!DOCTYPE html>
-<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
-<html lang="en">
+<html lang="ru">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <meta name="description" content="Open-source TypeScript and Canvas 2D reimplementation of classic top-down ricochet tank maze combat for 1 to 3 local players." />
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; media-src 'none'; connect-src 'none'; base-uri 'none'; form-action 'none';" />
-  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%23ffffff'/%3E%3Crect x='4' y='7' width='18' height='4' fill='%23333333'/%3E%3Crect x='4' y='21' width='18' height='4' fill='%23333333'/%3E%3Crect x='5' y='10' width='16' height='12' fill='%23d62828' stroke='%231e1e1e' stroke-width='1.5'/%3E%3Crect x='15' y='14' width='13' height='4' fill='%23d62828' stroke='%231e1e1e' stroke-width='1.5'/%3E%3Ccircle cx='13' cy='16' r='5' fill='%23d62828' stroke='%231e1e1e' stroke-width='1.5'/%3E%3C/svg%3E" />
-  <title>Tank Trouble Classic</title>
+  <meta name="description" content="Alek IO Games — коллекция браузерных игр: Tank Trouble Classic и TUX GUN. Играйте прямо в браузере без установки." />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; base-uri 'self'; form-action 'none';" />
+  <title>Alek IO Games — Коллекция браузерных игр</title>
+  <link
+    rel="icon"
+    type="image/svg+xml"
+    href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%230b1220'/%3E%3Crect x='6' y='6' width='52' height='52' rx='10' fill='none' stroke='%2338bdf8' stroke-width='3'/%3E%3Cpath d='M20 26h8v-8h8v8h8v8h-8v8h-8v-8h-8z' fill='%2338bdf8' opacity='.9'/%3E%3Ccircle cx='46' cy='45' r='4' fill='%23ef4444'/%3E%3Ccircle cx='37' cy='49' r='3' fill='%23f59e0b'/%3E%3C/svg%3E"
+  />
   <link rel="stylesheet" href="./styles.css" />
 </head>
 <body>
-  <div id="app">
-    <main id="stage">
-      <canvas id="game-canvas" aria-label="Tank Trouble Classic Arena"></canvas>
+  <div class="bg-grid" aria-hidden="true"></div>
+  <div class="bg-glow bg-glow-1" aria-hidden="true"></div>
+  <div class="bg-glow bg-glow-2" aria-hidden="true"></div>
 
-      <!-- Top-right minimalist in-game toolbar -->
-      <div id="top-toolbar" hidden>
-        <span id="match-goal-tag" class="match-goal-tag" hidden></span>
-        <button id="btn-fullscreen" class="icon-btn" type="button" title="Toggle Fullscreen" aria-label="Toggle Fullscreen">
-          <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 3 21 3 21 9"/><polyline points="9 21 3 21 3 15"/><line x1="21" y1="3" x2="14" y2="10"/><line x1="3" y1="21" x2="10" y2="14"/></svg>
-        </button>
-        <button id="btn-mute" class="icon-btn" type="button" title="Toggle Sound" aria-label="Mute Sound">
-          <svg id="icon-sound-on" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14"/></svg>
-          <svg id="icon-sound-off" hidden viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><line x1="23" y1="9" x2="17" y2="15"/><line x1="17" y1="9" x2="23" y2="15"/></svg>
-        </button>
-        <button id="btn-guide" class="icon-btn" type="button" title="Weapons &amp; Controls Guide" aria-label="Guide">
-          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>
-        </button>
-        <button id="btn-settings" class="icon-btn" type="button" title="Options &amp; Weapons" aria-label="Options">
-          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.01a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h.01a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.01a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
-        </button>
-        <button id="btn-pause" class="icon-btn" type="button" title="Pause (Esc / P)" aria-label="Pause">
-          <svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor"><rect x="6" y="4" width="4.5" height="16" rx="1"/><rect x="13.5" y="4" width="4.5" height="16" rx="1"/></svg>
-        </button>
-        <button id="btn-home" class="icon-btn" type="button" title="Main Menu" aria-label="Main Menu">
-          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 10.5L12 3l9 7.5"/><path d="M5 9.5V20h14V9.5"/></svg>
-        </button>
+  <div class="page-shell">
+    <header class="site-header">
+      <div class="brand">
+        <div class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 36 36" width="32" height="32" fill="none">
+            <rect x="2" y="2" width="32" height="32" rx="8" stroke="currentColor" stroke-width="2.4" />
+            <path d="M11 16h5v-5h4v5h5v4h-5v5h-4v-5h-5z" fill="currentColor" />
+            <circle cx="26" cy="25" r="2.3" fill="#ef4444" />
+          </svg>
+        </div>
+        <div>
+          <span class="brand-kicker" data-i18n="kicker">КОЛЛЕКЦИЯ БРАУЗЕРНЫХ ИГР</span>
+          <h1 class="brand-title">ALEK <span>IO</span> GAMES</h1>
+        </div>
       </div>
 
-      <!-- Main Menu Overlay -->
-      <section id="menu-overlay" aria-label="Main Menu">
-        <div class="menu-panel">
-          <header class="title-block">
-            <h1 class="game-title">
-              <span class="title-tank">TANK</span>
-              <span class="title-trouble">TROUBLE</span>
-            </h1>
-            <p class="game-subtitle">OPEN-SOURCE CLASSIC EDITION</p>
-          </header>
-
-          <div class="mode-buttons">
-            <button id="btn-mode-1p" class="mode-btn mode-1p" type="button">
-              <div class="mode-previews">
-                <canvas id="prev-1p-a" width="52" height="38"></canvas>
-                <span class="vs-tag">VS</span>
-                <canvas id="prev-1p-b" width="52" height="38"></canvas>
-              </div>
-              <span class="mode-label">1 PLAYER</span>
-              <span class="mode-sub">vs. Laika</span>
-            </button>
-
-            <button id="btn-mode-2p" class="mode-btn mode-2p" type="button">
-              <div class="mode-previews">
-                <canvas id="prev-2p-a" width="52" height="38"></canvas>
-                <span class="vs-tag">VS</span>
-                <canvas id="prev-2p-b" width="52" height="38"></canvas>
-              </div>
-              <span class="mode-label">2 PLAYERS</span>
-              <span class="mode-sub">Local Keyboard</span>
-            </button>
-
-            <button id="btn-mode-3p" class="mode-btn mode-3p" type="button">
-              <div class="mode-previews">
-                <canvas id="prev-3p-a" width="44" height="34"></canvas>
-                <canvas id="prev-3p-b" width="44" height="34"></canvas>
-                <canvas id="prev-3p-c" width="44" height="34"></canvas>
-              </div>
-              <span class="mode-label">3 PLAYERS</span>
-              <span class="mode-sub">Keyboard + Mouse</span>
-            </button>
-          </div>
-
-          <div class="menu-controls-summary">
-            <div class="ctrl-item">
-              <span id="menu-dot-p1" class="dot dot-red"></span>
-              <strong>P1:</strong> Arrows + <kbd>M</kbd>
-            </div>
-            <div class="ctrl-item">
-              <span id="menu-dot-p2" class="dot dot-green"></span>
-              <strong>P2:</strong> <kbd>E</kbd><kbd>S</kbd><kbd>D</kbd><kbd>F</kbd> + <kbd>Q</kbd>
-            </div>
-            <div class="ctrl-item">
-              <span id="menu-dot-p3" class="dot dot-blue"></span>
-              <strong>P3:</strong> Mouse + Click
-            </div>
-          </div>
-
-          <div class="menu-footer">
-            <button id="btn-menu-settings" class="secondary-btn" type="button">⚙ Weapons &amp; Options</button>
-            <button id="btn-menu-guide" class="secondary-btn" type="button">? How to Play</button>
-          </div>
-
-          <p class="menu-disclaimer">
-            Independent GPLv3 open-source reimplementation — not affiliated with Subterranean Software / TankTrouble.com.
-          </p>
+      <div class="header-actions">
+        <span class="games-count" id="games-count" data-i18n="gamesCount">2 игры</span>
+        <div class="lang-switch" role="group" aria-label="Language">
+          <button type="button" class="lang-btn active" data-lang="ru">RU</button>
+          <button type="button" class="lang-btn" data-lang="en">EN</button>
         </div>
+      </div>
+    </header>
+
+    <main class="main-content">
+      <section class="hero">
+        <p class="hero-lead" data-i18n="heroLead">
+          Запускайте игры мгновенно прямо в браузере — без скачивания, регистрации и лишних зависимостей.
+        </p>
       </section>
 
-      <!-- Pause Overlay -->
-      <section id="pause-overlay" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="pause-title" hidden>
-        <div class="modal-card pause-card">
-          <h2 id="pause-title">PAUSED</h2>
-          <div class="pause-actions">
-            <button id="btn-resume" class="primary-btn" type="button">Resume</button>
-            <button id="btn-pause-settings" class="secondary-btn" type="button">Weapons &amp; Options</button>
-            <button id="btn-reset-scores" class="secondary-btn" type="button">Reset Scores</button>
-            <button id="btn-pause-menu" class="secondary-btn" type="button">Main Menu</button>
-          </div>
-        </div>
-      </section>
+      <section class="games-grid" aria-label="Games catalog">
+        <!-- Game 1: Tank Trouble Classic -->
+        <article class="game-card card-tanks">
+          <a class="card-link-wrap" href="./tanks/">
+            <div class="card-art art-tanks" aria-hidden="true">
+              <svg viewBox="0 0 480 240" width="100%" height="100%" preserveAspectRatio="xMidYMid slice">
+                <defs>
+                  <pattern id="maze-grid" width="32" height="32" patternUnits="userSpaceOnUse">
+                    <path d="M 32 0 L 0 0 0 32" fill="none" stroke="#e5e7eb" stroke-width="1" />
+                  </pattern>
+                </defs>
+                <rect width="480" height="240" fill="#f8fafc" />
+                <rect width="480" height="240" fill="url(#maze-grid)" />
 
-      <!-- Match Victory Overlay -->
-      <section id="victory-overlay" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="victory-title" hidden>
-        <div class="modal-card victory-card">
-          <canvas id="victory-tank-canvas" width="96" height="68"></canvas>
-          <h2 id="victory-title">PLAYER 1 WINS!</h2>
-          <table class="victory-stats">
-            <thead>
-              <tr>
-                <th>Tank</th>
-                <th>Score</th>
-                <th>Kills</th>
-                <th>Self-KOs</th>
-                <th>Crates</th>
-                <th>Shots</th>
-              </tr>
-            </thead>
-            <tbody id="victory-stats-body"></tbody>
-          </table>
-          <div class="victory-actions">
-            <button id="btn-victory-again" class="primary-btn" type="button">Play Again</button>
-            <button id="btn-victory-menu" class="secondary-btn" type="button">Main Menu</button>
-          </div>
-        </div>
-      </section>
+                <!-- Maze Walls -->
+                <g stroke="#334155" stroke-width="7" stroke-linecap="square">
+                  <line x1="28" y1="26" x2="452" y2="26" />
+                  <line x1="28" y1="214" x2="452" y2="214" />
+                  <line x1="28" y1="26" x2="28" y2="214" />
+                  <line x1="452" y1="26" x2="452" y2="214" />
+                  <line x1="128" y1="26" x2="128" y2="128" />
+                  <line x1="128" y1="128" x2="216" y2="128" />
+                  <line x1="244" y1="84" x2="348" y2="84" />
+                  <line x1="348" y1="84" x2="348" y2="168" />
+                  <line x1="216" y1="168" x2="288" y2="168" />
+                </g>
 
-      <!-- Weapons & Controls Guide Modal -->
-      <section id="guide-modal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="guide-title" hidden>
-        <div class="modal-card settings-card">
-          <div class="modal-header">
-            <h2 id="guide-title">WEAPONS &amp; CONTROLS GUIDE</h2>
-            <button id="btn-guide-close" class="close-btn" type="button" aria-label="Close">✕</button>
-          </div>
-          <div class="settings-section">
-            <h3>Core Rules</h3>
-            <p class="guide-intro">
-              Each tank holds up to <strong>5 active standard shells</strong> that ricochet off maze walls for 10 seconds—and can destroy your own tank. When one tank remains, a <strong>3-second grace window</strong> lets lingering projectiles force a <strong>DRAW!</strong>
-            </p>
-          </div>
-          <div class="settings-section">
-            <h3>Power-Up Arsenal</h3>
-            <div id="guide-weapon-list" class="guide-weapon-list"></div>
-          </div>
-          <div class="settings-section">
-            <h3>Controls &amp; Gamepads</h3>
-            <p class="guide-intro">
-              <strong>P1:</strong> Arrow Keys + M (Space also fires in 1P). <strong>P2:</strong> E/S/D/F + Q. <strong>P3:</strong> Mouse Steering + Left-Click (Right-Click reverses; optional Numpad 8/4/5/6 + 0 in Options). Standard USB/Bluetooth gamepads are supported automatically (Left Stick / D-Pad + A/X/RT to fire, Start to pause). Press <strong>Esc</strong> or <strong>P</strong> to pause.
-            </p>
-          </div>
-        </div>
-      </section>
+                <!-- Ricochet Laser / Shell Trail -->
+                <polyline
+                  points="102,162 224,90 224,26 306,84"
+                  fill="none"
+                  stroke="#ef4444"
+                  stroke-width="2.5"
+                  stroke-dasharray="7 6"
+                  opacity="0.8"
+                />
+                <circle cx="224" cy="30" r="4" fill="#ef4444" />
+                <circle cx="306" cy="81" r="4" fill="#ef4444" />
 
-      <!-- Settings & Weapons Modal -->
-      <section id="settings-modal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="settings-title" hidden>
-        <div class="modal-card settings-card">
-          <div class="modal-header">
-            <h2 id="settings-title">WEAPONS &amp; OPTIONS</h2>
-            <button id="btn-settings-close" class="close-btn" type="button" aria-label="Close">✕</button>
-          </div>
+                <!-- Red Tank (P1) -->
+                <g transform="translate(88 172) rotate(-32)">
+                  <rect x="-18" y="-16" width="32" height="7" rx="2" fill="#1e293b" />
+                  <rect x="-18" y="9" width="32" height="7" rx="2" fill="#1e293b" />
+                  <rect x="-15" y="-11" width="28" height="22" rx="3" fill="#dc2626" stroke="#1e293b" stroke-width="2.5" />
+                  <rect x="4" y="-3.5" width="24" height="7" rx="1.5" fill="#dc2626" stroke="#1e293b" stroke-width="2.5" />
+                  <circle cx="-1" cy="0" r="8" fill="#ef4444" stroke="#1e293b" stroke-width="2.5" />
+                </g>
 
-          <div class="settings-section">
-            <div class="section-head">
-              <h3>Power-Up Weapons</h3>
-              <div class="inline-actions">
-                <button id="btn-weapons-all" class="link-btn" type="button">Enable All</button>
-                <button id="btn-weapons-none" class="link-btn" type="button">Pure Cannon</button>
+                <!-- Green Tank (P2) -->
+                <g transform="translate(394 146) rotate(160)">
+                  <rect x="-18" y="-16" width="32" height="7" rx="2" fill="#1e293b" />
+                  <rect x="-18" y="9" width="32" height="7" rx="2" fill="#1e293b" />
+                  <rect x="-15" y="-11" width="28" height="22" rx="3" fill="#16a34a" stroke="#1e293b" stroke-width="2.5" />
+                  <rect x="4" y="-3.5" width="24" height="7" rx="1.5" fill="#16a34a" stroke="#1e293b" stroke-width="2.5" />
+                  <circle cx="-1" cy="0" r="8" fill="#22c55e" stroke="#1e293b" stroke-width="2.5" />
+                </g>
+
+                <!-- Blue Tank (Laika / P3) -->
+                <g transform="translate(278 128) rotate(-145)">
+                  <rect x="-16" y="-14" width="28" height="6" rx="2" fill="#1e293b" />
+                  <rect x="-16" y="8" width="28" height="6" rx="2" fill="#1e293b" />
+                  <rect x="-13" y="-10" width="24" height="20" rx="3" fill="#2563eb" stroke="#1e293b" stroke-width="2.3" />
+                  <rect x="3" y="-3" width="21" height="6" rx="1.5" fill="#2563eb" stroke="#1e293b" stroke-width="2.3" />
+                  <circle cx="-1" cy="0" r="7" fill="#3b82f6" stroke="#1e293b" stroke-width="2.3" />
+                </g>
+
+                <!-- Power-up Crate -->
+                <g transform="translate(174 72)">
+                  <rect x="-11" y="-11" width="22" height="22" rx="4" fill="#fef08a" stroke="#ca8a04" stroke-width="2.2" />
+                  <path d="M-5 5 L5 -5 M-5 -5 L5 5" stroke="#b45309" stroke-width="2.2" stroke-linecap="round" />
+                </g>
+              </svg>
+              <span class="art-badge badge-tanks">2D CANVAS</span>
+            </div>
+
+            <div class="card-body">
+              <div class="card-top">
+                <h2 class="card-title">Tank Trouble Classic</h2>
+                <span class="card-arrow" aria-hidden="true">→</span>
+              </div>
+
+              <p class="card-desc" data-i18n="tanksDesc">
+                Классические танковые дуэли в процедурных лабиринтах с рикошетами снарядов. Играйте против ИИ Laika или на одном экране до 3 игроков.
+              </p>
+
+              <ul class="tag-list">
+                <li data-i18n="tanksTag1">1–3 игрока</li>
+                <li data-i18n="tanksTag2">8 видов оружия</li>
+                <li data-i18n="tanksTag3">Геймпады и ИИ</li>
+              </ul>
+
+              <div class="card-cta">
+                <span class="play-btn play-tanks" data-i18n="playBtn">Играть</span>
+                <span class="card-path">/tanks/</span>
               </div>
             </div>
-            <div id="weapon-toggles" class="weapon-grid"></div>
-          </div>
+          </a>
+        </article>
 
-          <div class="settings-section settings-row-group">
-            <div class="select-grid">
-              <label class="select-row">
-                <span><strong>Laika AI Difficulty</strong></span>
-                <select id="opt-ai-difficulty">
-                  <option value="normal">Normal</option>
-                  <option value="classic">Classic (Laika)</option>
-                  <option value="ace">Ace</option>
-                </select>
-              </label>
-              <label class="select-row">
-                <span><strong>Match Target</strong></span>
-                <select id="opt-match-limit">
-                  <option value="0">Endless Classic</option>
-                  <option value="5">First to 5</option>
-                  <option value="10">First to 10</option>
-                  <option value="20">First to 20</option>
-                </select>
-              </label>
+        <!-- Game 2: TUX GUN -->
+        <article class="game-card card-tux">
+          <a class="card-link-wrap" href="./tux_gun/">
+            <div class="card-art art-tux" aria-hidden="true">
+              <svg viewBox="0 0 480 240" width="100%" height="100%" preserveAspectRatio="xMidYMid slice">
+                <defs>
+                  <linearGradient id="alpine-sky" x1="0" y1="0" x2="0" y2="1">
+                    <stop offset="0%" stop-color="#0a1628" />
+                    <stop offset="65%" stop-color="#132944" />
+                    <stop offset="100%" stop-color="#1d3b5c" />
+                  </linearGradient>
+                  <radialGradient id="radar-glow" cx="50%" cy="50%" r="50%">
+                    <stop offset="0%" stop-color="#22d3ee" stop-opacity="0.32" />
+                    <stop offset="100%" stop-color="#22d3ee" stop-opacity="0" />
+                  </radialGradient>
+                </defs>
+                <rect width="480" height="240" fill="url(#alpine-sky)" />
+
+                <!-- Distant Alpine Mountains -->
+                <polygon points="0,190 75,112 155,168 235,96 330,164 410,104 480,158 480,240 0,240" fill="#0f2238" />
+                <polygon points="0,205 110,145 205,192 310,136 420,188 480,165 480,240 0,240" fill="#091524" />
+                <!-- Snow Ridge Highlights -->
+                <polyline points="75,112 102,135" stroke="#7dd3fc" stroke-width="2" opacity="0.35" />
+                <polyline points="235,96 266,120" stroke="#7dd3fc" stroke-width="2" opacity="0.4" />
+                <polyline points="410,104 434,124" stroke="#7dd3fc" stroke-width="2" opacity="0.35" />
+
+                <!-- Radar / Scope Center Glow -->
+                <circle cx="240" cy="118" r="95" fill="url(#radar-glow)" />
+
+                <!-- Tactical Reticle -->
+                <g stroke="#22d3ee" stroke-width="1.5" fill="none" opacity="0.72">
+                  <circle cx="240" cy="118" r="66" stroke-dasharray="10 6" />
+                  <circle cx="240" cy="118" r="36" opacity="0.55" />
+                  <line x1="154" y1="118" x2="206" y2="118" />
+                  <line x1="274" y1="118" x2="326" y2="118" />
+                  <line x1="240" y1="36" x2="240" y2="84" />
+                  <line x1="240" y1="152" x2="240" y2="200" />
+                </g>
+
+                <!-- Stylized Tactical Tux Penguin -->
+                <g transform="translate(240 122)">
+                  <ellipse cx="0" cy="24" rx="28" ry="30" fill="#0f172a" stroke="#38bdf8" stroke-width="1.6" />
+                  <ellipse cx="0" cy="28" rx="18" ry="21" fill="#e2e8f0" />
+                  <circle cx="0" cy="-10" r="20" fill="#0f172a" stroke="#38bdf8" stroke-width="1.6" />
+                  <!-- Tactical Helmet & Visor -->
+                  <path d="M-21 -13 C-21 -30 21 -30 21 -13 Z" fill="#1e3a5f" stroke="#38bdf8" stroke-width="1.5" />
+                  <rect x="-15" y="-17" width="30" height="6" rx="3" fill="#22d3ee" />
+                  <!-- Eyes & Beak -->
+                  <circle cx="-7" cy="-6" r="3.6" fill="#ffffff" />
+                  <circle cx="7" cy="-6" r="3.6" fill="#ffffff" />
+                  <circle cx="-6.3" cy="-6" r="1.7" fill="#0f172a" />
+                  <circle cx="6.3" cy="-6" r="1.7" fill="#0f172a" />
+                  <path d="M-8 1 L0 8 L8 1 L0 -2 Z" fill="#f59e0b" />
+                </g>
+
+                <!-- Objective Badges -->
+                <g font-family="ui-monospace, monospace" font-size="11" font-weight="700" text-anchor="middle">
+                  <rect x="44" y="34" width="24" height="24" rx="5" fill="#0ea5e9" fill-opacity="0.25" stroke="#38bdf8" />
+                  <text x="56" y="50" fill="#e0f2fe">A</text>
+                  <rect x="76" y="34" width="24" height="24" rx="5" fill="#0ea5e9" fill-opacity="0.25" stroke="#38bdf8" />
+                  <text x="88" y="50" fill="#e0f2fe">B</text>
+                  <rect x="108" y="34" width="24" height="24" rx="5" fill="#f43f5e" fill-opacity="0.25" stroke="#fb7185" />
+                  <text x="120" y="50" fill="#ffe4e6">C</text>
+                </g>
+              </svg>
+              <span class="art-badge badge-tux">3D THREE.JS</span>
             </div>
-            <label class="toggle-row">
-              <input id="opt-laika-laser" type="checkbox" />
-              <span><strong>Classic Laika Mode:</strong> Laser only in 1-Player matches</span>
-            </label>
-            <label class="toggle-row">
-              <input id="opt-p3-mouse" type="checkbox" />
-              <span><strong>Player 3 Mouse Steering:</strong> Uncheck for Numpad (8/4/5/6 + 0)</span>
-            </label>
-            <label class="toggle-row">
-              <input id="opt-screen-shake" type="checkbox" />
-              <span><strong>Impact Screen Shake:</strong> Subtle camera shake on explosions &amp; blasts</span>
-            </label>
-            <label class="volume-row">
-              <span><strong>Sound Volume</strong></span>
-              <input id="opt-volume" type="range" min="0" max="100" value="75" />
-            </label>
-          </div>
 
-          <div class="settings-section">
-            <h3>Tank Colors</h3>
-            <div id="tank-color-pickers" class="color-picker-list"></div>
-          </div>
-
-          <div class="settings-section">
-            <div class="section-head">
-              <h3>Keyboard Controls</h3>
-              <button id="btn-reset-keys" class="link-btn" type="button">Reset Defaults</button>
-            </div>
-            <div class="rebind-table">
-              <div class="rebind-col">
-                <div class="rebind-title"><span id="rebind-dot-p1" class="dot dot-red"></span> Player 1</div>
-                <div class="rebind-row"><span>Forward</span><button type="button" class="key-btn" data-rebind="p1:up">↑</button></div>
-                <div class="rebind-row"><span>Reverse</span><button type="button" class="key-btn" data-rebind="p1:down">↓</button></div>
-                <div class="rebind-row"><span>Turn Left</span><button type="button" class="key-btn" data-rebind="p1:left">←</button></div>
-                <div class="rebind-row"><span>Turn Right</span><button type="button" class="key-btn" data-rebind="p1:right">→</button></div>
-                <div class="rebind-row"><span>Fire</span><button type="button" class="key-btn" data-rebind="p1:fire">M</button></div>
+            <div class="card-body">
+              <div class="card-top">
+                <h2 class="card-title">TUX GUN</h2>
+                <span class="card-arrow" aria-hidden="true">→</span>
               </div>
-              <div class="rebind-col">
-                <div class="rebind-title"><span id="rebind-dot-p2" class="dot dot-green"></span> Player 2</div>
-                <div class="rebind-row"><span>Forward</span><button type="button" class="key-btn" data-rebind="p2:up">E</button></div>
-                <div class="rebind-row"><span>Reverse</span><button type="button" class="key-btn" data-rebind="p2:down">D</button></div>
-                <div class="rebind-row"><span>Turn Left</span><button type="button" class="key-btn" data-rebind="p2:left">S</button></div>
-                <div class="rebind-row"><span>Turn Right</span><button type="button" class="key-btn" data-rebind="p2:right">F</button></div>
-                <div class="rebind-row"><span>Fire</span><button type="button" class="key-btn" data-rebind="p2:fire">Q</button></div>
+
+              <p class="card-desc" data-i18n="tuxDesc">
+                Тактический 3D шутер от первого лица с отрядами пингвинов Tux Linux на открытой альпийской базе. Захват точек, командный бой и P2P-мультиплеер.
+              </p>
+
+              <ul class="tag-list">
+                <li data-i18n="tuxTag1">3 режима игры</li>
+                <li data-i18n="tuxTag2">P2P мультиплеер</li>
+                <li data-i18n="tuxTag3">6 видов оружия</li>
+              </ul>
+
+              <div class="card-cta">
+                <span class="play-btn play-tux" data-i18n="playBtn">Играть</span>
+                <span class="card-path">/tux_gun/</span>
               </div>
             </div>
-            <p id="rebind-status" class="rebind-status" aria-live="polite"></p>
-          </div>
-        </div>
+          </a>
+        </article>
       </section>
     </main>
 
-    <!-- Bottom Scorebar -->
-    <footer id="hud-bar" hidden>
-      <div id="score-cards" class="score-cards"></div>
+    <footer class="site-footer">
+      <span data-i18n="footerNote">Все игры работают локально в браузере (GitHub Pages).</span>
+      <a
+        href="https://github.com/alek-dread/alek_io_games"
+        target="_blank"
+        rel="noopener noreferrer"
+        class="repo-link"
+      >
+        GitHub: alek-dread/alek_io_games
+      </a>
     </footer>
   </div>
 
-  <script defer src="./dist/game.js"></script>
+  <script defer src="./portal.js"></script>
 </body>
 </html>

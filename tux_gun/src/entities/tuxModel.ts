@@ -1,0 +1,1778 @@
+import * as THREE from 'three';
+import type { ClassId, Team, WeaponId } from '../types';
+import { CLASSES } from '../config/weapons';
+import type { TextureLibrary } from '../engine/textures';
+
+export interface TuxAssetCache {
+  geos: Record<string, THREE.BufferGeometry>;
+  mats: Record<string, THREE.Material>;
+  muzzleSpriteMat: THREE.SpriteMaterial;
+  dispose: () => void;
+}
+
+export interface TuxSoldierRig {
+  root: THREE.Group;
+  bodyPivot: THREE.Group;
+  headGroup: THREE.Group;
+  leftFoot: THREE.Group;
+  rightFoot: THREE.Group;
+  leftFlipper: THREE.Group;
+  rightFlipper: THREE.Group;
+  leftForearm: THREE.Group;
+  rightForearm: THREE.Group;
+  weaponPivot: THREE.Group;
+  muzzleFlash: THREE.Sprite;
+  muzzleWorldPos: THREE.Vector3;
+  muzzleTimer: number;
+  walkCycle: number;
+  idlePhase: number;
+  reloadPhase: number;
+  recoilKick: number;
+  flinchTimer: number;
+  flinchSide: number;
+  deathProgress: number;
+  deathRollDir: number;
+  deathFallSign: number;
+  setPose: (
+    dt: number,
+    moveSpeed: number,
+    crouching: boolean,
+    aimPitch: number,
+    alive: boolean,
+    lodFar: boolean,
+    reloading?: boolean
+  ) => void;
+  triggerMuzzleFlash: () => void;
+  triggerFlinch: () => void;
+  setCastShadow: (enabled: boolean) => void;
+  getWorldMuzzlePos: (out: THREE.Vector3) => THREE.Vector3;
+}
+
+/**
+ * Sculpts the classic pillowy, smiling golden-orange Tux upper & lower beak
+ * matching the smooth rounded proportions of the classic 3D Linux Tux penguin.
+ */
+function buildSculptedTuxBeak(upper: boolean): THREE.BufferGeometry {
+  const geo = new THREE.SphereGeometry(1, 20, 14);
+  const pos = geo.attributes.position;
+  for (let i = 0; i < pos.count; i++) {
+    let x = pos.getX(i);
+    let y = pos.getY(i);
+    let z = pos.getZ(i);
+
+    if (upper) {
+      // Broad rounded duck/penguin bill: wider at cheeks, tapering smoothly to a rounded tip at +Z
+      const fwd = Math.max(0, z);
+      const widthTaper = 1.0 - fwd * 0.42;
+      x *= 0.128 * widthTaper;
+      // Flatten underside slightly into a gentle smile curve, plump rounded dome on top
+      if (y < 0) {
+        y *= 0.026;
+      } else {
+        y *= 0.056 * (1.0 - fwd * 0.25);
+      }
+      // Subtle upturned smile corners near outer cheeks (|x| large, z near 0)
+      const cheekFactor = Math.min(1, Math.abs(x) / 0.11);
+      y += cheekFactor * cheekFactor * 0.014 * (1 - fwd * 0.65);
+      // Slight gentle downward roundness right at the very tip
+      y -= fwd * fwd * 0.011;
+      z *= 0.122;
+      if (z < 0) z *= 0.48;
+    } else {
+      // Soft rounded lower mandible tucked neatly underneath to create the smile line
+      const fwd = Math.max(0, z);
+      const widthTaper = 1.0 - fwd * 0.46;
+      x *= 0.104 * widthTaper;
+      y *= y < 0 ? 0.036 : 0.018;
+      const cheekFactor = Math.min(1, Math.abs(x) / 0.095);
+      y += cheekFactor * cheekFactor * 0.01;
+      z *= 0.102;
+      if (z < 0) z *= 0.45;
+    }
+
+    pos.setXYZ(i, x, y, z);
+  }
+  geo.computeVertexNormals();
+  return geo;
+}
+
+/**
+ * Sculpts the iconic plump 3-toed webbed golden-orange Tux foot with concave webbing membranes.
+ * Lies flat on XZ plane with heel near z = -0.05 and fanned toes extending toward +Z.
+ */
+function buildWebbedTuxFootGeo(): THREE.BufferGeometry {
+  const s = new THREE.Shape();
+  // Start at rear heel center
+  s.moveTo(0, -0.055);
+  // Right heel curve sweeping out to outer-right toe
+  s.bezierCurveTo(0.068, -0.055, 0.108, 0.015, 0.142, 0.11);
+  // Outer-right toe tip (plump rounded pad)
+  s.bezierCurveTo(0.158, 0.155, 0.132, 0.195, 0.092, 0.186);
+  // Concave webbing between outer-right and middle toe
+  s.bezierCurveTo(0.068, 0.175, 0.058, 0.165, 0.044, 0.195);
+  // Center toe tip (longest, plumpest)
+  s.bezierCurveTo(0.032, 0.225, -0.032, 0.225, -0.044, 0.195);
+  // Concave webbing between middle and outer-left toe
+  s.bezierCurveTo(-0.058, 0.165, -0.068, 0.175, -0.092, 0.186);
+  // Outer-left toe tip
+  s.bezierCurveTo(-0.132, 0.195, -0.158, 0.155, -0.142, 0.11);
+  // Left heel curve returning to rear heel
+  s.bezierCurveTo(-0.108, 0.015, -0.068, -0.055, 0, -0.055);
+
+  const geo = new THREE.ExtrudeGeometry(s, {
+    depth: 0.022,
+    bevelEnabled: true,
+    bevelThickness: 0.022,
+    bevelSize: 0.018,
+    bevelSegments: 4,
+    curveSegments: 10,
+  });
+  // ExtrudeGeometry builds in XY with extrusion in +Z; rotate so foot lies flat on XZ with toes toward +Z!
+  geo.rotateX(Math.PI / 2);
+  geo.translate(0, 0.046, 0.02);
+  geo.computeVertexNormals();
+  return geo;
+}
+
+/**
+ * Computes the exact horizontal radius of the sculpted Tux torso lathe at local height y in [0, 1.09].
+ */
+function sampleTorsoRadius(y: number): number {
+  const pts: ReadonlyArray<[number, number]> = [
+    [0.0, 0.0],
+    [0.015, 0.22],
+    [0.09, 0.355],
+    [0.24, 0.425],
+    [0.41, 0.435],
+    [0.58, 0.405],
+    [0.74, 0.35],
+    [0.89, 0.285],
+    [1.01, 0.238],
+    [1.07, 0.18],
+    [1.09, 0.0],
+  ];
+  if (y <= pts[0][0]) return pts[0][1];
+  for (let i = 1; i < pts.length; i++) {
+    if (y <= pts[i][0]) {
+      const t = (y - pts[i - 1][0]) / (pts[i][0] - pts[i - 1][0]);
+      return pts[i - 1][1] + (pts[i][1] - pts[i - 1][1]) * t;
+    }
+  }
+  return 0;
+}
+
+/**
+ * Sculpts a smooth teardrop white Tux belly shell facing +Z (front) that conforms
+ * mathematically to the black torso contour — flush at the edges, gently proud at center!
+ */
+function buildTuxBellyGeo(): THREE.BufferGeometry {
+  const rows = 20;
+  const cols = 18;
+  const yMin = 0.065;
+  const yMax = 0.99;
+
+  const positions: number[] = [];
+  const uvs: number[] = [];
+  const indices: number[] = [];
+
+  for (let r = 0; r <= rows; r++) {
+    const v = r / rows; // 0 bottom -> 1 top (under beak)
+    const y = yMin + v * (yMax - yMin);
+    const baseR = sampleTorsoRadius(y);
+    // Classic pear-shaped Tux white belly width curve: wide & plump across belly, tapering cleanly under chin
+    const halfAngle = Math.sin(Math.pow(v, 0.78) * Math.PI) * 0.96;
+
+    for (let c = 0; c <= cols; c++) {
+      const u = c / cols; // 0 left (-X) -> 1 right (+X)
+      const norm = u * 2 - 1; // -1 .. +1
+      const ang = norm * halfAngle;
+      // Smooth cushion lift (+0.015 at center, tapering smoothly flush into black torso at edges!)
+      const edgeFade = Math.cos(norm * Math.PI * 0.5) * Math.sin(v * Math.PI);
+      const rad = baseR + 0.016 * Math.pow(Math.max(0, edgeFade), 0.75);
+      const x = Math.sin(ang) * rad;
+      const z = Math.cos(ang) * rad;
+      positions.push(x, y, z);
+      uvs.push(u, v);
+    }
+  }
+
+  for (let r = 0; r < rows; r++) {
+    for (let c = 0; c < cols; c++) {
+      const a = r * (cols + 1) + c;
+      const b = a + 1;
+      const d = (r + 1) * (cols + 1) + c;
+      const e = d + 1;
+      // Winding order facing +Z outward!
+      indices.push(a, b, e);
+      indices.push(a, e, d);
+    }
+  }
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+  geo.setIndex(indices);
+  geo.computeVertexNormals();
+  return geo;
+}
+
+/**
+ * Sculpts a curved penguin flipper segment (tapered organic wing profile).
+ */
+function buildFlipperSegmentGeo(length: number, radiusX: number, radiusZ: number, curveZ: number): THREE.BufferGeometry {
+  const geo = new THREE.SphereGeometry(1, 12, 10);
+  const pos = geo.attributes.position;
+  for (let i = 0; i < pos.count; i++) {
+    const x = pos.getX(i);
+    const y = pos.getY(i);
+    const z = pos.getZ(i);
+    const t = (1 - y) * 0.5; // 0 at top joint -> 1 at tip
+    const taper = 1.0 - t * 0.34;
+    const ny = -t * length;
+    const nx = x * radiusX * taper;
+    const nz = z * radiusZ * taper + Math.sin(t * Math.PI) * curveZ;
+    pos.setXYZ(i, nx, ny, nz);
+  }
+  geo.computeVertexNormals();
+  return geo;
+}
+
+/**
+ * Generates a subtle glossy feather/vinyl micro-texture (works in Node/Vitest without DOM canvas).
+ */
+function createSubtleGrainDataTexture(baseR: number, baseG: number, baseB: number, variance: number): THREE.DataTexture {
+  const size = 32;
+  const data = new Uint8Array(size * size * 4);
+  let seed = (baseR * 73 + baseG * 131 + baseB * 197 + 17) >>> 0;
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+      const n = ((seed >>> 24) / 255 - 0.5) * 2 * variance;
+      // Subtle vertical feather streak
+      const streak = Math.sin((x / size) * Math.PI * 8 + y * 0.15) * variance * 0.35;
+      const idx = (y * size + x) * 4;
+      data[idx] = Math.max(0, Math.min(255, Math.round(baseR + n + streak)));
+      data[idx + 1] = Math.max(0, Math.min(255, Math.round(baseG + n + streak)));
+      data[idx + 2] = Math.max(0, Math.min(255, Math.round(baseB + n + streak)));
+      data[idx + 3] = 255;
+    }
+  }
+  const tex = new THREE.DataTexture(data, size, size, THREE.RGBAFormat);
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.repeat.set(3, 3);
+  tex.needsUpdate = true;
+  return tex;
+}
+
+export function createTuxAssetCache(textures: TextureLibrary): TuxAssetCache {
+  // Iconic classic 3D Tux seamless pear/teardrop torso (24 radial segments for silky curves!)
+  const torsoProfile = [
+    new THREE.Vector2(0.0, 0.0),
+    new THREE.Vector2(0.22, 0.015),
+    new THREE.Vector2(0.355, 0.09),
+    new THREE.Vector2(0.425, 0.24),
+    new THREE.Vector2(0.435, 0.41),
+    new THREE.Vector2(0.405, 0.58),
+    new THREE.Vector2(0.35, 0.74),
+    new THREE.Vector2(0.285, 0.89),
+    new THREE.Vector2(0.238, 1.01),
+    new THREE.Vector2(0.18, 1.07),
+    new THREE.Vector2(0.0, 1.09),
+  ];
+  const torsoGeo = new THREE.LatheGeometry(torsoProfile, 24);
+
+  // Seamless teardrop Tux head dome that flows continuously out of the upper torso slope!
+  const headProfile = [
+    new THREE.Vector2(0.0, -0.04),
+    new THREE.Vector2(0.21, -0.02),
+    new THREE.Vector2(0.258, 0.05),
+    new THREE.Vector2(0.262, 0.14),
+    new THREE.Vector2(0.25, 0.24),
+    new THREE.Vector2(0.222, 0.34),
+    new THREE.Vector2(0.172, 0.42),
+    new THREE.Vector2(0.095, 0.472),
+    new THREE.Vector2(0.0, 0.49),
+  ];
+  const headGeo = new THREE.LatheGeometry(headProfile, 24);
+  headGeo.scale(0.98, 1.0, 1.04);
+
+  // Iconic plump white teardrop belly curving from below chin down between feet
+  const bellyGeo = buildTuxBellyGeo();
+
+  // Cute glossy tapered penguin tail
+  const tailGeo = new THREE.ConeGeometry(0.115, 0.27, 10);
+  tailGeo.rotateX(-Math.PI * 0.68);
+
+  // Classic large vertical oval Tux eyes (set close together right above the beak!)
+  const eyeSocketGeo = new THREE.SphereGeometry(0.074, 14, 10);
+  eyeSocketGeo.scale(0.75, 1.18, 0.36);
+
+  const eyeWhiteGeo = new THREE.SphereGeometry(0.068, 14, 10);
+  eyeWhiteGeo.scale(0.72, 1.15, 0.42);
+
+  const eyeIrisGeo = new THREE.SphereGeometry(0.046, 12, 10);
+  eyeIrisGeo.scale(0.7, 1.08, 0.38);
+
+  const eyePupilGeo = new THREE.SphereGeometry(0.04, 10, 8);
+  eyePupilGeo.scale(0.68, 1.06, 0.4);
+
+  const eyeGlintGeo = new THREE.SphereGeometry(0.013, 8, 6);
+  const eyeGlintSmallGeo = new THREE.SphereGeometry(0.007, 6, 5);
+
+  // Subtle curved brow accent (keeps classic adorable Tux silhouette while adding tactical focus)
+  const browGeo = new THREE.CapsuleGeometry(0.011, 0.055, 4, 6);
+  browGeo.rotateZ(Math.PI / 2);
+
+  // Sculpted pillowy smiling Tux beak (upper & lower + tiny nostril dimples!)
+  const beakUpperGeo = buildSculptedTuxBeak(true);
+  const beakLowerGeo = buildSculptedTuxBeak(false);
+  const nostrilGeo = new THREE.SphereGeometry(0.008, 6, 5);
+
+  // Sculpted 3-toed webbed golden-orange Tux feet + smooth ankle joints
+  const webbedFootGeo = buildWebbedTuxFootGeo();
+  const footAnkleGeo = new THREE.CylinderGeometry(0.072, 0.082, 0.14, 10);
+  footAnkleGeo.translate(0, 0.11, -0.01);
+  const ankleStrapGeo = new THREE.CylinderGeometry(0.078, 0.082, 0.04, 10);
+  ankleStrapGeo.translate(0, 0.11, -0.01);
+
+  // Articulated 2-segment Tux Flippers (Upper Wing + Lower Forearm/Glove + Grip Thumb)
+  const upperFlipperGeo = buildFlipperSegmentGeo(0.24, 0.068, 0.112, 0.018);
+  const lowerFlipperGeo = buildFlipperSegmentGeo(0.23, 0.052, 0.095, 0.025);
+  const gloveCuffGeo = new THREE.CylinderGeometry(0.058, 0.066, 0.055, 10);
+  const glovePalmGeo = new THREE.BoxGeometry(0.072, 0.092, 0.086);
+  const gloveThumbGeo = new THREE.CapsuleGeometry(0.016, 0.04, 4, 6);
+
+  // Sleek Modular Tactical Rig (high chest-rig + waist belt + rear pack so Tux's white belly stays visible!)
+  const chestPlateGeo = new THREE.BoxGeometry(0.32, 0.19, 0.075);
+  const harnessStrapGeo = new THREE.BoxGeometry(0.072, 0.24, 0.29);
+  const collarRingGeo = new THREE.TorusGeometry(0.242, 0.036, 8, 18);
+  collarRingGeo.rotateX(Math.PI / 2);
+  const beltGeo = new THREE.CylinderGeometry(0.438, 0.446, 0.088, 22, 1, true);
+  const beltBuckleGeo = new THREE.BoxGeometry(0.11, 0.075, 0.05);
+  const pouchGeo = new THREE.BoxGeometry(0.088, 0.135, 0.068);
+  const sidePouchGeo = new THREE.BoxGeometry(0.075, 0.13, 0.13);
+  const backpackGeo = new THREE.BoxGeometry(0.35, 0.44, 0.19);
+  const packTrimGeo = new THREE.BoxGeometry(0.37, 0.07, 0.2);
+  const radioGeo = new THREE.BoxGeometry(0.08, 0.16, 0.065);
+  const antennaGeo = new THREE.CylinderGeometry(0.007, 0.011, 0.62, 6);
+  const shoulderPadGeo = new THREE.SphereGeometry(0.145, 10, 8);
+  shoulderPadGeo.scale(0.84, 0.92, 1.15);
+
+  // Class-Specific Tactical Headgear tailored to Tux's teardrop crown
+  const helmetDomeGeo = new THREE.SphereGeometry(0.275, 18, 11, 0, Math.PI * 2, 0, Math.PI * 0.56);
+  helmetDomeGeo.scale(0.98, 0.96, 1.05);
+  const helmetBrimGeo = new THREE.CylinderGeometry(0.268, 0.288, 0.055, 18, 1, true);
+  const helmetRailGeo = new THREE.BoxGeometry(0.028, 0.05, 0.18);
+  const nvgMountGeo = new THREE.BoxGeometry(0.076, 0.058, 0.055);
+  const nvgTubeGeo = new THREE.CylinderGeometry(0.022, 0.026, 0.105, 8);
+  nvgTubeGeo.rotateX(Math.PI / 2);
+  const visorGeo = new THREE.BoxGeometry(0.31, 0.074, 0.11);
+  const heavyVisorGeo = new THREE.CylinderGeometry(0.285, 0.292, 0.13, 14, 1, true, -Math.PI * 0.34, Math.PI * 0.68);
+  const capBrimGeo = new THREE.BoxGeometry(0.26, 0.024, 0.21);
+  const earcupGeo = new THREE.CylinderGeometry(0.072, 0.072, 0.052, 10);
+  earcupGeo.rotateZ(Math.PI / 2);
+  const micArmGeo = new THREE.BoxGeometry(0.013, 0.013, 0.15);
+  const reconHoodGeo = new THREE.ConeGeometry(0.31, 0.22, 16);
+  const monocleGeo = new THREE.CylinderGeometry(0.048, 0.048, 0.085, 10);
+  monocleGeo.rotateX(Math.PI / 2);
+
+  // Class-Specific Individuality Props (BF2 Silhouettes: Medic Cross, 40mm Grenades, Goggles, Recon Mantle!)
+  const crossVGeo = new THREE.BoxGeometry(0.036, 0.115, 0.022);
+  const crossHGeo = new THREE.BoxGeometry(0.115, 0.036, 0.022);
+  const medicBandGeo = new THREE.CylinderGeometry(0.28, 0.292, 0.068, 18, 1, true);
+  const medicArmbandGeo = new THREE.CylinderGeometry(0.072, 0.076, 0.052, 10);
+  const heRoundGeo = new THREE.CylinderGeometry(0.022, 0.022, 0.082, 8);
+  const goggleLensGeo = new THREE.BoxGeometry(0.086, 0.048, 0.032);
+  const reconCloakGeo = new THREE.CylinderGeometry(0.29, 0.44, 0.42, 14, 1, true, Math.PI * 0.55, Math.PI * 0.9);
+
+  // Detailed Third-Person Weapon Component Geometries (shared across all bots for low draw cost!)
+  const wReceiverGeo = new THREE.BoxGeometry(0.074, 0.11, 0.38);
+  const wHandguardGeo = new THREE.BoxGeometry(0.072, 0.082, 0.24);
+  const wBarrelGeo = new THREE.CylinderGeometry(0.017, 0.02, 0.44, 8);
+  wBarrelGeo.rotateX(Math.PI / 2);
+  const wSuppressorGeo = new THREE.CylinderGeometry(0.028, 0.028, 0.26, 10);
+  wSuppressorGeo.rotateX(Math.PI / 2);
+  const wBrakeGeo = new THREE.BoxGeometry(0.048, 0.044, 0.095);
+  const wMagStraightGeo = new THREE.BoxGeometry(0.046, 0.22, 0.064);
+  const wMagCurveA = new THREE.BoxGeometry(0.048, 0.125, 0.076);
+  const wMagCurveB = new THREE.BoxGeometry(0.046, 0.125, 0.074);
+  const wStockGeo = new THREE.BoxGeometry(0.056, 0.105, 0.24);
+  const wStockBarGeo = new THREE.BoxGeometry(0.024, 0.024, 0.24);
+  const wGripGeo = new THREE.BoxGeometry(0.044, 0.12, 0.056);
+  const wScopeTubeGeo = new THREE.CylinderGeometry(0.026, 0.026, 0.32, 10);
+  wScopeTubeGeo.rotateX(Math.PI / 2);
+  const wScopeBellGeo = new THREE.CylinderGeometry(0.036, 0.026, 0.095, 10);
+  wScopeBellGeo.rotateX(Math.PI / 2);
+  const wHoloGeo = new THREE.BoxGeometry(0.058, 0.058, 0.09);
+  const wBoxMagGeo = new THREE.BoxGeometry(0.155, 0.16, 0.145);
+  const wBeltGeo = new THREE.BoxGeometry(0.09, 0.048, 0.045);
+  const wHeatshieldGeo = new THREE.BoxGeometry(0.078, 0.058, 0.34);
+  const wBipodLegGeo = new THREE.CylinderGeometry(0.011, 0.011, 0.26, 6);
+  wBipodLegGeo.rotateX(Math.PI / 2);
+  const wPistolSlideGeo = new THREE.BoxGeometry(0.046, 0.052, 0.25);
+
+  const geos: Record<string, THREE.BufferGeometry> = {
+    torsoGeo,
+    headGeo,
+    bellyGeo,
+    tailGeo,
+    eyeSocketGeo,
+    eyeWhiteGeo,
+    eyeIrisGeo,
+    eyePupilGeo,
+    eyeGlintGeo,
+    eyeGlintSmallGeo,
+    browGeo,
+    beakUpperGeo,
+    beakLowerGeo,
+    nostrilGeo,
+    webbedFootGeo,
+    footAnkleGeo,
+    ankleStrapGeo,
+    upperFlipperGeo,
+    lowerFlipperGeo,
+    gloveCuffGeo,
+    glovePalmGeo,
+    gloveThumbGeo,
+    chestPlateGeo,
+    harnessStrapGeo,
+    collarRingGeo,
+    beltGeo,
+    beltBuckleGeo,
+    pouchGeo,
+    sidePouchGeo,
+    backpackGeo,
+    packTrimGeo,
+    radioGeo,
+    antennaGeo,
+    shoulderPadGeo,
+    helmetDomeGeo,
+    helmetBrimGeo,
+    helmetRailGeo,
+    nvgMountGeo,
+    nvgTubeGeo,
+    visorGeo,
+    heavyVisorGeo,
+    capBrimGeo,
+    earcupGeo,
+    micArmGeo,
+    reconHoodGeo,
+    monocleGeo,
+    crossVGeo,
+    crossHGeo,
+    medicBandGeo,
+    medicArmbandGeo,
+    heRoundGeo,
+    goggleLensGeo,
+    reconCloakGeo,
+    wReceiverGeo,
+    wHandguardGeo,
+    wBarrelGeo,
+    wSuppressorGeo,
+    wBrakeGeo,
+    wMagStraightGeo,
+    wMagCurveA,
+    wMagCurveB,
+    wStockGeo,
+    wStockBarGeo,
+    wGripGeo,
+    wScopeTubeGeo,
+    wScopeBellGeo,
+    wHoloGeo,
+    wBoxMagGeo,
+    wBeltGeo,
+    wHeatshieldGeo,
+    wBipodLegGeo,
+    wPistolSlideGeo,
+  };
+
+  const featherGrainTex = createSubtleGrainDataTexture(28, 32, 39, 6);
+  const bellyGrainTex = createSubtleGrainDataTexture(246, 249, 253, 3);
+
+  const muzzleSpriteMat = new THREE.SpriteMaterial({
+    map: textures.muzzleFlash,
+    blending: THREE.AdditiveBlending,
+    transparent: true,
+    depthWrite: false,
+  });
+
+  // Satin-glossy 3D Tux plumage & warm golden-orange beak/feet matching the reference image!
+  const mats: Record<string, THREE.Material> = {
+    featherBlack: new THREE.MeshPhongMaterial({
+      color: 0xffffff,
+      map: featherGrainTex,
+      specular: 0x5c6878,
+      shininess: 54,
+    }),
+    bellyWhite: new THREE.MeshPhongMaterial({
+      color: 0xffffff,
+      map: bellyGrainTex,
+      specular: 0xd8e2ec,
+      shininess: 24,
+    }),
+    eyeSocket: new THREE.MeshPhongMaterial({ color: 0x0b0e14, specular: 0x202733, shininess: 30 }),
+    eyeWhite: new THREE.MeshPhongMaterial({ color: 0xfcfdff, specular: 0xffffff, shininess: 85 }),
+    eyeIrisBlue: new THREE.MeshPhongMaterial({ color: 0x162944, specular: 0x60a5fa, shininess: 110 }),
+    eyeIrisRed: new THREE.MeshPhongMaterial({ color: 0x3b1218, specular: 0xf87171, shininess: 110 }),
+    eyePupil: new THREE.MeshPhongMaterial({ color: 0x0a0d12, specular: 0x94a3b8, shininess: 120 }),
+    eyeGlint: new THREE.MeshBasicMaterial({ color: 0xffffff }),
+    beakOrange: new THREE.MeshPhongMaterial({
+      color: 0xf6a62c,
+      specular: 0xffe4ad,
+      shininess: 52,
+    }),
+    beakLowerOrange: new THREE.MeshPhongMaterial({
+      color: 0xe38f1c,
+      specular: 0xffd28c,
+      shininess: 36,
+    }),
+    beakNostril: new THREE.MeshLambertMaterial({ color: 0xb0610b }),
+    footOrange: new THREE.MeshPhongMaterial({
+      color: 0xf4a129,
+      specular: 0xffe0a3,
+      shininess: 40,
+    }),
+    vestBlue: new THREE.MeshLambertMaterial({ map: textures.vestBlue }),
+    vestRed: new THREE.MeshLambertMaterial({ map: textures.vestRed }),
+    gearDark: new THREE.MeshPhongMaterial({ color: 0x1f2733, specular: 0x455366, shininess: 26 }),
+    gearMid: new THREE.MeshPhongMaterial({ color: 0x384556, specular: 0x677990, shininess: 34 }),
+    gloveMat: new THREE.MeshPhongMaterial({ color: 0x243040, specular: 0x52657d, shininess: 30 }),
+    helmetBlue: new THREE.MeshPhongMaterial({ color: 0x1f4970, specular: 0x6692bd, shininess: 42 }),
+    helmetRed: new THREE.MeshPhongMaterial({ color: 0x73202a, specular: 0xbc626d, shininess: 42 }),
+    visorBlue: new THREE.MeshBasicMaterial({ color: 0x38bdf8 }),
+    visorRed: new THREE.MeshBasicMaterial({ color: 0xff4757 }),
+    visorGlass: new THREE.MeshPhongMaterial({
+      color: 0x162b40,
+      specular: 0x93c5fd,
+      shininess: 120,
+      transparent: true,
+      opacity: 0.78,
+    }),
+    nvgGlow: new THREE.MeshBasicMaterial({ color: 0x34f5a8 }),
+    medicWhite: new THREE.MeshPhongMaterial({ color: 0xf4f8fc, specular: 0xffffff, shininess: 48 }),
+    medicRed: new THREE.MeshBasicMaterial({ color: 0xef233c }),
+    engineerHazard: new THREE.MeshLambertMaterial({ map: textures.hazardStripe }),
+    goggleAmber: new THREE.MeshPhongMaterial({ color: 0xf59e0b, specular: 0xffe49e, shininess: 110 }),
+    reconCamo: new THREE.MeshLambertMaterial({ color: 0x3f4f44, side: THREE.DoubleSide }),
+    gunMetal: new THREE.MeshPhongMaterial({ color: 0x242c36, specular: 0x738599, shininess: 68 }),
+    gunSteel: new THREE.MeshPhongMaterial({ color: 0x596675, specular: 0xcbd5e1, shininess: 88 }),
+    gunAccent: new THREE.MeshLambertMaterial({ color: 0x3f4956 }),
+    gunWood: new THREE.MeshPhongMaterial({ map: textures.gunWood, specular: 0x5c3c24, shininess: 24 }),
+    gunBakelite: new THREE.MeshPhongMaterial({ color: 0x9c4623, specular: 0xd98a5b, shininess: 38 }),
+    gunOlive: new THREE.MeshPhongMaterial({ color: 0x3e523f, specular: 0x677f68, shininess: 30 }),
+    gunTan: new THREE.MeshPhongMaterial({ color: 0xc2a878, specular: 0xf2e3c4, shininess: 26 }),
+    gunArctic: new THREE.MeshPhongMaterial({ color: 0xe2ebf3, specular: 0xffffff, shininess: 46 }),
+    gunBrass: new THREE.MeshPhongMaterial({ color: 0xe0b446, specular: 0xfff0b3, shininess: 92 }),
+    gunRedShell: new THREE.MeshPhongMaterial({ color: 0xc22b2b, specular: 0xff8c8c, shininess: 36 }),
+    muzzleSprite: muzzleSpriteMat,
+  };
+
+  return {
+    geos,
+    mats,
+    muzzleSpriteMat,
+    dispose: () => {
+      featherGrainTex.dispose();
+      bellyGrainTex.dispose();
+      for (const g of Object.values(geos)) g.dispose();
+      for (const m of Object.values(mats)) m.dispose();
+    },
+  };
+}
+
+/**
+ * Builds an authentic third-person weapon matching real-world firearm silhouettes.
+ */
+function buildThirdPersonWeapon(
+  weaponPivot: THREE.Group,
+  weaponId: WeaponId,
+  cache: TuxAssetCache,
+  castShadow: boolean
+): number {
+  const { geos, mats } = cache;
+  const mk = (geo: THREE.BufferGeometry, mat: THREE.Material) => {
+    const m = new THREE.Mesh(geo, mat);
+    m.castShadow = castShadow;
+    m.receiveShadow = false;
+    return m;
+  };
+
+  if (weaponId === 'ak_tux') {
+    // AK-74: Stamped receiver, laminated wood handguard, gas tube, dual-chamber brake, curved bakelite mag, triangle stock
+    const rec = mk(geos.wReceiverGeo, mats.gunMetal);
+    rec.position.set(0, 0, 0.08);
+    weaponPivot.add(rec);
+
+    const wood = mk(geos.wHandguardGeo, mats.gunWood);
+    wood.position.set(0, 0.005, 0.34);
+    weaponPivot.add(wood);
+
+    const gasTube = mk(geos.wBarrelGeo, mats.gunMetal);
+    gasTube.scale.set(0.75, 0.75, 0.56);
+    gasTube.position.set(0, 0.048, 0.36);
+    weaponPivot.add(gasTube);
+
+    const barrel = mk(geos.wBarrelGeo, mats.gunSteel);
+    barrel.scale.set(0.95, 0.95, 1.05);
+    barrel.position.set(0, 0.012, 0.52);
+    weaponPivot.add(barrel);
+
+    // Classic AK-74 long cylindrical brake
+    const brake = mk(geos.wBrakeGeo, mats.gunSteel);
+    brake.scale.set(0.82, 0.82, 1.15);
+    brake.position.set(0, 0.012, 0.76);
+    weaponPivot.add(brake);
+
+    // AKS-74 side-folding skeleton triangle stock
+    const stTop = mk(geos.wStockBarGeo, mats.gunMetal);
+    stTop.position.set(0, 0.025, -0.2);
+    const stBot = mk(geos.wStockBarGeo, mats.gunMetal);
+    stBot.position.set(0, -0.028, -0.2);
+    stBot.rotation.x = 0.24;
+    const butt = mk(geos.wGripGeo, mats.gearDark);
+    butt.scale.set(0.9, 0.85, 0.45);
+    butt.position.set(0, -0.01, -0.32);
+    weaponPivot.add(stTop, stBot, butt);
+
+    // Pistol grip
+    const grip = mk(geos.wGripGeo, mats.gunBakelite);
+    grip.position.set(0, -0.095, -0.02);
+    grip.rotation.x = -0.28;
+    weaponPivot.add(grip);
+
+    // Curved 5.45mm Bakelite magazine
+    const magA = mk(geos.wMagCurveA, mats.gunBakelite);
+    magA.position.set(0, -0.1, 0.16);
+    magA.rotation.x = 0.14;
+    const magB = mk(geos.wMagCurveB, mats.gunBakelite);
+    magB.position.set(0, -0.205, 0.195);
+    magB.rotation.x = 0.34;
+    weaponPivot.add(magA, magB);
+
+    const holo = mk(geos.wHoloGeo, mats.gearDark);
+    holo.position.set(0, 0.088, 0.06);
+    weaponPivot.add(holo);
+    return 0.84;
+  }
+
+  if (weaponId === 'mpx_bash') {
+    // SIG MPX 9mm: Compact AR receiver, M-LOK handguard, suppressor, straight mag, telescoping PDW stock
+    const rec = mk(geos.wReceiverGeo, mats.gunMetal);
+    rec.scale.set(0.9, 0.94, 0.76);
+    rec.position.set(0, 0, 0.06);
+    weaponPivot.add(rec);
+
+    const hg = mk(geos.wHandguardGeo, mats.gunAccent);
+    hg.scale.set(0.86, 0.88, 0.76);
+    hg.position.set(0, 0.008, 0.27);
+    weaponPivot.add(hg);
+
+    const supp = mk(geos.wSuppressorGeo, mats.gearDark);
+    supp.position.set(0, 0.014, 0.48);
+    weaponPivot.add(supp);
+
+    // Telescoping dual rods + compact buttpad
+    for (const side of [-0.032, 0.032]) {
+      const rod = mk(geos.wStockBarGeo, mats.gunSteel);
+      rod.scale.set(0.45, 0.45, 0.88);
+      rod.position.set(side, 0.01, -0.17);
+      weaponPivot.add(rod);
+    }
+    const pad = mk(geos.wGripGeo, mats.gearDark);
+    pad.scale.set(1.05, 0.78, 0.42);
+    pad.position.set(0, -0.005, -0.27);
+    weaponPivot.add(pad);
+
+    const grip = mk(geos.wGripGeo, mats.gearDark);
+    grip.position.set(0, -0.09, -0.03);
+    grip.rotation.x = -0.24;
+    weaponPivot.add(grip);
+
+    const mag = mk(geos.wMagStraightGeo, mats.gunAccent);
+    mag.scale.set(0.82, 1.05, 0.85);
+    mag.position.set(0, -0.14, 0.12);
+    mag.rotation.x = 0.1;
+    weaponPivot.add(mag);
+
+    const reflex = mk(geos.wHoloGeo, mats.gearDark);
+    reflex.scale.set(0.82, 0.72, 0.72);
+    reflex.position.set(0, 0.08, 0.06);
+    weaponPivot.add(reflex);
+    return 0.64;
+  }
+
+  if (weaponId === 'spas_tux') {
+    // Franchi SPAS-12: Heavy angular receiver, perforated heatshield, parallel mag tube, ribbed forend, folding hook stock
+    const rec = mk(geos.wReceiverGeo, mats.gunMetal);
+    rec.scale.set(1.05, 1.08, 0.94);
+    rec.position.set(0, 0, 0.06);
+    weaponPivot.add(rec);
+
+    const hs = mk(geos.wHeatshieldGeo, mats.gunAccent);
+    hs.position.set(0, 0.036, 0.37);
+    weaponPivot.add(hs);
+
+    const barrel = mk(geos.wBarrelGeo, mats.gunSteel);
+    barrel.scale.set(1.25, 1.25, 1.2);
+    barrel.position.set(0, 0.03, 0.48);
+    weaponPivot.add(barrel);
+
+    const tube = mk(geos.wBarrelGeo, mats.gearDark);
+    tube.scale.set(1.1, 1.1, 1.02);
+    tube.position.set(0, -0.018, 0.43);
+    weaponPivot.add(tube);
+
+    const pump = mk(geos.wHandguardGeo, mats.gearDark);
+    pump.scale.set(1.16, 0.9, 0.84);
+    pump.position.set(0, -0.022, 0.36);
+    weaponPivot.add(pump);
+
+    // Side saddle red shells
+    for (let i = 0; i < 4; i++) {
+      const sh = mk(geos.wStockBarGeo, mats.gunRedShell);
+      sh.scale.set(0.55, 1.9, 0.08);
+      sh.position.set(-0.045, 0.008, 0.01 + i * 0.032);
+      weaponPivot.add(sh);
+    }
+
+    // Iconic folding SPAS-12 stock + rear hook
+    const arm = mk(geos.wStockBarGeo, mats.gunMetal);
+    arm.scale.set(1.2, 0.85, 1.15);
+    arm.position.set(0, 0.015, -0.22);
+    const hook = mk(geos.wGripGeo, mats.gunMetal);
+    hook.scale.set(0.8, 0.9, 0.45);
+    hook.position.set(0, -0.045, -0.34);
+    hook.rotation.x = 0.45;
+    weaponPivot.add(arm, hook);
+
+    const grip = mk(geos.wGripGeo, mats.gearDark);
+    grip.position.set(0, -0.095, -0.04);
+    grip.rotation.x = -0.32;
+    weaponPivot.add(grip);
+    return 0.78;
+  }
+
+  if (weaponId === 'm249_krnl') {
+    // FN M249 SAW: Boxy receiver + feed cover, perforated heatshield, carry handle, heavy barrel, bipod, 200rd olive box + brass belt
+    const rec = mk(geos.wReceiverGeo, mats.gunMetal);
+    rec.scale.set(1.36, 1.24, 1.16);
+    rec.position.set(0, 0.01, 0.08);
+    weaponPivot.add(rec);
+
+    const hs = mk(geos.wHeatshieldGeo, mats.gunOlive);
+    hs.scale.set(1.12, 1.25, 0.94);
+    hs.position.set(0, 0.015, 0.41);
+    weaponPivot.add(hs);
+
+    const barrel = mk(geos.wBarrelGeo, mats.gunSteel);
+    barrel.scale.set(1.2, 1.2, 1.32);
+    barrel.position.set(0, 0.032, 0.56);
+    weaponPivot.add(barrel);
+
+    const brake = mk(geos.wBrakeGeo, mats.gearDark);
+    brake.position.set(0, 0.032, 0.86);
+    weaponPivot.add(brake);
+
+    // Folded bipod legs
+    for (const side of [-0.056, 0.056]) {
+      const leg = mk(geos.wBipodLegGeo, mats.gunSteel);
+      leg.position.set(side, -0.042, 0.45);
+      weaponPivot.add(leg);
+    }
+
+    // Carry handle angled off top-right
+    const handle = mk(geos.wStockBarGeo, mats.gearDark);
+    handle.scale.set(0.8, 0.8, 0.7);
+    handle.position.set(0.065, 0.095, 0.36);
+    weaponPivot.add(handle);
+
+    const stock = mk(geos.wStockGeo, mats.gearDark);
+    stock.scale.set(1.2, 1.15, 1.12);
+    stock.position.set(0, -0.015, -0.24);
+    weaponPivot.add(stock);
+
+    const grip = mk(geos.wGripGeo, mats.gearDark);
+    grip.position.set(0, -0.1, -0.06);
+    grip.rotation.x = -0.26;
+    weaponPivot.add(grip);
+
+    const boxMag = mk(geos.wBoxMagGeo, mats.gunOlive);
+    boxMag.position.set(-0.025, -0.145, 0.14);
+    weaponPivot.add(boxMag);
+
+    const belt = mk(geos.wBeltGeo, mats.gunBrass);
+    belt.position.set(-0.065, -0.02, 0.14);
+    belt.rotation.z = 0.65;
+    weaponPivot.add(belt);
+
+    const holo = mk(geos.wHoloGeo, mats.gearDark);
+    holo.scale.set(1.18, 1.05, 1.15);
+    holo.position.set(0, 0.11, 0.06);
+    weaponPivot.add(holo);
+    return 0.94;
+  }
+
+  if (weaponId === 'awp_ice') {
+    // Accuracy International AWM .338: Arctic white thumbhole chassis, heavy fluted barrel, dual-port brake, 34mm PM II scope
+    const chassis = mk(geos.wReceiverGeo, mats.gunArctic);
+    chassis.scale.set(0.95, 0.9, 1.24);
+    chassis.position.set(0, -0.005, 0.15);
+    weaponPivot.add(chassis);
+
+    // Thumbhole buttstock (top bridge + lower bar + buttpad)
+    const stTop = mk(geos.wStockBarGeo, mats.gunArctic);
+    stTop.scale.set(2.2, 1.8, 1.1);
+    stTop.position.set(0, 0.012, -0.19);
+    const stBot = mk(geos.wStockBarGeo, mats.gunArctic);
+    stBot.scale.set(2.0, 1.15, 0.95);
+    stBot.position.set(0, -0.065, -0.2);
+    const pad = mk(geos.wGripGeo, mats.gearDark);
+    pad.scale.set(1.25, 1.02, 0.55);
+    pad.position.set(0, -0.022, -0.32);
+    weaponPivot.add(stTop, stBot, pad);
+
+    const grip = mk(geos.wGripGeo, mats.gearDark);
+    grip.position.set(0, -0.08, -0.07);
+    grip.rotation.x = -0.24;
+    weaponPivot.add(grip);
+
+    const barrel = mk(geos.wBarrelGeo, mats.gunSteel);
+    barrel.scale.set(1.12, 1.12, 1.62);
+    barrel.position.set(0, 0.03, 0.6);
+    weaponPivot.add(barrel);
+
+    const brake = mk(geos.wBrakeGeo, mats.gearDark);
+    brake.scale.set(1.15, 0.96, 1.18);
+    brake.position.set(0, 0.03, 0.98);
+    weaponPivot.add(brake);
+
+    const mag = mk(geos.wMagStraightGeo, mats.gearDark);
+    mag.scale.set(0.92, 0.62, 1.25);
+    mag.position.set(0, -0.09, 0.12);
+    weaponPivot.add(mag);
+
+    for (const side of [-0.042, 0.042]) {
+      const leg = mk(geos.wBipodLegGeo, mats.gearDark);
+      leg.scale.set(0.9, 0.9, 0.92);
+      leg.position.set(side, -0.045, 0.42);
+      weaponPivot.add(leg);
+    }
+
+    // Large 34mm tactical scope + objective bell
+    const scope = mk(geos.wScopeTubeGeo, mats.gunMetal);
+    scope.position.set(0, 0.108, 0.12);
+    const bell = mk(geos.wScopeBellGeo, mats.gunMetal);
+    bell.position.set(0, 0.108, 0.3);
+    weaponPivot.add(scope, bell);
+    return 1.06;
+  }
+
+  if (weaponId === 'm4_root') {
+    // M4A1 SOPMOD Block II: AR receiver, tan quad-rail panels, A2 front sight, crane stock, tan PMAG, EOTech
+    const rec = mk(geos.wReceiverGeo, mats.gunMetal);
+    rec.scale.set(0.92, 0.94, 0.9);
+    rec.position.set(0, 0, 0.08);
+    weaponPivot.add(rec);
+
+    const hg = mk(geos.wHandguardGeo, mats.gunTan);
+    hg.scale.set(0.92, 0.88, 1.05);
+    hg.position.set(0, 0.006, 0.34);
+    weaponPivot.add(hg);
+
+    const barrel = mk(geos.wBarrelGeo, mats.gunSteel);
+    barrel.scale.set(0.9, 0.9, 0.96);
+    barrel.position.set(0, 0.012, 0.56);
+    weaponPivot.add(barrel);
+
+    const stock = mk(geos.wStockGeo, mats.gunTan);
+    stock.scale.set(0.95, 0.92, 1.0);
+    stock.position.set(0, -0.008, -0.2);
+    weaponPivot.add(stock);
+
+    const grip = mk(geos.wGripGeo, mats.gearDark);
+    grip.position.set(0, -0.09, -0.02);
+    grip.rotation.x = -0.25;
+    weaponPivot.add(grip);
+
+    const mag = mk(geos.wMagStraightGeo, mats.gunTan);
+    mag.scale.set(0.86, 0.98, 1.05);
+    mag.position.set(0, -0.13, 0.15);
+    mag.rotation.x = 0.15;
+    weaponPivot.add(mag);
+
+    const holo = mk(geos.wHoloGeo, mats.gearDark);
+    holo.position.set(0, 0.082, 0.08);
+    weaponPivot.add(holo);
+    return 0.78;
+  }
+
+  if (weaponId === 'p90_gnu') {
+    // FN P90 Bullpup PDW: Compact futuristic polymer shell, top horizontal magazine, elevated optic bridge
+    const hull = mk(geos.wReceiverGeo, mats.gearDark);
+    hull.scale.set(0.92, 1.12, 1.12);
+    hull.position.set(0, -0.01, 0.06);
+    weaponPivot.add(hull);
+
+    const topMag = mk(geos.wHandguardGeo, mats.gunBrass);
+    topMag.scale.set(0.75, 0.42, 1.12);
+    topMag.position.set(0, 0.06, -0.02);
+    weaponPivot.add(topMag);
+
+    const bridge = mk(geos.wHoloGeo, mats.gunMetal);
+    bridge.scale.set(0.9, 1.1, 1.45);
+    bridge.position.set(0, 0.075, 0.2);
+    weaponPivot.add(bridge);
+
+    const muzzle = mk(geos.wBrakeGeo, mats.gunSteel);
+    muzzle.scale.set(0.75, 0.72, 0.9);
+    muzzle.position.set(0, 0.01, 0.34);
+    weaponPivot.add(muzzle);
+    return 0.44;
+  }
+
+  if (weaponId === 'saiga_dev') {
+    // Saiga-12K: Heavy AK shotgun receiver, wide 12ga barrel + breacher choke, massive 10rd box mag
+    const rec = mk(geos.wReceiverGeo, mats.gunMetal);
+    rec.scale.set(1.08, 1.05, 1.0);
+    rec.position.set(0, 0, 0.08);
+    weaponPivot.add(rec);
+
+    const hg = mk(geos.wHandguardGeo, mats.gearDark);
+    hg.scale.set(1.05, 0.96, 1.02);
+    hg.position.set(0, 0.008, 0.34);
+    weaponPivot.add(hg);
+
+    const barrel = mk(geos.wBarrelGeo, mats.gunSteel);
+    barrel.scale.set(1.32, 1.32, 1.08);
+    barrel.position.set(0, 0.014, 0.54);
+    weaponPivot.add(barrel);
+
+    const choke = mk(geos.wBrakeGeo, mats.gearDark);
+    choke.scale.set(1.12, 1.12, 1.05);
+    choke.position.set(0, 0.014, 0.76);
+    weaponPivot.add(choke);
+
+    const stock = mk(geos.wStockGeo, mats.gearDark);
+    stock.position.set(0, -0.01, -0.2);
+    weaponPivot.add(stock);
+
+    const grip = mk(geos.wGripGeo, mats.gearDark);
+    grip.position.set(0, -0.095, -0.02);
+    grip.rotation.x = -0.28;
+    weaponPivot.add(grip);
+
+    const boxMag = mk(geos.wMagStraightGeo, mats.gearDark);
+    boxMag.scale.set(1.25, 1.15, 1.55);
+    boxMag.position.set(0, -0.15, 0.16);
+    boxMag.rotation.x = 0.12;
+    weaponPivot.add(boxMag);
+
+    const reflex = mk(geos.wHoloGeo, mats.gearDark);
+    reflex.scale.set(0.85, 0.75, 0.75);
+    reflex.position.set(0, 0.092, 0.08);
+    weaponPivot.add(reflex);
+    return 0.84;
+  }
+
+  if (weaponId === 'pkm_sys') {
+    // PKM 7.62×54mmR: Heavy stamped receiver, cone flash hider, wood skeleton stock, 100rd olive box + brass belt
+    const rec = mk(geos.wReceiverGeo, mats.gunMetal);
+    rec.scale.set(1.28, 1.2, 1.18);
+    rec.position.set(0, 0.01, 0.08);
+    weaponPivot.add(rec);
+
+    const barrel = mk(geos.wBarrelGeo, mats.gunSteel);
+    barrel.scale.set(1.25, 1.25, 1.48);
+    barrel.position.set(0, 0.028, 0.56);
+    weaponPivot.add(barrel);
+
+    const gas = mk(geos.wBarrelGeo, mats.gearDark);
+    gas.scale.set(1.05, 1.05, 0.84);
+    gas.position.set(0, -0.022, 0.42);
+    weaponPivot.add(gas);
+
+    const brake = mk(geos.wBrakeGeo, mats.gearDark);
+    brake.scale.set(1.0, 1.0, 1.25);
+    brake.position.set(0, 0.028, 0.9);
+    weaponPivot.add(brake);
+
+    const stock = mk(geos.wStockGeo, mats.gunWood);
+    stock.scale.set(1.05, 1.05, 1.12);
+    stock.position.set(0, -0.015, -0.24);
+    weaponPivot.add(stock);
+
+    const grip = mk(geos.wGripGeo, mats.gunBakelite);
+    grip.position.set(0, -0.1, -0.06);
+    grip.rotation.x = -0.28;
+    weaponPivot.add(grip);
+
+    const boxMag = mk(geos.wBoxMagGeo, mats.gunOlive);
+    boxMag.scale.set(1.08, 1.04, 1.04);
+    boxMag.position.set(0.02, -0.145, 0.14);
+    weaponPivot.add(boxMag);
+
+    const belt = mk(geos.wBeltGeo, mats.gunBrass);
+    belt.position.set(0.065, -0.02, 0.14);
+    belt.rotation.z = -0.62;
+    weaponPivot.add(belt);
+
+    const holo = mk(geos.wHoloGeo, mats.gearDark);
+    holo.scale.set(1.15, 1.05, 1.15);
+    holo.position.set(0, 0.105, 0.06);
+    weaponPivot.add(holo);
+    return 0.98;
+  }
+
+  if (weaponId === 'vss_ssh') {
+    // VSS Vintorez: Sleek receiver, massive full-length integral cylindrical suppressor, skeleton wood thumbhole stock!
+    const rec = mk(geos.wReceiverGeo, mats.gunMetal);
+    rec.scale.set(0.86, 0.9, 0.86);
+    rec.position.set(0, 0, 0.04);
+    weaponPivot.add(rec);
+
+    const supp = mk(geos.wSuppressorGeo, mats.gearDark);
+    supp.scale.set(1.02, 1.02, 2.05);
+    supp.position.set(0, 0.016, 0.45);
+    weaponPivot.add(supp);
+
+    const stTop = mk(geos.wStockBarGeo, mats.gunWood);
+    stTop.scale.set(1.8, 1.6, 1.08);
+    stTop.position.set(0, 0.01, -0.2);
+    const stBot = mk(geos.wStockBarGeo, mats.gunWood);
+    stBot.scale.set(1.7, 1.1, 0.96);
+    stBot.position.set(0, -0.068, -0.2);
+    weaponPivot.add(stTop, stBot);
+
+    const grip = mk(geos.wGripGeo, mats.gunWood);
+    grip.position.set(0, -0.08, -0.07);
+    grip.rotation.x = -0.28;
+    weaponPivot.add(grip);
+
+    const mag = mk(geos.wMagStraightGeo, mats.gearDark);
+    mag.scale.set(0.84, 0.86, 1.0);
+    mag.position.set(0, -0.115, 0.12);
+    mag.rotation.x = 0.14;
+    weaponPivot.add(mag);
+
+    const scope = mk(geos.wScopeTubeGeo, mats.gunMetal);
+    scope.scale.set(0.82, 0.82, 0.72);
+    scope.position.set(0, 0.092, 0.04);
+    weaponPivot.add(scope);
+    return 0.76;
+  }
+
+  if (weaponId === 'deagle_rm') {
+    // Desert Eagle .50 AE: Massive brushed-chrome blocky slide & triangular barrel shroud!
+    const slide = mk(geos.wPistolSlideGeo, mats.gunArctic);
+    slide.scale.set(1.18, 1.22, 1.24);
+    slide.position.set(0, 0.032, 0.08);
+    const frame = mk(geos.wPistolSlideGeo, mats.gunSteel);
+    frame.scale.set(1.06, 0.76, 1.16);
+    frame.position.set(0, -0.008, 0.072);
+    const grip = mk(geos.wGripGeo, mats.gearDark);
+    grip.scale.set(1.02, 1.04, 1.08);
+    grip.position.set(0, -0.078, -0.018);
+    grip.rotation.x = -0.24;
+    weaponPivot.add(slide, frame, grip);
+    return 0.28;
+  }
+
+  // P99-SUDO sidearm
+  const slide = mk(geos.wPistolSlideGeo, mats.gunSteel);
+  slide.position.set(0, 0.028, 0.06);
+  const frame = mk(geos.wPistolSlideGeo, mats.gearDark);
+  frame.scale.set(0.92, 0.68, 0.94);
+  frame.position.set(0, -0.008, 0.055);
+  const grip = mk(geos.wGripGeo, mats.gearDark);
+  grip.scale.set(0.86, 0.92, 0.92);
+  grip.position.set(0, -0.072, -0.015);
+  grip.rotation.x = -0.28;
+  weaponPivot.add(slide, frame, grip);
+  return 0.24;
+}
+
+/**
+ * Builds a high-detail articulated Linux Tux tactical soldier (~1.72m tall)
+ * sculpted directly from the iconic smooth 3D Tux silhouette, eyes, smiling beak & webbed feet.
+ */
+export function createTuxSoldierRig(
+  cache: TuxAssetCache,
+  team: Team,
+  classId: ClassId,
+  weaponId: WeaponId,
+  castShadow: boolean
+): TuxSoldierRig {
+  const { geos, mats } = cache;
+  const isBlue = team === 'blue';
+  const classSpec = CLASSES[classId];
+
+  const root = new THREE.Group();
+  const bodyPivot = new THREE.Group();
+  bodyPivot.position.y = 0.17;
+  root.add(bodyPivot);
+
+  const shadowMeshes: THREE.Mesh[] = [];
+  const mk = (geo: THREE.BufferGeometry, mat: THREE.Material, shadow = true) => {
+    const m = new THREE.Mesh(geo, mat);
+    if (shadow) shadowMeshes.push(m);
+    m.castShadow = shadow && castShadow;
+    m.receiveShadow = false;
+    return m;
+  };
+
+  // --- ICONIC TEARDROP TUX TORSO, WHITE BELLY & TAIL ---
+  bodyPivot.add(mk(geos.torsoGeo, mats.featherBlack));
+
+  const belly = mk(geos.bellyGeo, mats.bellyWhite, false);
+  bodyPivot.add(belly);
+
+  const tail = mk(geos.tailGeo, mats.featherBlack, false);
+  tail.position.set(0, 0.13, -0.37);
+  bodyPivot.add(tail);
+
+  // --- SLEEK MODULAR TACTICAL RIG (preserves Tux's unmistakable white belly!) ---
+  const vestMat = isBlue ? mats.vestBlue : mats.vestRed;
+  const teamAccentMat = isBlue ? mats.visorBlue : mats.visorRed;
+  const helmetMat = isBlue ? mats.helmetBlue : mats.helmetRed;
+
+  // Compact upper-chest micro plate carrier + IFF team strip (sits cleanly outside torso contour)
+  const chestPlate = mk(geos.chestPlateGeo, vestMat, false);
+  chestPlate.position.set(0, 0.79, 0.332);
+  chestPlate.rotation.x = -0.34;
+  bodyPivot.add(chestPlate);
+
+  const chestStrip = mk(geos.visorGeo, teamAccentMat, false);
+  chestStrip.scale.set(0.84, 0.36, 0.25);
+  chestStrip.position.set(0, 0.845, 0.362);
+  chestStrip.rotation.x = -0.34;
+  bodyPivot.add(chestStrip);
+
+  // Soft low collar & shoulder harness straps framing the neck smoothly
+  const collar = mk(geos.collarRingGeo, mats.gearDark, false);
+  collar.position.set(0, 0.94, 0.01);
+  bodyPivot.add(collar);
+
+  for (const side of [-1, 1]) {
+    const strap = mk(geos.harnessStrapGeo, mats.gearDark, false);
+    strap.position.set(side * 0.18, 0.86, 0.02);
+    strap.rotation.z = side * -0.14;
+    bodyPivot.add(strap);
+  }
+
+  // Low-slung tactical utility belt + side mag/utility pouches (white Tux belly shines above it!)
+  const belt = mk(geos.beltGeo, mats.gearDark, false);
+  belt.position.set(0, 0.25, 0);
+  bodyPivot.add(belt);
+
+  const buckle = mk(geos.beltBuckleGeo, mats.gearMid, false);
+  buckle.position.set(0, 0.25, 0.448);
+  bodyPivot.add(buckle);
+
+  for (const side of [-1, 1]) {
+    const sp = mk(geos.sidePouchGeo, mats.gearMid, false);
+    sp.position.set(side * 0.445, 0.27, 0.05);
+    bodyPivot.add(sp);
+    const frontPouch = mk(geos.pouchGeo, mats.gearDark, false);
+    frontPouch.position.set(side * 0.275, 0.27, 0.365);
+    frontPouch.rotation.y = side * 0.48;
+    bodyPivot.add(frontPouch);
+  }
+
+  // Rear tactical pack customized per BF2 Class!
+  const packMat =
+    classSpec.helmetStyle === 'medic'
+      ? mats.medicWhite
+      : classSpec.helmetStyle === 'cap'
+        ? mats.engineerHazard
+        : classSpec.helmetStyle === 'heavy'
+          ? mats.gunOlive
+          : vestMat;
+  const backpack = mk(geos.backpackGeo, packMat, false);
+  backpack.position.set(0, 0.56, -0.37);
+  bodyPivot.add(backpack);
+
+  const packTrim = mk(geos.packTrimGeo, mats.gearDark, false);
+  packTrim.position.set(0, 0.74, -0.37);
+  bodyPivot.add(packTrim);
+
+  const radio = mk(geos.radioGeo, mats.gearDark, false);
+  radio.position.set(-0.15, 0.68, -0.44);
+  bodyPivot.add(radio);
+
+  const antenna = mk(geos.antennaGeo, mats.gearMid, false);
+  antenna.position.set(-0.15, 1.04, -0.45);
+  antenna.rotation.x = -0.09;
+  bodyPivot.add(antenna);
+
+  const iffBar = mk(geos.visorGeo, teamAccentMat, false);
+  iffBar.scale.set(0.76, 0.44, 0.32);
+  iffBar.position.set(0, 0.68, -0.475);
+  bodyPivot.add(iffBar);
+
+  // Class-Unique Torso / Pack Silhouette Details (BF2 Class Individuality!)
+  if (classSpec.helmetStyle === 'tactical') {
+    // Assault: 4x 40mm HE grenade rounds strapped across chest plate!
+    for (let i = 0; i < 4; i++) {
+      const rnd = mk(geos.heRoundGeo, mats.gunBrass, false);
+      rnd.position.set(-0.09 + i * 0.06, 0.75, 0.365);
+      rnd.rotation.x = -0.32;
+      bodyPivot.add(rnd);
+    }
+  } else if (classSpec.helmetStyle === 'medic') {
+    // Medic: Bold 3D Red Cross on white trauma pack + glowing emerald medical beacon!
+    const cv = mk(geos.crossVGeo, mats.medicRed, false);
+    cv.scale.set(1.4, 1.4, 1.0);
+    cv.position.set(0, 0.52, -0.472);
+    const ch = mk(geos.crossHGeo, mats.medicRed, false);
+    ch.scale.set(1.4, 1.4, 1.0);
+    ch.position.set(0, 0.52, -0.472);
+    const medBeacon = mk(geos.visorGeo, mats.nvgGlow, false);
+    medBeacon.scale.set(0.55, 0.3, 0.25);
+    medBeacon.position.set(0, 0.78, -0.475);
+    bodyPivot.add(cv, ch, medBeacon);
+  } else if (classSpec.helmetStyle === 'heavy') {
+    // Support: Heavy armored shoulder pauldrons + draped golden brass ammo belt over pack!
+    for (const side of [-1, 1]) {
+      const pad = mk(geos.shoulderPadGeo, helmetMat, false);
+      pad.position.set(side * 0.385, 0.8, 0.02);
+      bodyPivot.add(pad);
+    }
+    const beltStrap = mk(geos.wBeltGeo, mats.gunBrass, false);
+    beltStrap.scale.set(2.4, 1.1, 1.1);
+    beltStrap.position.set(0, 0.54, -0.475);
+    beltStrap.rotation.z = 0.38;
+    bodyPivot.add(beltStrap);
+  } else if (classSpec.helmetStyle === 'recon') {
+    // Recon: Draped camo sniper cape/mantle + twin sensor antenna!
+    const cloak = mk(geos.reconCloakGeo, mats.reconCamo, false);
+    cloak.position.set(0, 0.73, -0.02);
+    const ant2 = mk(geos.antennaGeo, mats.visorBlue, false);
+    ant2.scale.set(0.85, 0.78, 0.85);
+    ant2.position.set(0.14, 0.98, -0.44);
+    ant2.rotation.x = -0.14;
+    bodyPivot.add(cloak, ant2);
+  }
+
+  // --- ICONIC TEARDROP TUX HEAD, CLOSE-SET OVAL EYES & PILLOWY SMILING BEAK ---
+  const headGroup = new THREE.Group();
+  headGroup.position.set(0, 1.0, 0.015);
+  bodyPivot.add(headGroup);
+
+  headGroup.add(mk(geos.headGeo, mats.featherBlack));
+
+  const irisMat = isBlue ? mats.eyeIrisBlue : mats.eyeIrisRed;
+  for (const side of [-1, 1]) {
+    // Subtle dark eye-socket rim seated cleanly on the front face of the teardrop head dome
+    const socket = mk(geos.eyeSocketGeo, mats.eyeSocket, false);
+    socket.position.set(side * 0.07, 0.246, 0.236);
+    socket.rotation.y = side * 0.22;
+
+    // Large vertical oval white Tux eyes set close together just like the reference image!
+    const ew = mk(geos.eyeWhiteGeo, mats.eyeWhite, false);
+    ew.position.set(side * 0.069, 0.246, 0.246);
+    ew.rotation.y = side * 0.2;
+
+    // Deep glossy dark iris + large oval pupil looking slightly inward/forward
+    const ei = mk(geos.eyeIrisGeo, irisMat, false);
+    ei.position.set(side * 0.062, 0.237, 0.265);
+    ei.rotation.y = side * 0.16;
+
+    const ep = mk(geos.eyePupilGeo, mats.eyePupil, false);
+    ep.position.set(side * 0.061, 0.236, 0.27);
+    ep.rotation.y = side * 0.14;
+
+    // Dual crisp specular catchlights for lifelike 3D render look
+    const eg1 = mk(geos.eyeGlintGeo, mats.eyeGlint, false);
+    eg1.position.set(side * 0.052 - 0.01, 0.264, 0.287);
+    const eg2 = mk(geos.eyeGlintSmallGeo, mats.eyeGlint, false);
+    eg2.position.set(side * 0.072, 0.217, 0.285);
+
+    // Subtle contoured brow ridge above eye
+    const brow = mk(geos.browGeo, mats.featherBlack, false);
+    brow.position.set(side * 0.074, 0.324, 0.234);
+    brow.rotation.z = side * 0.16;
+    brow.rotation.y = side * 0.22;
+
+    headGroup.add(socket, ew, ei, ep, eg1, eg2, brow);
+  }
+
+  // Pillowy smiling golden-orange Tux beak + subtle nostrils on upper bridge!
+  const beakTop = mk(geos.beakUpperGeo, mats.beakOrange, false);
+  beakTop.position.set(0, 0.15, 0.268);
+  const beakBot = mk(geos.beakLowerGeo, mats.beakLowerOrange, false);
+  beakBot.position.set(0, 0.128, 0.26);
+  headGroup.add(beakTop, beakBot);
+
+  for (const side of [-1, 1]) {
+    const nostril = mk(geos.nostrilGeo, mats.beakNostril, false);
+    nostril.position.set(side * 0.028, 0.191, 0.322);
+    headGroup.add(nostril);
+  }
+
+  // Class-specific Headgear seated cleanly on Tux's teardrop head dome
+  if (classSpec.helmetStyle === 'tactical' || classSpec.helmetStyle === 'heavy') {
+    const dome = mk(geos.helmetDomeGeo, helmetMat);
+    dome.position.set(0, 0.27, -0.01);
+    const brim = mk(geos.helmetBrimGeo, helmetMat, false);
+    brim.position.set(0, 0.285, -0.01);
+    const visor = mk(geos.visorGeo, teamAccentMat, false);
+    visor.position.set(0, 0.352, 0.195);
+    headGroup.add(dome, brim, visor);
+
+    for (const side of [-1, 1]) {
+      const rail = mk(geos.helmetRailGeo, mats.gearDark, false);
+      rail.position.set(side * 0.258, 0.305, 0.0);
+      headGroup.add(rail);
+    }
+
+    if (classSpec.helmetStyle === 'tactical') {
+      const mount = mk(geos.nvgMountGeo, mats.gearDark, false);
+      mount.position.set(0, 0.455, 0.175);
+      headGroup.add(mount);
+      for (const side of [-1, 1]) {
+        const tube = mk(geos.nvgTubeGeo, mats.gearMid, false);
+        tube.position.set(side * 0.045, 0.482, 0.215);
+        tube.rotation.x = -0.35;
+        const lens = mk(geos.eyeGlintGeo, mats.nvgGlow, false);
+        lens.position.set(side * 0.045, 0.497, 0.262);
+        headGroup.add(tube, lens);
+      }
+    } else {
+      // Heavy Support ballistic tinted face-shield visor
+      const shield = mk(geos.heavyVisorGeo, mats.visorGlass, false);
+      shield.position.set(0, 0.245, 0.02);
+      headGroup.add(shield);
+    }
+  } else if (classSpec.helmetStyle === 'medic') {
+    // Classic BF2 Medic Helmet: Team dome + crisp white medic band + bold 3D Red Cross on front!
+    const dome = mk(geos.helmetDomeGeo, helmetMat);
+    dome.position.set(0, 0.27, -0.01);
+    const band = mk(geos.medicBandGeo, mats.medicWhite, false);
+    band.position.set(0, 0.312, -0.01);
+    const crossV = mk(geos.crossVGeo, mats.medicRed, false);
+    crossV.position.set(0, 0.355, 0.258);
+    const crossH = mk(geos.crossHGeo, mats.medicRed, false);
+    crossH.position.set(0, 0.355, 0.258);
+    headGroup.add(dome, band, crossV, crossH);
+  } else if (classSpec.helmetStyle === 'cap') {
+    const dome = mk(geos.helmetDomeGeo, helmetMat);
+    dome.scale.set(0.92, 0.8, 0.94);
+    dome.position.set(0, 0.295, -0.01);
+    const capPeak = mk(geos.capBrimGeo, helmetMat, false);
+    capPeak.position.set(0, 0.335, 0.23);
+    // Engineer amber welding/ballistic goggles strapped across cap front!
+    for (const side of [-1, 1]) {
+      const gog = mk(geos.goggleLensGeo, mats.goggleAmber, false);
+      gog.position.set(side * 0.072, 0.382, 0.215);
+      gog.rotation.y = side * 0.22;
+      headGroup.add(gog);
+    }
+    const lEar = mk(geos.earcupGeo, teamAccentMat, false);
+    lEar.position.set(-0.242, 0.24, 0.0);
+    const rEar = mk(geos.earcupGeo, teamAccentMat, false);
+    rEar.position.set(0.242, 0.24, 0.0);
+    const mic = mk(geos.micArmGeo, mats.gearDark, false);
+    mic.position.set(-0.195, 0.175, 0.12);
+    mic.rotation.y = 0.54;
+    headGroup.add(dome, capPeak, lEar, rEar, mic);
+  } else {
+    const hood = mk(geos.reconHoodGeo, helmetMat);
+    hood.position.set(0, 0.44, -0.015);
+    const monocle = mk(geos.monocleGeo, teamAccentMat, false);
+    monocle.position.set(0.075, 0.245, 0.265);
+    const band = mk(geos.visorGeo, teamAccentMat, false);
+    band.scale.set(0.82, 0.4, 0.38);
+    band.position.set(0, 0.355, 0.165);
+    headGroup.add(hood, monocle, band);
+  }
+
+  // --- ARTICULATED TWO-SEGMENT TUX FLIPPERS (Shoulder -> Forearm -> Tactical Glove & Thumb) ---
+  const buildFlipper = (side: -1 | 1) => {
+    const shoulder = new THREE.Group();
+    shoulder.position.set(side * 0.34, 0.78, 0.04);
+    shoulder.add(mk(geos.upperFlipperGeo, mats.featherBlack));
+
+    if (classSpec.helmetStyle === 'medic') {
+      const armBand = mk(geos.medicArmbandGeo, mats.medicWhite, false);
+      armBand.position.set(0, -0.1, 0.01);
+      const stripe = mk(geos.medicArmbandGeo, mats.medicRed, false);
+      stripe.scale.set(1.04, 0.42, 1.04);
+      stripe.position.set(0, -0.1, 0.01);
+      shoulder.add(armBand, stripe);
+    }
+
+    const forearm = new THREE.Group();
+    forearm.position.set(0, -0.21, 0.02);
+    forearm.add(mk(geos.lowerFlipperGeo, mats.featherBlack));
+
+    // Tactical wrist cuff with team IFF accent + armored operator glove + thumb
+    const cuff = mk(geos.gloveCuffGeo, teamAccentMat, false);
+    cuff.position.set(0, -0.145, 0.015);
+    const palm = mk(geos.glovePalmGeo, mats.gloveMat, false);
+    palm.position.set(0, -0.205, 0.022);
+    const thumb = mk(geos.gloveThumbGeo, mats.gloveMat, false);
+    thumb.position.set(-side * 0.036, -0.21, 0.056);
+    thumb.rotation.set(0.5, 0, side * 0.4);
+    forearm.add(cuff, palm, thumb);
+
+    shoulder.add(forearm);
+    bodyPivot.add(shoulder);
+    return { shoulder, forearm };
+  };
+
+  const leftArm = buildFlipper(-1);
+  const rightArm = buildFlipper(1);
+  const leftFlipper = leftArm.shoulder;
+  const leftForearm = leftArm.forearm;
+  const rightFlipper = rightArm.shoulder;
+  const rightForearm = rightArm.forearm;
+
+  // --- THIRD-PERSON AUTHENTIC 3D WEAPON ---
+  const weaponPivot = new THREE.Group();
+  const isPistol = weaponId === 'p99_tux' || weaponId === 'deagle_rm';
+  const isLmg = weaponId === 'm249_krnl' || weaponId === 'pkm_sys';
+  const weaponBaseX = isPistol ? 0.08 : 0.09;
+  const weaponBaseY = isLmg ? 0.56 : 0.6;
+  const weaponBaseZ = isPistol ? 0.36 : 0.32;
+  weaponPivot.position.set(weaponBaseX, weaponBaseY, weaponBaseZ);
+  bodyPivot.add(weaponPivot);
+
+  const muzzleZ = buildThirdPersonWeapon(weaponPivot, weaponId, cache, false);
+
+  const muzzleFlash = new THREE.Sprite(cache.muzzleSpriteMat);
+  muzzleFlash.position.set(0, 0.02, muzzleZ);
+  muzzleFlash.scale.set(0.55, 0.55, 0.55);
+  muzzleFlash.visible = false;
+  weaponPivot.add(muzzleFlash);
+
+  // --- SCULPTED THREE-TOED WEBBED GOLDEN-ORANGE TUX FEET ---
+  const buildFoot = (xPos: number, yawOut: number) => {
+    const foot = new THREE.Group();
+    foot.position.set(xPos, 0.0, 0.04);
+    const pad = mk(geos.webbedFootGeo, mats.footOrange, false);
+    pad.rotation.y = yawOut;
+    const ankle = mk(geos.footAnkleGeo, mats.featherBlack, false);
+    const strap = mk(geos.ankleStrapGeo, mats.gearDark, false);
+    foot.add(pad, ankle, strap);
+    root.add(foot);
+    return foot;
+  };
+
+  const leftFoot = buildFoot(-0.175, 0.22);
+  const rightFoot = buildFoot(0.175, -0.22);
+
+  // Weapon-tailored base arm poses: positive Z on left & negative Z on right swing flippers INWARD toward the weapon!
+  const leftBaseShoulderX = isPistol ? -0.92 : -0.82;
+  const leftBaseShoulderZ = isPistol ? 0.52 : 0.46;
+  const leftBaseElbowX = isPistol ? -0.58 : -0.62;
+  const leftBaseElbowZ = isPistol ? 0.42 : 0.38;
+
+  const rightBaseShoulderX = isPistol ? -0.96 : -0.88;
+  const rightBaseShoulderZ = isPistol ? -0.46 : -0.42;
+  const rightBaseElbowX = isPistol ? -0.54 : -0.56;
+  const rightBaseElbowZ = isPistol ? -0.26 : -0.22;
+
+  const rig: TuxSoldierRig = {
+    root,
+    bodyPivot,
+    headGroup,
+    leftFoot,
+    rightFoot,
+    leftFlipper,
+    rightFlipper,
+    leftForearm,
+    rightForearm,
+    weaponPivot,
+    muzzleFlash,
+    muzzleWorldPos: new THREE.Vector3(),
+    muzzleTimer: 0,
+    walkCycle: Math.random() * Math.PI * 2,
+    idlePhase: Math.random() * Math.PI * 2,
+    reloadPhase: 0,
+    recoilKick: 0,
+    flinchTimer: 0,
+    flinchSide: 1,
+    deathProgress: 0,
+    deathRollDir: (Math.random() - 0.5) * 0.85,
+    deathFallSign: Math.random() > 0.3 ? -1 : 1,
+    triggerMuzzleFlash() {
+      this.muzzleTimer = 0.055;
+      this.recoilKick = 1.0;
+      this.muzzleFlash.visible = true;
+      const sx = (0.48 + Math.random() * 0.28) * (Math.random() > 0.5 ? 1 : -1);
+      const sy = (0.48 + Math.random() * 0.28) * (Math.random() > 0.5 ? 1 : -1);
+      this.muzzleFlash.scale.set(sx, sy, 1);
+    },
+    triggerFlinch() {
+      this.flinchTimer = 0.16;
+      this.flinchSide = Math.random() > 0.5 ? 1 : -1;
+    },
+    setCastShadow(enabled: boolean) {
+      for (let i = 0; i < shadowMeshes.length; i++) {
+        shadowMeshes[i].castShadow = enabled;
+      }
+    },
+    getWorldMuzzlePos(out: THREE.Vector3) {
+      this.muzzleFlash.getWorldPosition(out);
+      return out;
+    },
+    setPose(dt, moveSpeed, crouching, aimPitch, alive, lodFar, reloading = false) {
+      if (this.muzzleTimer > 0) {
+        this.muzzleTimer -= dt;
+        if (this.muzzleTimer <= 0) {
+          this.muzzleFlash.visible = false;
+        }
+      }
+
+      if (!alive) {
+        this.deathProgress = Math.min(1, this.deathProgress + dt * 3.6);
+        const fall = this.deathProgress * this.deathProgress;
+        this.bodyPivot.rotation.x = this.deathFallSign * fall * (Math.PI * 0.48);
+        this.bodyPivot.rotation.z = this.deathRollDir * fall;
+        this.bodyPivot.position.y = 0.17 - fall * 0.07;
+        this.leftFlipper.rotation.set(-0.35 * (1 - fall), 0, -0.35 - fall * 0.78);
+        this.rightFlipper.rotation.set(-0.35 * (1 - fall), 0, 0.35 + fall * 0.78);
+        this.leftForearm.rotation.set(-0.2, 0, 0);
+        this.rightForearm.rotation.set(-0.2, 0, 0);
+        this.muzzleFlash.visible = false;
+        return;
+      }
+
+      this.deathProgress = 0;
+      this.recoilKick *= Math.exp(-dt * 16);
+      this.idlePhase += dt * 2.15;
+
+      let flinch = 0;
+      if (this.flinchTimer > 0) {
+        this.flinchTimer = Math.max(0, this.flinchTimer - dt);
+        flinch = (this.flinchTimer / 0.16) * 0.24;
+      }
+
+      const crouchY = crouching ? 0.02 : 0.17;
+      const targetScaleY = crouching ? 0.78 : 1.0;
+      this.bodyPivot.scale.y += (targetScaleY - this.bodyPivot.scale.y) * Math.min(1, dt * 14);
+
+      let walkSwing = 0;
+      if (moveSpeed > 0.35 && !lodFar) {
+        this.walkCycle += dt * (4.5 + moveSpeed * 1.18);
+        const s = Math.sin(this.walkCycle);
+        const c = Math.cos(this.walkCycle);
+        walkSwing = s;
+        this.leftFoot.rotation.x = s * 0.55;
+        this.rightFoot.rotation.x = -s * 0.55;
+        this.leftFoot.position.y = Math.max(0, c) * 0.072;
+        this.rightFoot.position.y = Math.max(0, -c) * 0.072;
+        // Authentic energetic Tux tactical waddle + gentle hip counter-twist
+        this.bodyPivot.rotation.z = s * 0.088 + flinch * 0.45 * this.flinchSide;
+        this.bodyPivot.rotation.y = c * 0.055;
+        this.bodyPivot.position.y = crouchY + Math.abs(s) * 0.048;
+        this.headGroup.rotation.y *= 0.85;
+      } else {
+        this.leftFoot.rotation.x *= 0.82;
+        this.rightFoot.rotation.x *= 0.82;
+        this.leftFoot.position.y = 0;
+        this.rightFoot.position.y = 0;
+        const breath = Math.sin(this.idlePhase);
+        this.bodyPivot.rotation.z = flinch * 0.45 * this.flinchSide;
+        this.bodyPivot.rotation.y *= 0.85;
+        this.bodyPivot.position.y = crouchY + breath * 0.012;
+        if (!lodFar) {
+          this.headGroup.rotation.y = Math.sin(this.idlePhase * 0.45) * 0.17;
+        }
+      }
+
+      const sprintLean = moveSpeed > 4.2 ? 0.12 : 0.03;
+      const targetBodyLean = (crouching ? 0.18 : sprintLean) - flinch - this.recoilKick * 0.06;
+      this.bodyPivot.rotation.x += (targetBodyLean - this.bodyPivot.rotation.x) * Math.min(1, dt * 14);
+
+      const clampedPitch = Math.max(-0.55, Math.min(0.55, aimPitch));
+      this.headGroup.rotation.x = -clampedPitch * 0.65 - flinch * 0.8;
+
+      // Articulated Two-Segment Flipper + Weapon Animations
+      if (reloading && !lodFar) {
+        this.reloadPhase = (this.reloadPhase + dt * 0.68) % 1;
+        const rp = this.reloadPhase;
+        const dip = 0.36 + Math.sin(rp * Math.PI) * 0.18;
+        this.weaponPivot.rotation.set(dip, 0.32, 0.42);
+        this.weaponPivot.position.set(weaponBaseX - 0.02, weaponBaseY - 0.05, weaponBaseZ - 0.03);
+
+        // Multi-stage 3rd-person reload arm motion: reach waist pouch -> seat mag -> rack bolt!
+        if (rp < 0.42) {
+          const t = Math.sin((rp / 0.42) * Math.PI);
+          this.leftFlipper.rotation.set(-0.32 - t * 0.3, 0, 0.16 + t * 0.18);
+          this.leftForearm.rotation.set(-0.75 * t, 0, 0.28);
+        } else if (rp < 0.78) {
+          const t = (rp - 0.42) / 0.36;
+          this.leftFlipper.rotation.set(-0.68 - Math.sin(t * Math.PI) * 0.28, 0, 0.48);
+          this.leftForearm.rotation.set(-0.72, 0, 0.46);
+        } else {
+          const rack = Math.sin(((rp - 0.78) / 0.22) * Math.PI);
+          this.leftFlipper.rotation.set(-0.98 - rack * 0.18, 0, 0.52);
+          this.leftForearm.rotation.set(-0.52 - rack * 0.32, 0, 0.44);
+        }
+        this.rightFlipper.rotation.set(rightBaseShoulderX + 0.14, 0, rightBaseShoulderZ - 0.05);
+        this.rightForearm.rotation.set(rightBaseElbowX - 0.12, 0, rightBaseElbowZ);
+      } else {
+        this.reloadPhase = 0;
+        const aimCarry = -clampedPitch * 0.72;
+        const rec = this.recoilKick;
+        const sway = walkSwing * 0.055;
+
+        this.weaponPivot.rotation.set(-clampedPitch - rec * 0.18, 0, sway * 0.4);
+        this.weaponPivot.position.set(weaponBaseX, weaponBaseY, weaponBaseZ - rec * 0.075);
+
+        this.leftFlipper.rotation.set(leftBaseShoulderX + aimCarry - rec * 0.14 + sway, 0, leftBaseShoulderZ);
+        this.leftForearm.rotation.set(leftBaseElbowX - rec * 0.18, 0, leftBaseElbowZ);
+
+        this.rightFlipper.rotation.set(rightBaseShoulderX + aimCarry - rec * 0.16 - sway * 0.6, 0, rightBaseShoulderZ);
+        this.rightForearm.rotation.set(rightBaseElbowX - rec * 0.22, 0, rightBaseElbowZ);
+      }
+    },
+  };
+
+  return rig;
+}
+
+export type TuxHitZone = 'head' | 'chest' | 'belly' | 'limb';
+
+export interface SoldierHitResult {
+  hit: boolean;
+  headshot: boolean;
+  zone: TuxHitZone;
+  damageMult: number;
+  distance: number;
+  point: THREE.Vector3;
+}
+
+function intersectRayEllipsoid(
+  ox: number,
+  oy: number,
+  oz: number,
+  dx: number,
+  dy: number,
+  dz: number,
+  cx: number,
+  cy: number,
+  cz: number,
+  rx: number,
+  ry: number,
+  rz: number
+): number {
+  const px = (ox - cx) / rx;
+  const py = (oy - cy) / ry;
+  const pz = (oz - cz) / rz;
+  const vx = dx / rx;
+  const vy = dy / ry;
+  const vz = dz / rz;
+  const a = vx * vx + vy * vy + vz * vz;
+  const b = 2 * (px * vx + py * vy + pz * vz);
+  const c = px * px + py * py + pz * pz - 1;
+  const disc = b * b - 4 * a * c;
+  if (disc < 0) return -1;
+  const sqrtD = Math.sqrt(disc);
+  const t1 = (-b - sqrtD) / (2 * a);
+  if (t1 >= 0.05) return t1;
+  const t2 = (-b + sqrtD) / (2 * a);
+  return t2 >= 0.05 ? t2 : -1;
+}
+
+/**
+ * Multi-zone sculpted Tux anatomical hitbox check:
+ * conforms to Tux's pear-shaped silhouette (head dome + beak, tapered chest, plump belly, flippers & webbed feet)
+ * with yaw alignment and realistic crouch compression!
+ */
+export function raycastTuxHitbox(
+  rayOrigin: THREE.Vector3,
+  rayDir: THREE.Vector3,
+  soldierFeetPos: THREE.Vector3,
+  crouching: boolean,
+  maxDist: number,
+  facingYaw = 0
+): SoldierHitResult | null {
+  // Fast bounding-sphere broadphase reject (center ~0.86m up, radius 1.05m)
+  const bx = rayOrigin.x - soldierFeetPos.x;
+  const by = rayOrigin.y - (soldierFeetPos.y + 0.86);
+  const bz = rayOrigin.z - soldierFeetPos.z;
+  const proj = bx * rayDir.x + by * rayDir.y + bz * rayDir.z;
+  const cBroad = bx * bx + by * by + bz * bz - 1.15;
+  if (cBroad > 0 && proj > 0) return null;
+  if (proj * proj - cBroad < 0) return null;
+
+  // Transform ray into Tux-local coordinates (centered at feet, facing +Z)
+  const rx = rayOrigin.x - soldierFeetPos.x;
+  const ry = rayOrigin.y - soldierFeetPos.y;
+  const rz = rayOrigin.z - soldierFeetPos.z;
+  const cosY = Math.cos(-facingYaw);
+  const sinY = Math.sin(-facingYaw);
+
+  const lox = rx * cosY + rz * sinY;
+  const loy = ry;
+  const loz = -rx * sinY + rz * cosY;
+
+  const ldx = rayDir.x * cosY + rayDir.z * sinY;
+  const ldy = rayDir.y;
+  const ldz = -rayDir.x * sinY + rayDir.z * cosY;
+
+  const bodyY = crouching ? 0.02 : 0.17;
+  const sy = crouching ? 0.78 : 1.0;
+
+  const best: { t: number; zone: TuxHitZone; mult: number; found: boolean } = {
+    t: maxDist,
+    zone: 'chest',
+    mult: 1.0,
+    found: false,
+  };
+
+  const testZone = (
+    cx: number,
+    cy: number,
+    cz: number,
+    ex: number,
+    ey: number,
+    ez: number,
+    zone: TuxHitZone,
+    mult: number,
+    headGrace = 0
+  ) => {
+    const t = intersectRayEllipsoid(lox, loy, loz, ldx, ldy, ldz, cx, cy, cz, ex, ey, ez);
+    if (t >= 0.05 && t < best.t + headGrace) {
+      if (t < best.t || (zone === 'head' && t - best.t < headGrace)) {
+        best.t = t;
+        best.zone = zone;
+        best.mult = mult;
+        best.found = true;
+      }
+    }
+  };
+
+  // 1. Head dome & smiling beak (full headshot multiplier!)
+  testZone(0, bodyY + 1.23 * sy, 0.015, 0.255, 0.255 * sy, 0.268, 'head', 1.0, 0.03);
+  testZone(0, bodyY + 1.145 * sy, 0.285, 0.115, 0.075 * sy, 0.115, 'head', 1.0, 0.03);
+
+  // 2. Tapered upper chest / plate carrier (1.0x full body damage — no phantom air beside neck!)
+  testZone(0, bodyY + 0.86 * sy, 0, 0.345, 0.265 * sy, 0.345, 'chest', 1.0);
+
+  // 3. Plump lower Tux teardrop belly (0.92x damage)
+  testZone(0, bodyY + 0.44 * sy, 0, 0.43, 0.34 * sy, 0.43, 'belly', 0.92);
+
+  // 4. Articulated Flippers & Webbed Feet (0.72x limb damage)
+  testZone(-0.34, bodyY + 0.64 * sy, 0.14, 0.11, 0.21 * sy, 0.17, 'limb', 0.72);
+  testZone(0.34, bodyY + 0.64 * sy, 0.14, 0.11, 0.21 * sy, 0.17, 'limb', 0.72);
+  testZone(-0.175, 0.09, 0.08, 0.135, 0.1, 0.18, 'limb', 0.72);
+  testZone(0.175, 0.09, 0.08, 0.135, 0.1, 0.18, 'limb', 0.72);
+
+  if (!best.found) return null;
+  return {
+    hit: true,
+    headshot: best.zone === 'head',
+    zone: best.zone,
+    damageMult: best.mult,
+    distance: best.t,
+    point: new THREE.Vector3(
+      rayOrigin.x + rayDir.x * best.t,
+      rayOrigin.y + rayDir.y * best.t,
+      rayOrigin.z + rayDir.z * best.t
+    ),
+  };
+}

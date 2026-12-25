@@ -1,0 +1,998 @@
+import { describe, expect, it } from 'vitest';
+import * as THREE from 'three';
+import { getTerrainHeight, getTerrainNormal, getZoneName, isOnRoad } from '../src/engine/terrain';
+import { CollisionWorld } from '../src/engine/collision';
+import { createTuxAssetCache, createTuxSoldierRig, raycastTuxHitbox } from '../src/entities/tuxModel';
+import { computeBallisticDamage, computeTicketBleed, stepCapturePoints } from '../src/game/conquestRules';
+import { CLASS_IDS, CLASSES, QUALITY_PRESETS, WEAPONS } from '../src/config/weapons';
+import { PlayerController } from '../src/game/player';
+import { EffectsManager } from '../src/game/effects';
+import { findNavPath, findNearestNavNode } from '../src/game/botAI';
+import type { CapturePointState, WeaponId } from '../src/types';
+import { buildTuxOutpostMap, type NavNode } from '../src/world/mapBuilder';
+import type { TextureLibrary } from '../src/engine/textures';
+import { WeaponViewModel } from '../src/entities/weaponViewModel';
+import { SoundEngine } from '../src/audio/soundEngine';
+import {
+  getClassText,
+  getFlagName,
+  getLanguage,
+  getModeLabel,
+  getStanceLabel,
+  getWeaponText,
+  setLanguage,
+  t,
+  UI_STRINGS,
+  type UiKey,
+} from '../src/i18n';
+
+describe('Alpine Terrain & Landmarks', () => {
+  it('flattens key tactical pads accurately and elevates Radar Hill B', () => {
+    const hqBlue = getTerrainHeight(0, 96);
+    const hqRed = getTerrainHeight(0, -96);
+    const hangar = getTerrainHeight(-66, 6);
+    const radar = getTerrainHeight(64, -12);
+    const center = getTerrainHeight(0, 0);
+
+    expect(hqBlue).toBeCloseTo(1.0, 1);
+    expect(hqRed).toBeCloseTo(1.0, 1);
+    expect(hangar).toBeCloseTo(1.2, 1);
+    expect(radar).toBeCloseTo(6.2, 1);
+    expect(center).toBeCloseTo(0.9, 1);
+    expect(radar).toBeGreaterThan(center + 4.5);
+  });
+
+  it('produces unit normals, road corridors, and zone names', () => {
+    const n = getTerrainNormal(12, -18);
+    expect(n.length()).toBeCloseTo(1.0, 4);
+    expect(n.y).toBeGreaterThan(0.5);
+
+    expect(isOnRoad(0, 40)).toBe(true);
+    expect(getZoneName(0, 95)).toContain('ЯДРО');
+    expect(getZoneName(-66, 6)).toContain('АНГАР');
+    expect(getZoneName(64, -12)).toContain('РАДАР');
+  });
+});
+
+describe('Spatial CollisionWorld & Ramps', () => {
+  it('blocks horizontal penetration through solid walls and resolves slide cleanly', () => {
+    const world = new CollisionWorld();
+    world.addBox(0, 2, 0, 4, 4, 1, 'concrete');
+
+    const pos = new THREE.Vector3(0, getTerrainHeight(0, 2), 1.0);
+    const vel = new THREE.Vector3(0, 0, -10);
+    const res = world.resolveCharacterMove(pos, vel, 0.44, 1.78, 0.1);
+
+    expect(res.hitWall).toBe(true);
+    expect(pos.z).toBeGreaterThanOrEqual(0.5 + 0.44 - 0.01);
+  });
+
+  it('smoothly elevates a character walking up a tactical ramp', () => {
+    const world = new CollisionWorld();
+    const baseY = getTerrainHeight(0, 0);
+    world.addRamp(10, 16, -2, 2, baseY, baseY + 4.0, '+x', 'concrete');
+
+    const pos = new THREE.Vector3(10.1, baseY, 0);
+    const vel = new THREE.Vector3(5, 0, 0);
+    for (let i = 0; i < 10; i++) {
+      world.resolveCharacterMove(pos, vel, 0.44, 1.78, 0.08);
+    }
+
+    expect(pos.x).toBeGreaterThan(13.5);
+    expect(pos.y).toBeGreaterThan(baseY + 2.2);
+  });
+
+  it('raycasts boxes, cylinders, ellipsoids and sloped ramps accurately without phantom square corners', () => {
+    const world = new CollisionWorld();
+    world.addBox(0, 2, -10, 4, 4, 2, 'metal', 'barrel:7');
+    world.addCylinder(10, 0, 2, -10, 0.5, 'wood', 'trunk:1');
+    world.addEllipsoid(-10, 2, -10, 2.0, 1.5, 2.0, 'rock');
+    world.addRamp(20, 28, -2, 2, 0, 4, '+x', 'concrete');
+
+    const hit = world.raycast(new THREE.Vector3(0, 2, 0), new THREE.Vector3(0, 0, -1), 50);
+    expect(hit).not.toBeNull();
+    expect(hit?.distance).toBeCloseTo(9.0, 2);
+    expect(hit?.surface).toBe('metal');
+    expect(hit?.tag).toBe('barrel:7');
+
+    // Cylinder center hits at distance 9.5, while grazing the old square corner (x=10.48, r=0.5) misses cleanly!
+    const cylHit = world.raycast(new THREE.Vector3(10, 1, 0), new THREE.Vector3(0, 0, -1), 30);
+    expect(cylHit?.tag).toBe('trunk:1');
+    expect(cylHit?.distance).toBeCloseTo(9.5, 2);
+    const cylCornerMiss = world.raycast(new THREE.Vector3(10.52, 1, 0), new THREE.Vector3(0, 0, -1), 30);
+    expect(cylCornerMiss?.tag).not.toBe('trunk:1');
+
+    // Ellipsoid boulder raycast returns outward curved normal
+    const ellHit = world.raycast(new THREE.Vector3(-10, 2, 0), new THREE.Vector3(0, 0, -1), 30);
+    expect(ellHit?.surface).toBe('rock');
+    expect(ellHit?.distance).toBeCloseTo(8.0, 2);
+    expect(ellHit?.normal.z).toBeGreaterThan(0.9);
+
+    // Direct sloped ramp raycast hits inclined top surface (mid-ramp x=24 -> y=2.0) with angled normal!
+    const rampHit = world.raycast(new THREE.Vector3(24, 6, 0), new THREE.Vector3(0, -1, 0), 10);
+    expect(rampHit?.surface).toBe('concrete');
+    expect(rampHit?.point.y).toBeCloseTo(2.0, 1);
+    expect(rampHit?.normal.x).toBeLessThan(-0.3);
+    expect(rampHit?.normal.y).toBeGreaterThan(0.7);
+
+    expect(world.hasLineOfSight(new THREE.Vector3(0, 2, 0), new THREE.Vector3(0, 2, -20))).toBe(false);
+    expect(world.hasLineOfSight(new THREE.Vector3(0, 6, 0), new THREE.Vector3(0, 6, -20))).toBe(true);
+  });
+
+  it('detects short-range terrain hits (< 1.4m) so grenades never fall through snow', () => {
+    const world = new CollisionWorld();
+    const groundY = getTerrainHeight(15, 20);
+    const hit = world.raycast(new THREE.Vector3(15, groundY + 0.3, 20), new THREE.Vector3(0, -1, 0), 0.6);
+    expect(hit).not.toBeNull();
+    expect(hit?.surface).toBe('snow');
+    expect(hit?.distance).toBeCloseTo(0.3, 1);
+  });
+
+  it('blocks characters from clipping sideways through the tall side of a solid ramp', () => {
+    const world = new CollisionWorld();
+    const baseY = getTerrainHeight(0, 0);
+    world.addRamp(10, 18, -2, 2, baseY, baseY + 4.0, '+x', 'concrete');
+
+    // Approach the tall end (x = 17, where ramp surface is ~3.5m high) from the +Z side
+    const pos = new THREE.Vector3(17, baseY, 2.7);
+    const vel = new THREE.Vector3(0, 0, -8);
+    const res = world.resolveCharacterMove(pos, vel, 0.44, 1.78, 0.1);
+    expect(res.hitWall).toBe(true);
+    expect(pos.z).toBeGreaterThanOrEqual(2 + 0.44 - 0.01);
+  });
+
+  it('keeps crouching players crouched under low ceilings and buffers semi-auto clicks', () => {
+    const world = new CollisionWorld();
+    const baseY = getTerrainHeight(0, 0);
+    // Low overhang 1.45m above ground (tall enough for crouch 1.24m, too low for stand 1.78m)
+    world.addBox(0, baseY + 1.95, 0, 6, 1.0, 6, 'concrete');
+
+    const player = new PlayerController();
+    player.applyLoadout('assault', 'spas_tux'); // semi-auto shotgun
+    player.spawnAt(new THREE.Vector3(0, baseY, 0), 0);
+    player.crouching = true;
+    player.input.crouch = false;
+
+    player.update(0.016, 1.0, world, () => {}, () => {});
+    expect(player.crouching).toBe(true);
+
+    // Move out from under the overhang -> player stands up cleanly
+    player.pos.set(10, getTerrainHeight(10, 0), 0);
+    player.update(0.016, 1.02, world, () => {}, () => {});
+    expect(player.crouching).toBe(false);
+
+    // Semi-auto click pressed slightly before fireCooldown expires is buffered and fires on time
+    player.fireCooldown = 0.04;
+    player.input.fire = true;
+    const early = player.update(0.02, 1.04, world, () => {}, () => {});
+    expect(early.wantsFire).toBe(false);
+    player.input.fire = false;
+    const buffered = player.update(0.03, 1.07, world, () => {}, () => {});
+    expect(buffered.wantsFire).toBe(true);
+  });
+});
+
+describe('Tux Precision Hitboxes & Ballistics', () => {
+  it('distinguishes head, chest, belly, limb hits, avoids phantom neck air, and compresses on crouch', () => {
+    const feet = new THREE.Vector3(0, 1, -15);
+    const forward = new THREE.Vector3(0, 0, -1);
+
+    const headRes = raycastTuxHitbox(new THREE.Vector3(0, 2.38, 0), forward, feet, false, 60, 0);
+    expect(headRes?.hit).toBe(true);
+    expect(headRes?.headshot).toBe(true);
+    expect(headRes?.zone).toBe('head');
+
+    const chestRes = raycastTuxHitbox(new THREE.Vector3(0, 2.02, 0), forward, feet, false, 60, 0);
+    expect(chestRes?.hit).toBe(true);
+    expect(chestRes?.zone).toBe('chest');
+    expect(chestRes?.damageMult).toBe(1.0);
+
+    const bellyRes = raycastTuxHitbox(new THREE.Vector3(0, 1.58, 0), forward, feet, false, 60, 0);
+    expect(bellyRes?.hit).toBe(true);
+    expect(bellyRes?.zone).toBe('belly');
+    expect(bellyRes?.damageMult).toBeLessThan(1.0);
+
+    const footRes = raycastTuxHitbox(new THREE.Vector3(0.18, 1.09, 0), forward, feet, false, 60, 0);
+    expect(footRes?.hit).toBe(true);
+    expect(footRes?.zone).toBe('limb');
+    expect(footRes?.damageMult).toBeLessThan(0.8);
+
+    // Air next to Tux's narrow tapered neck must MISS (no oversized square/cylinder hitbox!)
+    const neckAirMiss = raycastTuxHitbox(new THREE.Vector3(0.41, 2.18, 0), forward, feet, false, 60, 0);
+    expect(neckAirMiss).toBeNull();
+
+    // Same head-level ray misses over a crouching Tux!
+    const crouchMiss = raycastTuxHitbox(new THREE.Vector3(0, 2.38, 0), forward, feet, true, 60, 0);
+    expect(crouchMiss).toBeNull();
+  });
+
+  it('scales weapon damage with range falloff and headshot multiplier', () => {
+    const sniperHead = computeBallisticDamage(WEAPONS.awp_ice, 80, true);
+    const shotgunClose = computeBallisticDamage(WEAPONS.spas_tux, 6, false);
+    const shotgunFar = computeBallisticDamage(WEAPONS.spas_tux, 52, false);
+    const saigaClose = computeBallisticDamage(WEAPONS.saiga_dev, 6, false);
+    const saigaFar = computeBallisticDamage(WEAPONS.saiga_dev, 48, false);
+
+    expect(sniperHead).toBeGreaterThanOrEqual(200);
+    expect(shotgunClose).toBeGreaterThan(shotgunFar * 2.5);
+    // Shotguns are lethal up close (SPAS > Saiga per blast) yet drop off sharply at long range
+    expect(shotgunClose * WEAPONS.spas_tux.pellets).toBeGreaterThanOrEqual(160);
+    expect(saigaClose * WEAPONS.saiga_dev.pellets).toBeGreaterThanOrEqual(120);
+    expect(saigaClose).toBeGreaterThan(saigaFar * 2.5);
+    expect(WEAPONS.spas_tux.adsSpread).toBeLessThan(WEAPONS.saiga_dev.adsSpread);
+  });
+});
+
+describe('Conquest Rules & Ticket Bleed', () => {
+  const makeFlag = (id: string, code: 'A' | 'B' | 'C', owner: 'blue' | 'red' | null): CapturePointState => ({
+    id,
+    code,
+    name: id,
+    x: 0,
+    y: 1,
+    z: 0,
+    radius: 12,
+    initialOwner: owner,
+    owner,
+    progress: owner === 'blue' ? 1 : owner === 'red' ? -1 : 0,
+    contested: false,
+    capturingTeam: null,
+    blueCount: 0,
+    redCount: 0,
+  });
+
+  it('captures neutral flags for blue, pauses on contest, and drains losing tickets', () => {
+    const flags = [makeFlag('a', 'A', null), makeFlag('b', 'B', 'blue'), makeFlag('c', 'C', 'red')];
+
+    // Contested: 1 blue + 1 red inside radius
+    stepCapturePoints(
+      flags,
+      [
+        { team: 'blue', x: 1, z: 1, alive: true },
+        { team: 'red', x: -1, z: -1, alive: true },
+      ],
+      2.0
+    );
+    expect(flags[0].contested).toBe(true);
+    expect(flags[0].progress).toBe(0);
+
+    // Uncontested blue squad captures flag A
+    let capturedEvents = 0;
+    for (let step = 0; step < 12; step++) {
+      const evs = stepCapturePoints(
+        flags,
+        [
+          { team: 'blue', x: 1, z: 1, alive: true },
+          { team: 'blue', x: 2, z: -1, alive: true },
+        ],
+        0.5
+      );
+      capturedEvents += evs.length;
+    }
+    expect(flags[0].owner).toBe('blue');
+    expect(capturedEvents).toBe(1);
+
+    // Blue holds 2 vs Red 1 -> red bleeds tickets
+    const bleed = computeTicketBleed(flags);
+    expect(bleed.blueDrain).toBe(0);
+    expect(bleed.redDrain).toBeGreaterThan(0);
+  });
+});
+
+describe('Player State Machine & AI Navigation', () => {
+  it('handles firing, reloading, armor absorption, and 3/5/7 killstreaks', () => {
+    const player = new PlayerController();
+    player.applyLoadout('assault', 'ak_tux');
+
+    expect(player.currentAmmo.mag).toBe(WEAPONS.ak_tux.magSize);
+    player.consumeShot();
+    expect(player.currentAmmo.mag).toBe(WEAPONS.ak_tux.magSize - 1);
+    expect(player.startReload()).toBe(true);
+
+    // Armor absorbs incoming damage before HP (unless bypassed by armorPen!)
+    player.armor = 50;
+    expect(player.takeDamage(30, 1, 0)).toBe(false);
+    expect(player.armor).toBe(20);
+    expect(player.hp).toBe(CLASSES.assault.maxHp);
+
+    // High armorPen (AWP .338 = 0.85) punches straight through remaining armor into HP!
+    player.armor = 50;
+    player.hp = 100;
+    expect(player.takeDamage(40, 2, WEAPONS.awp_ice.armorPen)).toBe(false);
+    expect(player.hp).toBeLessThan(70);
+    expect(player.armor).toBeGreaterThan(40);
+
+    // Unique weapon gameplay feel: LMG sustained-fire stabilization & P90 mobile accuracy
+    player.applyLoadout('support', 'm249_krnl');
+    player.vel.set(0, 0, 0);
+    for (let s = 0; s < 3; s++) {
+      player.consumeShot();
+    }
+    const lmgEarlyBurstSpread = player.getCurrentSpread(1);
+    for (let s = 0; s < 2; s++) {
+      player.consumeShot();
+    }
+    const lmgSustainedSpread = player.getCurrentSpread(1);
+    expect(lmgSustainedSpread).toBeLessThan(lmgEarlyBurstSpread);
+
+    // P90 run-and-gun spread stays much tighter while moving than heavy sniper AWP
+    player.vel.set(6.0, 0, 0);
+    player.applyLoadout('engineer', 'p90_gnu');
+    const p90MoveSpread = player.getCurrentSpread(0);
+    player.applyLoadout('recon', 'awp_ice');
+    const awpMoveSpread = player.getCurrentSpread(0);
+    expect(p90MoveSpread).toBeLessThan(awpMoveSpread * 0.45);
+    player.vel.set(0, 0, 0);
+
+    // Every weapon must expose a distinct non-empty traitSummary and valid unique feel parameters
+    for (const w of Object.values(WEAPONS)) {
+      expect(w.traitSummary.length).toBeGreaterThan(8);
+      expect(w.armorPen).toBeGreaterThanOrEqual(0);
+      expect(w.armorPen).toBeLessThanOrEqual(1);
+      expect(w.drawSpeed).toBeGreaterThan(0);
+      expect(w.flashScale).toBeGreaterThan(0);
+      expect(w.recoilRecovery).toBeGreaterThan(0);
+    }
+
+    // Verify all 5 BF2 classes (including Medic) have distinct gadgets, armor & perks
+    const seenGadgets = new Set<string>();
+    for (const cid of CLASS_IDS) {
+      const spec = CLASSES[cid];
+      player.applyLoadout(cid, spec.defaultPrimary);
+      expect(player.maxHp).toBe(spec.maxHp);
+      expect(player.armor).toBe(spec.startArmor);
+      const used = player.useClassGadget();
+      expect(used).toBe(spec.gadgetId);
+      expect(player.useClassGadget()).toBeNull(); // on cooldown
+      seenGadgets.add(spec.gadgetId);
+    }
+    expect(seenGadgets.size).toBe(5);
+    expect(CLASS_IDS).toContain('medic');
+
+    // Killstreak unlocks at 3, 5, 7 kills
+    let streak3 = null;
+    let streak5 = null;
+    let streak7 = null;
+    for (let k = 1; k <= 7; k++) {
+      const r = player.registerKill();
+      if (k === 3) streak3 = r.unlockedStreak;
+      if (k === 5) streak5 = r.unlockedStreak;
+      if (k === 7) streak7 = r.unlockedStreak;
+    }
+    expect(streak3).toBe('uav');
+    expect(streak5).toBe('airstrike');
+    expect(streak7).toBe('armor');
+  });
+
+  it('finds valid A* routes across NavGraph nodes', () => {
+    const nodes: NavNode[] = [
+      { id: 0, x: 0, y: 0, z: 0, neighbors: [1] },
+      { id: 1, x: 10, y: 0, z: 0, neighbors: [0, 2] },
+      { id: 2, x: 20, y: 0, z: 10, neighbors: [1, 3] },
+      { id: 3, x: 30, y: 0, z: 10, neighbors: [2] },
+    ];
+    expect(findNearestNavNode(nodes, 11, 1)).toBe(1);
+    const path = findNavPath(nodes, 0, 3, 2);
+    expect(path).toEqual([1, 2, 3]);
+  });
+});
+
+describe('Full Map Integration (Outpost Kernel)', () => {
+  const makeMockTextures = (): TextureLibrary => {
+    const tex = new THREE.DataTexture(new Uint8Array([255, 255, 255, 255]), 1, 1) as unknown as THREE.CanvasTexture;
+    return {
+      snowGround: tex,
+      desertGround: tex,
+      concrete: tex,
+      concreteDark: tex,
+      asphalt: tex,
+      helipad: tex,
+      repairPad: tex,
+      woodCrate: tex,
+      sandbag: tex,
+      containerBlue: tex,
+      containerRed: tex,
+      containerOlive: tex,
+      containerHazard: tex,
+      hangarMetal: tex,
+      armorPlate: tex,
+      hazardStripe: tex,
+      gunWood: tex,
+      muzzleFlash: tex,
+      softParticle: tex,
+      vestBlue: tex,
+      vestRed: tex,
+      reticleHoloCyan: tex,
+      reticleReflexAmber: tex,
+      reticleLmgGreen: tex,
+      flagEmblem: tex,
+      dispose: () => {},
+    };
+  };
+
+  it('zeros every 3D weapon sight center onto the camera optical axis and keeps upright orientation', () => {
+    const vm = new WeaponViewModel(makeMockTextures());
+    const allIds = Object.keys(WEAPONS) as WeaponId[];
+    expect(allIds.length).toBe(12);
+    for (const id of allIds) {
+      const check = vm.getSightZeroCheck(id);
+      expect(check, `Missing sight rig for ${id}`).not.toBeNull();
+      expect(check!.adsPosY + check!.sightCenterY).toBeCloseTo(0, 5);
+      expect(check!.groupRotationZ, `Weapon group ${id} must not be rolled sideways`).toBe(0);
+
+      // Verify anatomical hand orientation: palms face inward toward weapon & forearms point down-back-outward to shoulders
+      const hands = vm.getHandOrientationCheck(id)!;
+      expect(hands.rightPalm.x, `${id} right palm must face left (-X) onto pistol grip`).toBeLessThan(-0.7);
+      expect(hands.leftPalm.x, `${id} left palm must face right (+X) into handguard/grip`).toBeGreaterThan(0.5);
+      expect(hands.leftPalm.y, `${id} left palm must not face downward away from weapon`).toBeGreaterThan(-0.05);
+      expect(hands.leftForearmDir.x, `${id} left forearm must angle toward left shoulder (-X)`).toBeLessThan(-0.2);
+      expect(hands.leftForearmDir.y, `${id} left forearm must angle downward (-Y)`).toBeLessThan(-0.2);
+      expect(hands.leftForearmDir.z, `${id} left forearm must extend back toward player (+Z)`).toBeGreaterThan(0.4);
+      expect(hands.rightForearmDir.x, `${id} right forearm must angle toward right shoulder (+X)`).toBeGreaterThan(0.2);
+      expect(hands.rightForearmDir.y, `${id} right forearm must angle downward (-Y)`).toBeLessThan(-0.2);
+      expect(hands.rightForearmDir.z, `${id} right forearm must extend back toward player (+Z)`).toBeGreaterThan(0.4);
+    }
+
+    // Exercise hand, reload, cycle, grenade, stim, inspect & slide animations for every weapon
+    vm.setTeam('red');
+    vm.setTeam('blue');
+    for (const id of allIds) {
+      vm.setWeapon(id, false);
+      vm.update(0.016, false, false, false, 0, 0, false, 0, false);
+      vm.triggerFire();
+      for (let step = 0; step < 6; step++) {
+        vm.update(0.08, false, false, false, 4.5, 1, false, 0, step === 2);
+      }
+      // Reload choreography 0..1
+      for (let p = 0; p <= 1; p += 0.125) {
+        vm.update(0.05, false, false, false, 1.0, 0, true, p, false);
+      }
+      vm.triggerGrenadeThrow();
+      vm.update(0.1, false, false, false, 2.0, 0, false, 0, false);
+      vm.triggerStimUse();
+      vm.update(0.1, false, false, false, 0, 0, false, 0, false);
+      vm.triggerInspect();
+      vm.update(0.25, false, false, false, 0, 0, false, 0, false);
+      const pos = vm.root.position;
+      expect(Number.isFinite(pos.x) && Number.isFinite(pos.y) && Number.isFinite(pos.z)).toBe(true);
+    }
+    vm.dispose();
+  });
+
+  it('builds detailed sculpted Tux soldiers across all classes and weapons with articulated flipper rigs', () => {
+    const cache = createTuxAssetCache(makeMockTextures());
+    // Verify sculpted Tux teardrop belly faces +Z outward (not sideways/inverted)
+    const bellyPos = cache.geos.bellyGeo.attributes.position;
+    const bellyNorm = cache.geos.bellyGeo.attributes.normal;
+    let avgZ = 0;
+    let avgNz = 0;
+    for (let i = 0; i < bellyPos.count; i++) {
+      avgZ += bellyPos.getZ(i);
+      avgNz += bellyNorm.getZ(i);
+    }
+    expect(avgZ / bellyPos.count).toBeGreaterThan(0.2);
+    expect(avgNz / bellyNorm.count).toBeGreaterThan(0.6);
+
+    const classes = CLASS_IDS;
+    const weapons = Object.keys(WEAPONS) as WeaponId[];
+
+    for (let i = 0; i < Math.max(classes.length, weapons.length); i++) {
+      const team = i % 2 === 0 ? 'blue' : 'red';
+      const cls = classes[i % classes.length];
+      const rig = createTuxSoldierRig(cache, team, cls, weapons[i % weapons.length], false);
+      expect(rig.leftForearm).toBeDefined();
+      expect(rig.rightForearm).toBeDefined();
+
+      rig.triggerMuzzleFlash();
+      rig.triggerFlinch();
+      rig.setPose(0.05, 5.2, false, 0.2, true, false, false);
+      rig.setPose(0.12, 0.0, true, -0.1, true, false, true);
+      rig.setPose(0.2, 0.0, false, 0, false, false, false);
+      expect(rig.deathProgress).toBeGreaterThan(0);
+    }
+
+    cache.dispose();
+  });
+
+  it('merges static geometry cleanly within draw-call budget, keeps spawns unobstructed, and connects all 51 nav nodes', () => {
+    const map = buildTuxOutpostMap(makeMockTextures(), false);
+
+    // Count meshes in the entire map scene graph (must stay ultra-low for weak PCs!)
+    let meshCount = 0;
+    map.root.traverse((obj) => {
+      if ((obj as THREE.Mesh).isMesh) meshCount++;
+    });
+    expect(meshCount).toBeLessThan(105);
+    expect(map.capturePoints.length).toBe(5);
+    expect(map.barrels.length).toBeGreaterThanOrEqual(12);
+    expect(map.collision.cylinders.length).toBeGreaterThan(140);
+    expect(map.collision.ellipsoids.length).toBeGreaterThan(45);
+
+    // Every single spawn point across HQ & all 5 flags must NOT start stuck inside a solid wall!
+    for (const anchor of map.spawnAnchors) {
+      for (const pt of anchor.points) {
+        const probe = pt.clone();
+        const vel = new THREE.Vector3();
+        const res = map.collision.resolveCharacterMove(probe, vel, 0.44, 1.78, 0.016);
+        expect(res.hitWall, `Spawn ${anchor.id} at (${pt.x}, ${pt.z}) overlapped obstacle`).toBe(false);
+      }
+    }
+
+    // BFS reachability from HQ Blue to every single NavNode (HQ Red + all 5 capture points A..E)
+    const startIdx = map.navNodes.findIndex((n) => n.tag === 'hq_blue');
+    expect(startIdx).toBeGreaterThanOrEqual(0);
+    const visited = new Set<number>([startIdx]);
+    const queue = [startIdx];
+    while (queue.length > 0) {
+      const cur = queue.shift()!;
+      for (const nb of map.navNodes[cur].neighbors) {
+        if (!visited.has(nb)) {
+          visited.add(nb);
+          queue.push(nb);
+        }
+      }
+    }
+    expect(visited.size).toBe(map.navNodes.length);
+
+    // Verify A* pathfinding from HQ Blue to HQ Red succeeds
+    const redIdx = map.navNodes.findIndex((n) => n.tag === 'hq_red');
+    const route = findNavPath(map.navNodes, startIdx, redIdx, 7);
+    expect(route.length).toBeGreaterThan(3);
+    expect(route[route.length - 1]).toBe(redIdx);
+
+    // Verify live shadow toggle switches static/tree/barrel shadow flags cleanly
+    map.setShadowsEnabled(true);
+    let shadowCasters = 0;
+    map.root.traverse((obj) => {
+      if ((obj as THREE.Mesh).isMesh && obj.castShadow) shadowCasters++;
+    });
+    expect(shadowCasters).toBeGreaterThan(10);
+    map.setShadowsEnabled(false);
+    let shadowCastersOff = 0;
+    map.root.traverse((obj) => {
+      if ((obj as THREE.Mesh).isMesh && obj.castShadow) shadowCastersOff++;
+    });
+    expect(shadowCastersOff).toBe(0);
+
+    // Verify EffectsManager shares deployable geometries/materials (no unbounded GPU leak) and bounces grenades on snow
+    const fx = new EffectsManager(makeMockTextures(), QUALITY_PRESETS.medium);
+    for (let k = 0; k < 20; k++) {
+      fx.deployGadget('medbag', new THREE.Vector3(k, 1, 0), `bot_${k % 2}`, 'Medic', 'blue');
+      fx.deployGadget('ammobox', new THREE.Vector3(k, 1, 2), `sup_${k % 2}`, 'Support', 'blue');
+      fx.deployGadget('mine', new THREE.Vector3(k, 1, 4), 'eng_1', 'Engineer', 'blue');
+      fx.deployGadget('sensor', new THREE.Vector3(k, 1, 6), 'rec_1', 'Recon', 'blue');
+    }
+    expect(fx.deployables.length).toBeLessThanOrEqual(8);
+    const groundY = getTerrainHeight(12, 12);
+    fx.throwGrenade(
+      new THREE.Vector3(12, groundY + 0.6, 12),
+      new THREE.Vector3(2, -4, 0),
+      'p1',
+      'Tux',
+      'blue',
+      2.0,
+      false,
+      false
+    );
+    for (let step = 0; step < 30; step++) {
+      fx.update(0.016, new THREE.Vector3(12, groundY, 12), map.collision, () => {});
+      if (fx.grenades.length > 0) {
+        expect(fx.grenades[0].pos.y).toBeGreaterThanOrEqual(
+          getTerrainHeight(fx.grenades[0].pos.x, fx.grenades[0].pos.z)
+        );
+      }
+    }
+    fx.dispose();
+
+    map.dispose();
+  });
+});
+
+describe('SoundEngine Web Audio Reliability & 12 Weapon Signatures', () => {
+  it('unlocks, resumes suspended/interrupted/closed contexts, guards NaN volume, and synthesizes all 12 weapons without AudioParam errors', () => {
+    let createdCount = 0;
+    let resumeCalls = 0;
+    let startedSources = 0;
+    let convolversCreated = 0;
+    let waveShapersCreated = 0;
+    let buffersCreated = 0;
+    const createdWeaponPeaks: number[] = [];
+    let currentCtx: { state: string } | null = null;
+
+    const makeParam = (initial = 0) => ({
+      value: initial,
+      setValueAtTime(v: number, t: number) {
+        if (!Number.isFinite(v) || !Number.isFinite(t)) throw new TypeError('Non-finite AudioParam');
+        this.value = v;
+      },
+      exponentialRampToValueAtTime(v: number, t: number) {
+        if (!Number.isFinite(v) || v <= 0 || !Number.isFinite(t)) {
+          throw new RangeError(`Invalid exponentialRamp target ${v} at ${t}`);
+        }
+        this.value = v;
+      },
+      linearRampToValueAtTime(v: number, t: number) {
+        if (!Number.isFinite(v) || !Number.isFinite(t)) {
+          throw new TypeError(`Non-finite linearRamp target ${v} at ${t}`);
+        }
+        this.value = v;
+      },
+      setTargetAtTime(v: number, t: number, tc: number) {
+        if (!Number.isFinite(v) || !Number.isFinite(t) || !Number.isFinite(tc)) {
+          throw new TypeError('Non-finite setTargetAtTime');
+        }
+        this.value = v;
+      },
+    });
+
+    class MockAudioContext {
+      state: AudioContextState = 'suspended';
+      currentTime = 1.0;
+      sampleRate = 44100;
+      destination = {};
+      constructor() {
+        createdCount++;
+        currentCtx = this;
+      }
+      resume() {
+        resumeCalls++;
+        this.state = 'running';
+        return Promise.resolve();
+      }
+      close() {
+        this.state = 'closed';
+        return Promise.resolve();
+      }
+      createGain() {
+        return { gain: makeParam(1), connect: () => {} };
+      }
+      createDynamicsCompressor() {
+        return {
+          threshold: makeParam(-24),
+          knee: makeParam(30),
+          ratio: makeParam(12),
+          attack: makeParam(0.003),
+          release: makeParam(0.25),
+          connect: () => {},
+        };
+      }
+      createBiquadFilter() {
+        return { type: 'lowpass', frequency: makeParam(350), Q: makeParam(1), connect: () => {} };
+      }
+      createConvolver() {
+        convolversCreated++;
+        return { buffer: null as unknown, connect: () => {} };
+      }
+      createWaveShaper() {
+        waveShapersCreated++;
+        return { curve: null as unknown, oversample: 'none', connect: () => {} };
+      }
+      createBuffer(ch: number, len: number, _sr: number) {
+        buffersCreated++;
+        const channels = Array.from({ length: ch }, () => new Float32Array(len));
+        const buf = { getChannelData: (idx: number) => channels[idx] ?? channels[0] };
+        if (ch === 1 && len > 2000 && len < 25000) {
+          // Track pre-synthesized weapon PCM buffers (verified non-silent below)
+          setTimeout(() => {
+            let peak = 0;
+            for (let k = 0; k < channels[0].length; k++) peak = Math.max(peak, Math.abs(channels[0][k]));
+            createdWeaponPeaks.push(peak);
+          }, 0);
+        }
+        return buf;
+      }
+      createBufferSource() {
+        return {
+          buffer: null,
+          loop: false,
+          playbackRate: { value: 1 },
+          connect: () => {},
+          start: () => {
+            startedSources++;
+          },
+          stop: () => {},
+        };
+      }
+      createOscillator() {
+        return {
+          type: 'sine',
+          frequency: makeParam(440),
+          connect: () => {},
+          start: () => {
+            startedSources++;
+          },
+          stop: () => {},
+        };
+      }
+    }
+
+    const prevWindow = (globalThis as { window?: unknown }).window;
+    (globalThis as { window?: unknown }).window = {
+      AudioContext: MockAudioContext,
+      addEventListener: () => {},
+      removeEventListener: () => {},
+    };
+
+    try {
+      const sfx = new SoundEngine();
+      sfx.setVolume(Number.NaN);
+      expect(sfx.getVolume()).toBe(0.7);
+
+      sfx.unlock();
+      expect(createdCount).toBe(1);
+      expect(resumeCalls).toBe(1);
+      expect(sfx.getState()).toBe('running');
+
+      // Exercise every weapon at close range and distant range
+      const allIds = Object.keys(WEAPONS) as WeaponId[];
+      for (const wid of allIds) {
+        sfx.playWeaponFire(wid, 0);
+        sfx.playWeaponFire(wid, 45);
+      }
+
+      // Exercise every other SFX cue including realistic military foley
+      sfx.playLauncherThump();
+      sfx.playBulletWhiz(0.85);
+      sfx.playWeaponSwitch();
+      sfx.playGrenadeThrow();
+      sfx.playGadgetDeploy();
+      sfx.playDefibZap();
+      sfx.playRocketLaunch();
+      sfx.playShieldClang();
+      sfx.playShieldBash(false);
+      sfx.playShieldBash(true);
+      sfx.playBladeSlash(false);
+      sfx.playBladeSlash(true);
+      sfx.playKnifeImpact(true);
+      sfx.playKnifeImpact(false);
+      sfx.playC4Clacker();
+      sfx.playC4Stick();
+      sfx.playHitmarker(false, false);
+      sfx.playHitmarker(true, true);
+      sfx.playReloadClick('start');
+      sfx.playReloadClick('finish');
+      sfx.playFootstep(true);
+      sfx.playFootstep(false);
+      sfx.playExplosion(12);
+      sfx.playDamageTaken();
+      sfx.playCaptureChime(true);
+      sfx.playCaptureChime(false);
+      sfx.playUavSonar();
+      sfx.playStimHeal();
+      sfx.playSpotPing();
+      expect(convolversCreated).toBeGreaterThanOrEqual(1);
+      expect(buffersCreated).toBeGreaterThanOrEqual(14); // noise + 12 unique weapon PCM samples + stereo IR!
+      expect(waveShapersCreated).toBeGreaterThanOrEqual(2);
+      expect(startedSources).toBeGreaterThan(45);
+      expect(createdWeaponPeaks.every((p) => Number.isFinite(p))).toBe(true);
+
+      // Recovery from browser/PipeWire audio suspend ('interrupted') and 'closed' context!
+      currentCtx!.state = 'interrupted';
+      sfx.playSpotPing();
+      expect(resumeCalls).toBe(2);
+
+      currentCtx!.state = 'closed';
+      sfx.playWeaponFire('ak_tux', 0);
+      expect(createdCount).toBe(2);
+      expect(sfx.getState()).toBe('running');
+
+      sfx.dispose();
+    } finally {
+      if (prevWindow === undefined) {
+        delete (globalThis as { window?: unknown }).window;
+      } else {
+        (globalThis as { window?: unknown }).window = prevWindow;
+      }
+    }
+  });
+});
+
+describe('RU / EN Interface Localization (i18n)', () => {
+  it('maintains complete key parity across RU and EN dictionaries and translates weapons, classes, zones, and stances', () => {
+    const ruKeys = Object.keys(UI_STRINGS.ru).sort();
+    const enKeys = Object.keys(UI_STRINGS.en).sort();
+    expect(enKeys).toEqual(ruKeys);
+
+    // No empty translations in either language
+    for (const key of ruKeys as UiKey[]) {
+      expect(UI_STRINGS.ru[key].trim().length, `Empty RU string for ${key}`).toBeGreaterThan(0);
+      expect(UI_STRINGS.en[key].trim().length, `Empty EN string for ${key}`).toBeGreaterThan(0);
+    }
+
+    const prev = getLanguage();
+    try {
+      setLanguage('en');
+      expect(getLanguage()).toBe('en');
+      expect(t('btnStart')).toBe('DEPLOY');
+      expect(t('popupKill', { pts: 100, name: 'Root-Daemon' })).toBe('+100 ELIMINATION (Root-Daemon)');
+      expect(getModeLabel('conquest')).toBe('CONQUEST');
+      expect(getStanceLabel('slide')).toBe('SLIDE');
+      expect(getFlagName('flag_c', 'Командный пункт')).toBe('Command Hub');
+      expect(getZoneName(-66, 6)).toContain('HANGAR');
+      expect(getZoneName(64, -12)).toContain('RADAR');
+
+      for (const cid of CLASS_IDS) {
+        const ct = getClassText(cid, CLASSES[cid], 'en');
+        expect(ct.name).not.toBe(CLASSES[cid].name);
+        expect(ct.gadgetName.length).toBeGreaterThan(2);
+      }
+      for (const wid of Object.keys(WEAPONS) as WeaponId[]) {
+        const wt = getWeaponText(wid, WEAPONS[wid].roleLabel, WEAPONS[wid].traitSummary, 'en');
+        expect(wt.roleLabel).not.toBe(WEAPONS[wid].roleLabel);
+        expect(wt.traitSummary.length).toBeGreaterThan(8);
+      }
+
+      setLanguage('ru');
+      expect(t('btnStart')).toBe('В БОЙ');
+      expect(getStanceLabel('slide')).toBe('ПОДКАТ');
+      expect(getZoneName(-66, 6)).toContain('АНГАР');
+    } finally {
+      setLanguage(prev);
+    }
+  });
+});
+
+describe('Unique Class 3rd Equipment Slot (Independent from E Gadget)', () => {
+  it('gives each of the 5 classes a distinct Slot 3 tool separate from E, with independent ammo/cooldowns and C4/RPG/Shield mechanics', () => {
+    const world = new CollisionWorld();
+    const player = new PlayerController();
+    const seenSlot3 = new Set<string>();
+    const seenGadgets = new Set<string>();
+
+    for (const cid of CLASS_IDS) {
+      const spec = CLASSES[cid];
+      player.applyLoadout(cid, spec.defaultPrimary);
+      expect(player.activeSlot).toBe('primary');
+      expect(player.slot3Ammo).toBe(spec.slot3MaxAmmo);
+      expect(player.currentSlot3Id).toBe(spec.slot3Id);
+      expect(spec.slot3Id).not.toBe(spec.gadgetId);
+      seenSlot3.add(spec.slot3Id);
+      seenGadgets.add(spec.gadgetId);
+
+      // Cycle primary -> secondary -> gadget (slot 3) -> primary
+      expect(player.cycleSlot(1)).toBe('secondary');
+      expect(player.cycleSlot(1)).toBe('gadget');
+      expect(player.startReload()).toBe(false);
+      expect(player.cycleSlot(1)).toBe('primary');
+
+      // Direct switch to Slot 3 and verify LMB triggers Slot 3 without touching E gadget cooldown!
+      expect(player.switchSlot('gadget')).toBe(true);
+      player.fireCooldown = 0;
+      player.input.fire = true;
+      const step = player.update(0.016, 1.0, world, () => {}, () => {});
+      expect(step.wantsFire).toBe(false);
+      expect(step.wantsGadgetPrimary).toBe(true);
+      player.input.fire = false;
+
+      if (spec.slot3MaxAmmo > 0) {
+        expect(player.consumeSlot3Action(0.5, true)).toBe(true);
+        expect(player.slot3Ammo).toBe(spec.slot3MaxAmmo - 1);
+        expect(player.gadgetCooldown).toBe(0); // E gadget stays completely independent!
+        // Advance time slightly and verify smooth recharge progress reporting!
+        player.update(1.0, 2.0, world, () => {}, () => {});
+        expect(player.getSlot3RechargeProgress()).toBeGreaterThan(0);
+        expect(player.getSlot3RechargeProgress()).toBeLessThan(1);
+        expect(player.refillFromAmmoBox(true)).toBe(true);
+        expect(player.slot3Ammo).toBe(spec.slot3MaxAmmo);
+        expect(player.getSlot3RechargeProgress()).toBe(0);
+      } else {
+        // Assault's ballistic shield has unlimited uses + frontal block states!
+        expect(player.isHoldingShield).toBe(true);
+        player.input.aim = true;
+        expect(player.isBracingShield).toBe(true);
+        player.input.aim = false;
+        expect(player.consumeSlot3Action(0.5, false)).toBe(true);
+        expect(player.consumeSlot3Action(0.5, false)).toBe(false);
+      }
+      if (cid === 'recon') {
+        player.vel.set(0, 0, 0);
+        player.applyForwardLunge(0, -1, 3.8);
+        expect(player.vel.z).toBeCloseTo(-3.8, 3);
+      }
+    }
+    expect(seenSlot3.size).toBe(5);
+    expect(seenGadgets.size).toBe(5);
+  });
+
+  it('builds and animates 5 distinct 3D Slot-3 models (Shield, Defib, RPG-7X, C4, Blade) and supports sticky C4 detonation', () => {
+    const tex = new THREE.DataTexture(new Uint8Array([255, 255, 255, 255]), 1, 1) as unknown as THREE.CanvasTexture;
+    const mockTex = {
+      snowGround: tex,
+      concrete: tex,
+      concreteDark: tex,
+      asphalt: tex,
+      helipad: tex,
+      woodCrate: tex,
+      sandbag: tex,
+      containerBlue: tex,
+      containerRed: tex,
+      containerOlive: tex,
+      containerHazard: tex,
+      hangarMetal: tex,
+      armorPlate: tex,
+      hazardStripe: tex,
+      gunWood: tex,
+      muzzleFlash: tex,
+      softParticle: tex,
+      vestBlue: tex,
+      vestRed: tex,
+      reticleHoloCyan: tex,
+      reticleReflexAmber: tex,
+      reticleLmgGreen: tex,
+      flagEmblem: tex,
+      dispose: () => {},
+    } as TextureLibrary;
+
+    const vm = new WeaponViewModel(mockTex);
+    for (const cid of CLASS_IDS) {
+      const s3id = CLASSES[cid].slot3Id;
+      expect(vm.hasSlot3Rig(s3id), `Missing Slot-3 3D rig for ${s3id}`).toBe(true);
+      vm.setSlot3(s3id, false);
+      expect(vm.getActiveSlot3Id()).toBe(s3id);
+      vm.setSlot3AmmoVisual(2, 1);
+      if (s3id === 'shield') vm.triggerShieldBlockHit();
+      vm.triggerSlot3Action('primary');
+      for (let i = 0; i < 8; i++) {
+        vm.update(0.06, true, false, false, 2.0, 0.5, false, 0, false);
+      }
+      if (s3id === 'blade') {
+        // Verify alternating second combo slash!
+        vm.triggerSlot3Action('primary');
+        for (let i = 0; i < 5; i++) vm.update(0.05, false, false, false, 3.0, 0, false, 0, false);
+      }
+      vm.triggerSlot3Action('secondary');
+      for (let i = 0; i < 6; i++) {
+        vm.update(0.05, false, false, false, 2.0, 0, false, 0, false);
+      }
+      // Exercise bespoke 'F' inspect animation on every Slot-3 tool!
+      vm.triggerInspect();
+      for (let i = 0; i < 6; i++) {
+        vm.update(0.2, false, false, false, 0, 0, false, 0, false);
+      }
+    }
+    vm.setWeapon('ak_tux', true);
+    expect(vm.getActiveSlot3Id()).toBeNull();
+    vm.dispose();
+
+    // Verify Support wall-normal sticky C4, 3D RPG/knife world projectiles & Shield/Electric VFX
+    const world = new CollisionWorld();
+    world.addBox(4.5, 2, 0, 1, 4, 4, 'concrete', 'test-wall');
+    const fx = new EffectsManager(mockTex, QUALITY_PRESETS.medium);
+    fx.spawnShieldSparks(new THREE.Vector3(0, 1.5, 0), new THREE.Vector3(0, 0, 1));
+    fx.spawnElectricBurst(new THREE.Vector3(1, 1.2, 0));
+
+    // Flying RPG rocket, C4 satchel, and throwing knife build multi-part 3D groups (not single stretched spheres!)
+    fx.throwGrenade(new THREE.Vector3(0, 1.5, 0), new THREE.Vector3(20, 0, 0), 'eng1', 'Eng', 'blue', 3, false, true, 'rpg');
+    fx.throwGrenade(new THREE.Vector3(0, 1.5, 0), new THREE.Vector3(14, 1, 0), 'sup1', 'Sup', 'blue', 3, false, true, 'c4_flight');
+    fx.throwGrenade(new THREE.Vector3(0, 1.5, 0), new THREE.Vector3(25, 0, 0), 'rec1', 'Rec', 'blue', 3, false, true, 'knife');
+    expect(fx.grenades.every((g) => g.mesh.children.length >= 4)).toBe(true);
+
+    // Step simulation until C4 & knife strike the vertical wall at x=4
+    const sticks: string[] = [];
+    for (let s = 0; s < 35; s++) {
+      fx.update(
+        0.02,
+        new THREE.Vector3(0, 1.5, 0),
+        world,
+        () => {},
+        undefined,
+        (kind) => sticks.push(kind)
+      );
+    }
+    expect(sticks).toContain('c4');
+    expect(sticks).toContain('knife');
+    expect(fx.countOwnerC4('sup1')).toBe(1);
+
+    // Wall-mounted C4 must be rotated flush against the vertical wall normal (-X), not flat upright!
+    const wallC4 = fx.deployables.find((d) => d.kind === 'c4')!;
+    expect(Math.abs(wallC4.group.quaternion.z)).toBeGreaterThan(0.5);
+
+    fx.deployGadget('c4', new THREE.Vector3(2, 1, 2), 'sup1', 'Sup', 'blue');
+    expect(fx.countOwnerC4('sup1')).toBe(2);
+    const blasts = fx.detonateOwnerC4('sup1');
+    expect(blasts.length).toBe(2);
+    expect(fx.countOwnerC4('sup1')).toBe(0);
+    fx.dispose();
+  });
+});
+

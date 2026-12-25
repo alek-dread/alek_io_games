@@ -1,5 +1,4 @@
+_site/
 node_modules/
-dist/*.map
-tests/.tmp-*
 .DS_Store
 *.log

@@ -1,4 +1,4 @@
-name: Build and deploy game
+name: Build and deploy games collection
 
 on:
   push:
@@ -25,21 +25,41 @@ jobs:
         with:
           node-version: '22'
           cache: npm
+          cache-dependency-path: |
+            tanks/package-lock.json
+            tux_gun/package-lock.json
 
-      - run: npm ci
-
-      - run: npm test
-
-      - run: npm run build:prod
-
-      - name: Prepare website
+      - name: Install, test, and build Tank Trouble Classic
+        working-directory: tanks
         run: |
-          mkdir -p _site/dist
-          cp index.html styles.css LICENSE _site/
-          cp dist/game.js _site/dist/
+          npm ci
+          npm test
+          npm run build:prod
+
+      - name: Install, test, and build Tux Gun
+        working-directory: tux_gun
+        run: |
+          npm ci
+          npm run typecheck
+          npm test
+          npm run build
+
+      - name: Assemble GitHub Pages site
+        run: |
+          rm -rf _site
+          mkdir -p _site/tanks/dist _site/tux_gun
+
+          # Portal hub
+          cp index.html styles.css portal.js _site/
           touch _site/.nojekyll
-          git archive --format=tar.gz \
-            -o _site/source.tar.gz HEAD
+
+          # Tank Trouble Classic
+          cp tanks/index.html tanks/styles.css tanks/LICENSE _site/tanks/
+          cp tanks/dist/game.js _site/tanks/dist/
+          git archive --format=tar.gz -o _site/tanks/source.tar.gz HEAD -- tanks
+
+          # Tux Gun
+          cp -r tux_gun/dist/. _site/tux_gun/
 
       - uses: actions/configure-pages@v5
 

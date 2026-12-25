@@ -1,0 +1,24 @@
+{
+  "name": "tux-gun",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Tux Gun — browser 3D tactical FPS shooter featuring Linux Tux squads on an open alpine outpost map.",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "preview": "vite preview",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "peerjs": "^1.5.5",
+    "three": "^0.172.0"
+  },
+  "devDependencies": {
+    "@types/three": "^0.172.0",
+    "typescript": "^5.7.3",
+    "vite": "^6.1.0",
+    "vitest": "^3.0.5"
+  }
+}
