@@ -147,8 +147,8 @@ export function attachSnowCapShader(mat: THREE.MeshStandardMaterial, strength = 
         float snowAmt = smoothstep(0.32, 0.72, normalize(vSnowWorldNorm).y) * ${strength.toFixed(3)};
         // Cool desaturation on granite sides + crisp alpine snow dusting on top surfaces!
         float rockLuma = dot(diffuseColor.rgb, vec3(0.299, 0.587, 0.114));
-        vec3 coldGranite = mix(diffuseColor.rgb, vec3(rockLuma) * vec3(0.88, 0.95, 1.06), 0.72);
-        diffuseColor.rgb = mix(coldGranite, vec3(0.86, 0.91, 0.96), snowAmt);`
+        vec3 coldGranite = mix(diffuseColor.rgb, vec3(rockLuma) * vec3(0.84, 0.91, 1.02), 0.72);
+        diffuseColor.rgb = mix(coldGranite, vec3(0.72, 0.78, 0.85), snowAmt);`
       )
       .replace(
         '#include <roughnessmap_fragment>',
@@ -338,6 +338,14 @@ export class AssetBank {
           } else if (id === 'shipping_container') {
             stdMat.roughness = 0.62;
             stdMat.metalness = 0.32;
+          } else if (id === 'snow_spruce') {
+            stdMat.color.setHex(0xd0dce8);
+            stdMat.roughness = Math.max(stdMat.roughness, 0.88);
+            stdMat.envMapIntensity = 0.42;
+          } else if (id === 'sandbag_wall' || id === 'jersey_barrier') {
+            stdMat.color.setHex(0xd8d2c6);
+            stdMat.roughness = Math.max(stdMat.roughness, 0.9);
+            stdMat.envMapIntensity = 0.52;
           }
           stdMat.needsUpdate = true;
 

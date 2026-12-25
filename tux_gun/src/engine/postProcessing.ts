@@ -112,7 +112,7 @@ export class PostProcessPipeline {
       this.disposeComposer();
       this.enabled = false;
       this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-      this.renderer.toneMappingExposure = mapId === 'iron_basin' ? 1.04 : 1.02;
+      this.renderer.toneMappingExposure = mapId === 'iron_basin' ? 0.90 : 0.86;
       return;
     }
 
@@ -143,10 +143,10 @@ export class PostProcessPipeline {
         this.lastSceneTriangles = renderer.info.render.triangles;
       };
 
-      // High-threshold selective HDR bloom (1.42): sunlit snow & white Tux bellies NEVER bloom;
-      // only emissive floodlights, glowing optics, tracers, muzzle flashes & explosions glow softly!
+      // Strict HDR-only selective bloom (1.75): sunlit snow, trees & concrete NEVER bloom;
+      // only emissive floodlights, glowing optics, tracers, muzzle flashes & fireballs glow softly!
       const bloomRes = new THREE.Vector2(Math.max(1, Math.floor(w * 0.5)), Math.max(1, Math.floor(h * 0.5)));
-      const bloomPass = new UnrealBloomPass(bloomRes, quality === 'high' ? 0.25 : 0.18, 0.46, 1.42);
+      const bloomPass = new UnrealBloomPass(bloomRes, quality === 'high' ? 0.20 : 0.14, 0.42, 1.75);
       const gradePass = new ShaderPass(FilmicGradeShader);
 
       composer.addPass(renderPass);
@@ -160,7 +160,7 @@ export class PostProcessPipeline {
       this.composer.setPixelRatio(dpr);
       this.composer.setSize(w, h);
       if (this.bloomPass) {
-        this.bloomPass.strength = quality === 'high' ? 0.25 : 0.18;
+        this.bloomPass.strength = quality === 'high' ? 0.20 : 0.14;
       }
     }
 
@@ -174,21 +174,21 @@ export class PostProcessPipeline {
     if (!this.gradePass) return;
     const u = this.gradePass.uniforms;
     if (mapId === 'iron_basin') {
-      // Sun-drenched armored canyon look: warm golden sandstone highlights + balanced readable shadows
-      u.uExposure.value = 1.03;
+      // Balanced sunlit desert canyon look: rich ochre highlights + grounded readable shadows
+      u.uExposure.value = 0.89;
       u.uSaturation.value = 1.07;
       u.uContrast.value = 1.03;
-      u.uVignette.value = 0.16;
-      (u.uTintShadows.value as THREE.Vector3).set(0.97, 0.99, 1.04);
-      (u.uTintHighlights.value as THREE.Vector3).set(1.03, 1.01, 0.95);
+      u.uVignette.value = 0.15;
+      (u.uTintShadows.value as THREE.Vector3).set(0.96, 0.98, 1.04);
+      (u.uTintHighlights.value as THREE.Vector3).set(1.02, 1.0, 0.95);
     } else {
-      // Crisp alpine battlefield look: clean cobalt sky shadows + crisp sunlit snow
-      u.uExposure.value = 0.99;
-      u.uSaturation.value = 1.06;
+      // Crisp grounded alpine look: zero snow glare, readable weapon/asphalt shadows, sharp readability!
+      u.uExposure.value = 0.86;
+      u.uSaturation.value = 1.07;
       u.uContrast.value = 1.02;
       u.uVignette.value = 0.14;
-      (u.uTintShadows.value as THREE.Vector3).set(0.95, 0.99, 1.05);
-      (u.uTintHighlights.value as THREE.Vector3).set(1.03, 1.01, 0.97);
+      (u.uTintShadows.value as THREE.Vector3).set(0.94, 0.98, 1.05);
+      (u.uTintHighlights.value as THREE.Vector3).set(1.01, 1.0, 0.97);
     }
   }
 
