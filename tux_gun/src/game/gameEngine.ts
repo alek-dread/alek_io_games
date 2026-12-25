@@ -19,6 +19,7 @@ import { buildMapById, type BuiltMap } from '../world/mapBuilder';
 import { createTuxAssetCache, raycastTuxHitbox, type TuxAssetCache } from '../entities/tuxModel';
 import {
   createVehicleAssetCache,
+  findNearestEnterableVehicle as findNearestEnterableVehicleInList,
   MilitaryVehicle,
   VehicleWreck,
   type VehicleAssetCache,
@@ -4537,7 +4538,10 @@ export class TuxGunEngine {
     } else if (this.player.alive) {
       const nearVeh = this.findNearestEnterableVehicle();
       if (nearVeh) {
-        enterVehiclePrompt = t('enterVehiclePrompt', { name: getVehicleText(nearVeh.type).name });
+        const isEnemyVeh = nearVeh.team !== null && nearVeh.team !== this.player.team;
+        enterVehiclePrompt = t(isEnemyVeh ? 'enterEnemyVehiclePrompt' : 'enterVehiclePrompt', {
+          name: getVehicleText(nearVeh.type).name,
+        });
       }
     }
 
@@ -4859,19 +4863,7 @@ export class TuxGunEngine {
 
   findNearestEnterableVehicle(): MilitaryVehicle | null {
     if (!this.player.alive || this.playerVehicle) return null;
-    let best: MilitaryVehicle | null = null;
-    let bestDist = 5.4;
-    for (let i = 0; i < this.vehicles.length; i++) {
-      const v = this.vehicles[i];
-      if (!v.alive || v.driverId !== null) continue;
-      if (v.team !== null && v.team !== this.player.team) continue;
-      const d = Math.hypot(v.pos.x - this.player.pos.x, v.pos.z - this.player.pos.z);
-      if (d < bestDist && Math.abs(v.pos.y - this.player.pos.y) < 3.5) {
-        bestDist = d;
-        best = v;
-      }
-    }
-    return best;
+    return findNearestEnterableVehicleInList(this.vehicles, this.player.pos);
   }
 
   private tryEnterOrExitVehicle(): boolean {
@@ -4895,6 +4887,7 @@ export class TuxGunEngine {
 
     const near = this.findNearestEnterableVehicle();
     if (!near) return false;
+    const wasEnemy = near.team !== null && near.team !== this.player.team;
     near.board(this.net.localPeerId, this.player.name, this.player.team, false);
     this.playerVehicle = near;
     this.player.yaw = near.turretYaw;
@@ -4903,6 +4896,10 @@ export class TuxGunEngine {
     this.player.sliding = false;
     this.player.crouching = false;
     this.sound.playGadgetDeploy();
+    if (wasEnemy) {
+      this.player.score += 100;
+      this.callbacks.onScorePopup(t('popupVehicleHijacked', { name: getVehicleText(near.type).shortName }), true);
+    }
     if (this.net.isClient) {
       this.net.sendToHost({
         type: 'vehicle_enter',
@@ -5313,13 +5310,15 @@ export class TuxGunEngine {
       if (v.driverId === null && !this.net.isClient) {
         v.updatePhysics(dt, 0, 0, false, null, null, this.map.collision, this.vehicles);
         const distFromSpawn = Math.hypot(v.pos.x - v.spawnDef.x, v.pos.z - v.spawnDef.z);
-        if (distFromSpawn > 22) {
+        const spawnTeam: Team | null =
+          v.spawnDef.owner === 'flag'
+            ? (this.flags.find((f) => f.id === v.spawnDef.flagId)?.owner ?? null)
+            : v.spawnDef.owner;
+        const isStolenAtSpawn = spawnTeam !== null && v.team !== null && v.team !== spawnTeam;
+        if (distFromSpawn > 22 || isStolenAtSpawn) {
           v.abandonedTimer += dt;
           if (v.abandonedTimer > 45) {
-            const flagOwner = v.spawnDef.flagId
-              ? this.flags.find((f) => f.id === v.spawnDef.flagId)?.owner ?? null
-              : null;
-            v.resetToSpawn(this.map.collision, flagOwner);
+            v.resetToSpawn(this.map.collision, spawnTeam);
             this.vehicleSpawnGrace.set(v.id, 5.5);
             this.botVehicleAi.delete(v.id);
           }

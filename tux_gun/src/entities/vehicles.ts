@@ -3207,3 +3207,27 @@ export class VehicleWreck {
     this.ownGeos.length = 0;
   }
 }
+
+/**
+ * Finds the nearest live, unoccupied vehicle within boarding reach — regardless of team
+ * (friendly, neutral, or empty enemy vehicles can all be entered / hijacked).
+ */
+export function findNearestEnterableVehicle(
+  vehicles: readonly MilitaryVehicle[],
+  actorPos: THREE.Vector3,
+  maxDist = 5.4,
+  maxHeightDiff = 3.5
+): MilitaryVehicle | null {
+  let best: MilitaryVehicle | null = null;
+  let bestDist = maxDist;
+  for (let i = 0; i < vehicles.length; i++) {
+    const v = vehicles[i];
+    if (!v.alive || v.driverId !== null) continue;
+    const d = Math.hypot(v.pos.x - actorPos.x, v.pos.z - actorPos.z);
+    if (d < bestDist && Math.abs(v.pos.y - actorPos.y) < maxHeightDiff) {
+      bestDist = d;
+      best = v;
+    }
+  }
+  return best;
+}

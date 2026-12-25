@@ -11,7 +11,12 @@ import {
 } from '../src/engine/terrain';
 import { CollisionWorld } from '../src/engine/collision';
 import { createTuxAssetCache, createTuxSoldierRig, raycastTuxHitbox } from '../src/entities/tuxModel';
-import { createVehicleAssetCache, MilitaryVehicle, VehicleWreck } from '../src/entities/vehicles';
+import {
+  createVehicleAssetCache,
+  findNearestEnterableVehicle,
+  MilitaryVehicle,
+  VehicleWreck,
+} from '../src/entities/vehicles';
 import { computeBallisticDamage, computeTicketBleed, stepCapturePoints } from '../src/game/conquestRules';
 import { CLASS_IDS, CLASSES, QUALITY_PRESETS, WEAPONS } from '../src/config/weapons';
 import { PlayerController } from '../src/game/player';
@@ -1661,6 +1666,47 @@ describe('Map 2: Iron Arc Basin (400×400m Armored Vehicle Warfare)', () => {
     expect(BOT_VEHICLE_TUNING.normal.aimJitterRad).toBeGreaterThanOrEqual(0.05);
     expect(BOT_VEHICLE_TUNING.normal.rapidBurstPauseSec).toBeGreaterThanOrEqual(1.2);
     expect(BOT_VEHICLE_TUNING.normal.maxBotVehiclesPerTeam).toBeLessThanOrEqual(3);
+  });
+
+  it('allows boarding unoccupied enemy vehicles and flips vehicle team allegiance on hijack', () => {
+    const tex = makeMockTextures();
+    const map = buildMapById('iron_basin', tex, false);
+    const vCache = createVehicleAssetCache(tex);
+    const vehicles = map.vehicleSpawns.map((sp) => {
+      const v = new MilitaryVehicle(sp, vCache, false);
+      v.resetToSpawn(map.collision, null);
+      return v;
+    });
+
+    const redTank = vehicles.find((v) => v.type === 'tank' && v.team === 'red')!;
+    expect(redTank).toBeDefined();
+    expect(redTank.driverId).toBeNull();
+
+    // Blue player standing right next to an unoccupied Red enemy tank CAN enter it
+    const bluePlayerPos = redTank.pos.clone().add(new THREE.Vector3(3.0, 0, 0));
+    const found = findNearestEnterableVehicle(vehicles, bluePlayerPos);
+    expect(found).toBe(redTank);
+
+    // Boarding flips the hijacked tank to Blue team
+    redTank.board('p_blue', 'Tux-Hijacker', 'blue', false);
+    expect(redTank.team).toBe('blue');
+    expect(redTank.driverId).toBe('p_blue');
+
+    // While occupied, nobody else can enter it
+    expect(findNearestEnterableVehicle(vehicles, bluePlayerPos)).toBeNull();
+
+    // After disembarking, an enemy (Red) player can enter it again and reclaim it for Red
+    redTank.disembark();
+    expect(findNearestEnterableVehicle(vehicles, bluePlayerPos)).toBe(redTank);
+    redTank.board('p_red', 'Root-Driver', 'red', false);
+    expect(redTank.team).toBe('red');
+
+    // Occupied enemy tank remains unenterable until vacated
+    expect(findNearestEnterableVehicle(vehicles, bluePlayerPos)).toBeNull();
+
+    for (const v of vehicles) v.dispose();
+    vCache.dispose();
+    map.dispose();
   });
 });
 
