@@ -128,3 +128,26 @@ export function computeBallisticDamage(
   const mult = headshot ? spec.headshotMult : zoneMult;
   return Math.round(spec.damage * falloff * mult);
 }
+
+export type DamageKind = 'ballistic' | 'explosive' | 'melee' | 'ram';
+
+/**
+ * Determines whether Assault's SHIELD-OS ballistic shield blocks incoming damage.
+ * Uses an explicit damage classification (language-independent) so explosives,
+ * heavy ordnance, melee, and vehicle rams are never erroneously blocked.
+ */
+export function shouldShieldBlockDamage(
+  isHoldingShield: boolean,
+  damageKind: DamageKind,
+  sourceDx: number,
+  sourceDz: number,
+  playerYaw: number
+): boolean {
+  if (!isHoldingShield || damageKind !== 'ballistic') return false;
+  const len = Math.hypot(sourceDx, sourceDz);
+  if (len <= 0.2) return false;
+  const fwdX = -Math.sin(playerYaw);
+  const fwdZ = -Math.cos(playerYaw);
+  const dot = (sourceDx / len) * fwdX + (sourceDz / len) * fwdZ;
+  return dot > 0.35;
+}

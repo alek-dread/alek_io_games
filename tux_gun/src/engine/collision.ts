@@ -80,9 +80,20 @@ export class CollisionWorld {
   readonly ellipsoids: EllipsoidCollider[] = [];
   readonly ramps: RampCollider[] = [];
 
+  private maxTerrainY = 40;
+
   constructor(terrain: TerrainProvider = OUTPOST_TERRAIN) {
     this.terrain = terrain;
     this.playableBound = terrain.playableBound;
+    let maxY = -Infinity;
+    const step = 12;
+    for (let x = -this.playableBound; x <= this.playableBound; x += step) {
+      for (let z = -this.playableBound; z <= this.playableBound; z += step) {
+        const h = terrain.getHeight(x, z);
+        if (h > maxY) maxY = h;
+      }
+    }
+    this.maxTerrainY = Number.isFinite(maxY) ? maxY + 3.0 : 40;
   }
 
   sampleTerrainHeight(x: number, z: number): number {
@@ -445,7 +456,8 @@ export class CollisionWorld {
     vel: THREE.Vector3,
     radius: number,
     height: number,
-    dt: number
+    dt: number,
+    wasGrounded = false
   ): CapsuleMoveResult {
     let hitWall = false;
 
@@ -705,10 +717,11 @@ export class CollisionWorld {
       }
     }
 
-    // Ground & walkable surface snap
+    // Ground & walkable surface snap (includes downhill step-down snapping when already grounded)
     const floor = this.sampleFloorHeight(pos.x, pos.y, pos.z, radius * 0.82);
     let grounded = false;
-    if (pos.y <= floor.y + 0.04 && vel.y <= 0.25) {
+    const snapTolerance = wasGrounded ? STEP_HEIGHT : 0.04;
+    if (pos.y <= floor.y + snapTolerance && vel.y <= 0.25) {
       pos.y = floor.y;
       vel.y = 0;
       grounded = true;
@@ -1001,12 +1014,11 @@ export class CollisionWorld {
         }
       }
 
-      // Top & bottom cap disk intersections
+      // Top & bottom cap disk intersections (zero-allocation inline check)
       if (Math.abs(dir.y) > 1e-8) {
-        for (const [capY, capNy] of [
-          [c.maxY, 1],
-          [c.minY, -1],
-        ] as const) {
+        for (let capIdx = 0; capIdx < 2; capIdx++) {
+          const capY = capIdx === 0 ? c.maxY : c.minY;
+          const capNy = capIdx === 0 ? 1 : -1;
           const t = (capY - origin.y) / dir.y;
           if (t >= 0.01 && t < bestDist) {
             const hx = origin.x + dir.x * t - c.x;
@@ -1074,11 +1086,14 @@ export class CollisionWorld {
       }
     }
 
-    // 5. Raymarch terrain up to bestDist (covers short rays < marchStep AND final endpoint!)
+    // 5. Raymarch terrain up to bestDist (skip completely when ray stays above maxTerrainY!)
+    const skipTerrain = origin.y > this.maxTerrainY && dir.y >= 0;
     const marchStep = 1.4;
     let prevT = 0;
-    let prevAbove = origin.y - this.terrain.getHeight(origin.x, origin.z);
-    if (prevAbove <= 0 && dir.y <= 0) {
+    let prevAbove = skipTerrain ? 1 : origin.y - this.terrain.getHeight(origin.x, origin.z);
+    if (skipTerrain) {
+      // Ray stays entirely above maximum possible terrain elevation
+    } else if (prevAbove <= 0 && dir.y <= 0) {
       // Ray starts embedded at/below ground heading downward: hit terrain immediately
       if (0.01 < bestDist) {
         bestDist = 0.01;
@@ -1149,7 +1164,8 @@ export class CollisionWorld {
   }
 
   /**
-   * Quick line-of-sight visibility test for AI bots.
+   * Fast zero-allocation early-out line-of-sight visibility test for AI bots & blast cover.
+   * Returns false on the very first static obstacle or terrain intersection (skips exact distance sorting & normal math).
    */
   hasLineOfSight(from: THREE.Vector3, to: THREE.Vector3): boolean {
     const dx = to.x - from.x;
@@ -1157,8 +1173,197 @@ export class CollisionWorld {
     const dz = to.z - from.z;
     const dist = Math.hypot(dx, dy, dz);
     if (dist < 0.2) return true;
-    this.tmpLosDir.set(dx / dist, dy / dist, dz / dist);
-    const hit = this.raycast(from, this.tmpLosDir, dist - 0.3);
-    return hit === null;
+    const maxDist = dist - 0.3;
+    if (maxDist <= 0.01) return true;
+
+    const dir = this.tmpLosDir.set(dx / dist, dy / dist, dz / dist);
+    const invX = Math.abs(dir.x) > 1e-8 ? 1 / dir.x : 1e8;
+    const invY = Math.abs(dir.y) > 1e-8 ? 1 / dir.y : 1e8;
+    const invZ = Math.abs(dir.z) > 1e-8 ? 1 / dir.z : 1e8;
+
+    const boxCandidates = this.rayBoxCandidates;
+    const cylCandidates = this.rayCylCandidates;
+    const ellCandidates = this.rayEllCandidates;
+    boxCandidates.length = 0;
+    cylCandidates.length = 0;
+    ellCandidates.length = 0;
+
+    if (this.boxStamp.length < this.boxes.length) this.boxStamp = new Uint32Array(this.boxes.length + 64);
+    if (this.cylStamp.length < this.cylinders.length) this.cylStamp = new Uint32Array(this.cylinders.length + 64);
+    if (this.ellStamp.length < this.ellipsoids.length) this.ellStamp = new Uint32Array(this.ellipsoids.length + 32);
+    const stamp = ++this.rayStamp;
+
+    let cx = Math.floor(from.x / CELL_SIZE);
+    let cz = Math.floor(from.z / CELL_SIZE);
+    const endCx = Math.floor((from.x + dir.x * maxDist) / CELL_SIZE);
+    const endCz = Math.floor((from.z + dir.z * maxDist) / CELL_SIZE);
+
+    const stepX = dir.x > 0 ? 1 : dir.x < 0 ? -1 : 0;
+    const stepZ = dir.z > 0 ? 1 : dir.z < 0 ? -1 : 0;
+    let tMaxX =
+      stepX !== 0
+        ? ((cx + (stepX > 0 ? 1 : 0)) * CELL_SIZE - from.x) / dir.x
+        : Infinity;
+    let tMaxZ =
+      stepZ !== 0
+        ? ((cz + (stepZ > 0 ? 1 : 0)) * CELL_SIZE - from.z) / dir.z
+        : Infinity;
+    const tDeltaX = stepX !== 0 ? Math.abs(CELL_SIZE / dir.x) : Infinity;
+    const tDeltaZ = stepZ !== 0 ? Math.abs(CELL_SIZE / dir.z) : Infinity;
+
+    const addCell = (gx: number, gz: number) => {
+      const k = this.cellKey(gx, gz);
+      const bList = this.boxGrid.get(k);
+      if (bList) {
+        for (let i = 0; i < bList.length; i++) {
+          const id = bList[i];
+          if (this.boxStamp[id] !== stamp) {
+            this.boxStamp[id] = stamp;
+            boxCandidates.push(id);
+          }
+        }
+      }
+      const cList = this.cylGrid.get(k);
+      if (cList) {
+        for (let i = 0; i < cList.length; i++) {
+          const id = cList[i];
+          if (this.cylStamp[id] !== stamp) {
+            this.cylStamp[id] = stamp;
+            cylCandidates.push(id);
+          }
+        }
+      }
+      const eList = this.ellGrid.get(k);
+      if (eList) {
+        for (let i = 0; i < eList.length; i++) {
+          const id = eList[i];
+          if (this.ellStamp[id] !== stamp) {
+            this.ellStamp[id] = stamp;
+            ellCandidates.push(id);
+          }
+        }
+      }
+    };
+
+    addCell(cx, cz);
+    let guard = 0;
+    while ((cx !== endCx || cz !== endCz) && guard < 96) {
+      guard++;
+      if (tMaxX < tMaxZ) {
+        if (tMaxX > maxDist) break;
+        tMaxX += tDeltaX;
+        cx += stepX;
+      } else {
+        if (tMaxZ > maxDist) break;
+        tMaxZ += tDeltaZ;
+        cz += stepZ;
+      }
+      addCell(cx, cz);
+    }
+
+    // 1. Boxes (early-out)
+    for (let bi = 0; bi < boxCandidates.length; bi++) {
+      const b = this.boxes[boxCandidates[bi]];
+      if (!b.enabled) continue;
+      let t1 = (b.minX - from.x) * invX;
+      let t2 = (b.maxX - from.x) * invX;
+      let tmin = Math.min(t1, t2);
+      let tmax = Math.max(t1, t2);
+
+      t1 = (b.minY - from.y) * invY;
+      t2 = (b.maxY - from.y) * invY;
+      tmin = Math.max(tmin, Math.min(t1, t2));
+      tmax = Math.min(tmax, Math.max(t1, t2));
+
+      t1 = (b.minZ - from.z) * invZ;
+      t2 = (b.maxZ - from.z) * invZ;
+      tmin = Math.max(tmin, Math.min(t1, t2));
+      tmax = Math.min(tmax, Math.max(t1, t2));
+
+      if (tmax >= Math.max(0.01, tmin) && tmin < maxDist) return false;
+    }
+
+    // 2. Cylinders (early-out)
+    for (let ci = 0; ci < cylCandidates.length; ci++) {
+      const c = this.cylinders[cylCandidates[ci]];
+      if (!c.enabled) continue;
+      const ocx = from.x - c.x;
+      const ocz = from.z - c.z;
+      const a = dir.x * dir.x + dir.z * dir.z;
+      const rSq = c.radius * c.radius;
+      if (a > 1e-8) {
+        const b = 2 * (ocx * dir.x + ocz * dir.z);
+        const cv = ocx * ocx + ocz * ocz - rSq;
+        const disc = b * b - 4 * a * cv;
+        if (disc >= 0) {
+          const sqrtD = Math.sqrt(disc);
+          let t = (-b - sqrtD) / (2 * a);
+          if (t < 0.01) t = (-b + sqrtD) / (2 * a);
+          if (t >= 0.01 && t < maxDist) {
+            const hy = from.y + dir.y * t;
+            if (hy >= c.minY && hy <= c.maxY) return false;
+          }
+        }
+      }
+      if (Math.abs(dir.y) > 1e-8) {
+        for (let capIdx = 0; capIdx < 2; capIdx++) {
+          const capY = capIdx === 0 ? c.maxY : c.minY;
+          const t = (capY - from.y) / dir.y;
+          if (t >= 0.01 && t < maxDist) {
+            const hx = from.x + dir.x * t - c.x;
+            const hz = from.z + dir.z * t - c.z;
+            if (hx * hx + hz * hz <= rSq) return false;
+          }
+        }
+      }
+    }
+
+    // 3. Ellipsoids (early-out)
+    for (let ei = 0; ei < ellCandidates.length; ei++) {
+      const e = this.ellipsoids[ellCandidates[ei]];
+      if (!e.enabled) continue;
+      const ox = (from.x - e.cx) / e.rx;
+      const oy = (from.y - e.cy) / e.ry;
+      const oz = (from.z - e.cz) / e.rz;
+      const dxE = dir.x / e.rx;
+      const dyE = dir.y / e.ry;
+      const dzE = dir.z / e.rz;
+      const a = dxE * dxE + dyE * dyE + dzE * dzE;
+      const b = 2 * (ox * dxE + oy * dyE + oz * dzE);
+      const cv = ox * ox + oy * oy + oz * oz - 1;
+      const disc = b * b - 4 * a * cv;
+      if (disc < 0) continue;
+      const sqrtD = Math.sqrt(disc);
+      let t = (-b - sqrtD) / (2 * a);
+      if (t < 0.01) t = (-b + sqrtD) / (2 * a);
+      if (t >= 0.01 && t < maxDist) return false;
+    }
+
+    // 4. Ramps (early-out; raycastRamp returns -1 on miss!)
+    for (let ri = 0; ri < this.ramps.length; ri++) {
+      const rt = this.raycastRamp(this.ramps[ri], from, dir, maxDist, this.tmpNormal);
+      if (rt >= 0.01 && rt < maxDist) {
+        return false;
+      }
+    }
+
+    // 5. Terrain raymarch (skip if both endpoints above maxTerrainY!)
+    if (from.y > this.maxTerrainY && to.y > this.maxTerrainY) return true;
+    const marchStep = 1.6;
+    let prevT = 0;
+    let prevAbove = from.y - this.terrain.getHeight(from.x, from.z);
+    if (prevAbove <= 0 && dir.y <= 0) return false;
+    while (prevT < maxDist) {
+      const t = Math.min(maxDist, prevT + marchStep);
+      const px = from.x + dir.x * t;
+      const py = from.y + dir.y * t;
+      const pz = from.z + dir.z * t;
+      const above = py - this.terrain.getHeight(px, pz);
+      if (above <= 0 && prevAbove >= 0) return false;
+      prevT = t;
+      prevAbove = above;
+    }
+
+    return true;
   }
 }

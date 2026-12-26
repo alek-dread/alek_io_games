@@ -179,6 +179,7 @@ export class PostProcessPipeline {
       this.composer.setSize(w, h);
       if (this.bloomPass) {
         this.bloomPass.strength = quality === 'high' ? 0.16 : 0.12;
+        this.bloomPass.setSize(Math.max(1, Math.floor(w * 0.5)), Math.max(1, Math.floor(h * 0.5)));
       }
     }
 
@@ -220,7 +221,8 @@ export class PostProcessPipeline {
     this.composer.setPixelRatio(this.renderer.getPixelRatio());
     this.composer.setSize(w, h);
     if (this.bloomPass) {
-      this.bloomPass.resolution.set(Math.max(1, Math.floor(w * 0.5)), Math.max(1, Math.floor(h * 0.5)));
+      // Explicitly keep UnrealBloomPass at DPR-independent half resolution (prevents 4x-9x fillrate spike on resize!)
+      this.bloomPass.setSize(Math.max(1, Math.floor(w * 0.5)), Math.max(1, Math.floor(h * 0.5)));
     }
   }
 
@@ -247,11 +249,14 @@ export class PostProcessPipeline {
       this.renderTarget.dispose();
       this.renderTarget = null;
     }
+    if (this.gradePass) {
+      this.gradePass.dispose();
+      this.gradePass = null;
+    }
     if (this.composer) {
       this.composer.dispose();
       this.composer = null;
     }
-    this.gradePass = null;
   }
 
   dispose(): void {

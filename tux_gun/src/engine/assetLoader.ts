@@ -70,7 +70,6 @@ export interface LoadedModelAsset {
 
 export interface EnvironmentPack {
   envMap: THREE.Texture;
-  skyTexture: THREE.Texture;
   dispose: () => void;
 }
 
@@ -256,13 +255,13 @@ export class AssetBank {
       pmrem.compileEquirectangularShader();
       const rt = pmrem.fromEquirectangular(hdrTex);
       pmrem.dispose();
+      // Raw equirectangular HDR texture is no longer needed once baked into PMREM envMap (saves megabytes of VRAM!)
+      hdrTex.dispose();
 
       const pack: EnvironmentPack = {
         envMap: rt.texture,
-        skyTexture: hdrTex,
         dispose: () => {
           rt.dispose();
-          hdrTex.dispose();
         },
       };
       this.envCache.set(mapId, pack);
@@ -294,7 +293,9 @@ export class AssetBank {
           if (!mesh.isMesh || !mesh.geometry) return;
 
           // Bake any residual node matrix into a clean template geometry for zero-overhead instancing
-          const geo = mesh.geometry.clone();
+          const rawGeo = mesh.geometry;
+          const geo = rawGeo.clone();
+          rawGeo.dispose();
           if (!mesh.matrixWorld.equals(new THREE.Matrix4())) {
             geo.applyMatrix4(mesh.matrixWorld);
           }
@@ -421,9 +422,7 @@ export class AssetBank {
       'helicopter',
       'cargo_truck',
       'apc_vehicle',
-      'utility_4x4',
       'combat_helmet',
-      'tactical_vest',
       'tactical_backpack',
       'ski_goggles',
       'baseball_cap',

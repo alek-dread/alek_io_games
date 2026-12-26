@@ -26,6 +26,31 @@ import {
 import type { MultiplayerLobbyState, WorldMarkerData } from '../game/gameEngine';
 import { buildInviteUrl, normalizeRoomCode } from '../net/protocol';
 
+/**
+ * Smoothly fades non-hostile HUD world markers (flags, ally nameplates) when they overlap
+ * the center aim reticle or while aiming down sights, keeping enemy spotted tags crisp.
+ */
+export function computeMarkerCenterOpacity(
+  kind: WorldMarkerData['kind'],
+  screenX: number,
+  screenY: number,
+  viewportW: number,
+  viewportH: number,
+  adsAlpha: number
+): number {
+  if (kind === 'spotted' || kind === 'c4' || kind === 'revive') {
+    return kind === 'spotted' ? 0.96 : 0.92;
+  }
+  const dx = screenX - viewportW * 0.5;
+  const dy = screenY - viewportH * 0.5;
+  const distPx = Math.hypot(dx, dy);
+  const fadeRadius = kind === 'flag' ? 140 : 110;
+  const tDist = Math.max(0, Math.min(1, distPx / fadeRadius));
+  const minCenter = adsAlpha > 0.35 ? 0.16 : 0.32;
+  const baseOpacity = minCenter + (1 - minCenter) * (tDist * tDist);
+  return adsAlpha > 0.35 && kind === 'flag' ? Math.min(baseOpacity, 0.72) : baseOpacity;
+}
+
 export interface HudActions {
   onStartMatch: (settings: GameSettings) => void;
   onResumeMatch: () => void;
@@ -1138,7 +1163,7 @@ export class HudController {
       if (snap.scopeRange !== null) {
         this.scopeRangeEl.textContent = `RNG ${snap.scopeRange}${t('unitMeter')}`;
       }
-      this.scopeRing.style.transform = `translate(${(snap.scopeSwayX * 8).toFixed(1)}px, ${(snap.scopeSwayY * 8).toFixed(1)}px)`;
+      this.scopeRing.style.transform = `translate(${(-snap.scopeSwayX * 8).toFixed(1)}px, ${(-snap.scopeSwayY * 8).toFixed(1)}px)`;
       this.scopeBreathEl.textContent = snap.holdingBreath ? t('scopeBreathSteady') : t('scopeHoldBreath');
       this.scopeBreathEl.classList.toggle('steady', snap.holdingBreath);
     }
@@ -1212,6 +1237,7 @@ export class HudController {
           b.addEventListener('click', () => {
             this.actions.onSelectSpawn(sp.id);
             this.lastSpawnListSig = '';
+            b.blur();
           });
           this.spawnPointsList.appendChild(b);
         }
@@ -1221,10 +1247,10 @@ export class HudController {
       this.lastSpawnListSig = '';
     }
 
-    this.updateWorldMarkers(markers);
+    this.updateWorldMarkers(markers, snap.adsAlpha);
   }
 
-  private updateWorldMarkers(markers: WorldMarkerData[]): void {
+  private updateWorldMarkers(markers: WorldMarkerData[], adsAlpha = 0): void {
     while (this.markerPool.length < markers.length) {
       const root = document.createElement('div');
       root.className = 'w-marker';
@@ -1249,6 +1275,8 @@ export class HudController {
       if (node.style.display !== 'flex') node.style.display = 'flex';
       // GPU-composited transform avoids triggering layout reflow on every HUD tick!
       node.style.transform = `translate3d(${m.screenX.toFixed(1)}px, ${m.screenY.toFixed(1)}px, 0) translate(-50%, -50%)`;
+      const opacity = computeMarkerCenterOpacity(m.kind, m.screenX, m.screenY, window.innerWidth, window.innerHeight, adsAlpha);
+      node.style.opacity = opacity.toFixed(2);
       if (m.kind === 'flag') {
         const cls = `w-marker flag ${m.contested ? 'contested' : m.team ?? ''}`;
         if (node.className !== cls) node.className = cls;

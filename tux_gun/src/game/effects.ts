@@ -71,6 +71,7 @@ export interface ActiveGrenade {
   impactDetonate: boolean;
   kind: ProjectileKind;
   trailAccum: number;
+  directHitVehicleId?: string;
 }
 
 export type DeployableKind = 'medbag' | 'ammobox' | 'mine' | 'sensor' | 'c4';
@@ -438,10 +439,12 @@ export class EffectsManager {
 
   setDynamicLightsEnabled(enabled: boolean): void {
     this.dynamicLightsEnabled = enabled;
-    if (!enabled) {
-      for (let i = 0; i < this.blastLights.length; i++) {
+    for (let i = 0; i < this.blastLights.length; i++) {
+      // Keep visible fixed to dynamicLightsEnabled so WebGL never recompiles shaders on explosion!
+      this.blastLights[i].light.visible = enabled;
+      if (!enabled) {
         this.blastLights[i].light.intensity = 0;
-        this.blastLights[i].light.visible = false;
+        this.blastLights[i].age = this.blastLights[i].maxAge;
       }
     }
   }
@@ -484,16 +487,41 @@ export class EffectsManager {
     this.weatherKind = kind;
     if (this.snowPoints) {
       const mat = this.snowPoints.material as THREE.PointsMaterial;
-      mat.color.setHex(kind === 'dust' ? 0xe8c796 : 0xf4f9ff);
-      mat.opacity = kind === 'dust' ? 0.42 : 0.72;
-      mat.size = kind === 'dust' ? 0.42 : 0.34;
+      mat.color.setHex(kind === 'dust' ? 0xd8b482 : 0xf4f9ff);
+      mat.opacity = kind === 'dust' ? 0.22 : 0.72;
+      mat.size = kind === 'dust' ? 0.24 : 0.34;
     }
   }
 
   applyQuality(quality: QualityConfig): void {
+    const prevPartLimit = this.particleLimit;
+    const prevAddLimit = this.addParticleLimit;
+    const prevDecalLimit = this.decalLimit;
     this.particleLimit = Math.min(MAX_PARTICLES_CAP, quality.maxParticles);
     this.addParticleLimit = Math.min(MAX_ADD_PARTICLES_CAP, Math.round(quality.maxParticles * 0.58));
     this.decalLimit = Math.min(MAX_DECALS_CAP, quality.maxDecals);
+
+    // Hide any orphaned instances if quality preset shrank pool caps mid-match
+    if (this.particleLimit < prevPartLimit) {
+      for (let i = this.particleLimit; i < prevPartLimit; i++) {
+        this.particles[i].active = false;
+        this.hideInstance(this.particleMesh, i);
+      }
+      this.particleMesh.instanceMatrix.needsUpdate = true;
+    }
+    if (this.addParticleLimit < prevAddLimit) {
+      for (let i = this.addParticleLimit; i < prevAddLimit; i++) {
+        this.addParticles[i].active = false;
+        this.hideInstance(this.addParticleMesh, i);
+      }
+      this.addParticleMesh.instanceMatrix.needsUpdate = true;
+    }
+    if (this.decalLimit < prevDecalLimit) {
+      for (let i = this.decalLimit; i < prevDecalLimit; i++) {
+        this.hideInstance(this.decalMesh, i);
+      }
+      this.decalMesh.instanceMatrix.needsUpdate = true;
+    }
 
     if (this.snowPoints) {
       this.root.remove(this.snowPoints);
@@ -515,10 +543,10 @@ export class EffectsManager {
       geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
       const mat = new THREE.PointsMaterial({
         map: this.textures.softParticle,
-        color: this.weatherKind === 'dust' ? 0xe8c796 : 0xf4f9ff,
-        size: this.weatherKind === 'dust' ? 0.42 : 0.34,
+        color: this.weatherKind === 'dust' ? 0xd8b482 : 0xf4f9ff,
+        size: this.weatherKind === 'dust' ? 0.24 : 0.34,
         transparent: true,
-        opacity: this.weatherKind === 'dust' ? 0.42 : 0.72,
+        opacity: this.weatherKind === 'dust' ? 0.22 : 0.72,
         depthWrite: false,
       });
       this.snowPositions = positions;
@@ -1498,14 +1526,13 @@ export class EffectsManager {
       this.addParticleAlphaAttr.needsUpdate = true;
     }
 
-    // 2C. Decay dynamic explosion / cannon flash point lights
+    // 2C. Decay dynamic explosion / cannon flash point lights (intensity-only toggle -> zero shader recompile!)
     for (let i = 0; i < this.blastLights.length; i++) {
       const bl = this.blastLights[i];
-      if (!bl.light.visible) continue;
+      if (!bl.light.visible || bl.light.intensity <= 0) continue;
       bl.age += dt;
       if (bl.age >= bl.maxAge) {
         bl.light.intensity = 0;
-        bl.light.visible = false;
       } else {
         const remain = 1 - bl.age / bl.maxAge;
         bl.light.intensity = bl.peakIntensity * remain * remain;

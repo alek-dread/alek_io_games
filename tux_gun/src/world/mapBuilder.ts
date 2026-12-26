@@ -542,7 +542,13 @@ export function buildTuxOutpostMap(
     }
   };
 
-  // Tactical outpost floodlight mast (clean CC0 street_lamp poles in yards; realistic 4.9m mobile light_tower at HQs!)
+  // Tactical outpost floodlight mast (clean CC0 street_lamp poles in yards; realistic mobile light_tower at HQs!)
+  const getUniformHeight = (id: 'light_tower' | 'street_lamp', tw: number, th: number, td: number): number => {
+    const m = assets?.getModel(id);
+    if (!m) return th;
+    const u = Math.min(tw / Math.max(1e-4, m.dims.x), th / Math.max(1e-4, m.dims.y), td / Math.max(1e-4, m.dims.z));
+    return m.dims.y * u;
+  };
   const addLampPost = (x: number, z: number, facingRad = 0) => {
     const y = getTerrainHeight(x, z);
     collision.addBox(x, y + 0.32, z, 0.72, 0.64, 0.72, 'concrete');
@@ -550,10 +556,12 @@ export function buildTuxOutpostMap(
     const isHqPad = Math.abs(z) > 72;
     if (isHqPad && props.has('light_tower')) {
       props.addFitted('light_tower', x, y, z, 1.75, 4.9, 2.25, facingRad, undefined, true);
-      batcher.addBox('lampGlow', x + Math.sin(facingRad) * 0.2, y + 4.65, z + Math.cos(facingRad) * 0.2, 0.75, 0.18, 0.24, facingRad);
+      const h = getUniformHeight('light_tower', 1.75, 4.9, 2.25);
+      batcher.addBox('lampGlow', x + Math.sin(facingRad) * 0.16, y + h * 0.88, z + Math.cos(facingRad) * 0.16, 0.62, 0.16, 0.22, facingRad);
     } else if (props.has('street_lamp')) {
       props.addFitted('street_lamp', x, y, z, 3.6, 6.9, 0.9, facingRad + Math.PI * 0.5, 0x8ea0b2, true);
-      batcher.addBox('lampGlow', x + Math.sin(facingRad) * 1.15, y + 6.55, z + Math.cos(facingRad) * 1.15, 0.52, 0.14, 0.3, facingRad);
+      const h = getUniformHeight('street_lamp', 3.6, 6.9, 0.9);
+      batcher.addBox('lampGlow', x + Math.sin(facingRad) * 1.15, y + h * 0.96, z + Math.cos(facingRad) * 1.15, 0.48, 0.12, 0.28, facingRad);
     } else {
       batcher.addCylinder('steelDark', x, y + 3.4, z, 0.12, 0.18, 6.8, 7);
       batcher.addBox('concreteDark', x, y + 0.32, z, 0.72, 0.64, 0.72);
@@ -619,10 +627,18 @@ export function buildTuxOutpostMap(
   // Concrete base apron
   batcher.addBox('asphalt', 0, hqBlueY + 0.03, 96, 36, 0.12, 26);
 
-  // Helipad decal plane (PBR concrete-tarmac matte sheen)
+  // Helipad decal plane (PBR concrete-tarmac matte sheen with polygonOffset to prevent distance Z-fighting)
   const helipadMesh = new THREE.Mesh(
     new THREE.PlaneGeometry(13, 13),
-    new THREE.MeshStandardMaterial({ map: textures.helipad, roughness: 0.82, metalness: 0.06, envMapIntensity: 0.72 })
+    new THREE.MeshStandardMaterial({
+      map: textures.helipad,
+      roughness: 0.82,
+      metalness: 0.06,
+      envMapIntensity: 0.72,
+      polygonOffset: true,
+      polygonOffsetFactor: -1,
+      polygonOffsetUnits: -2,
+    })
   );
   helipadMesh.rotation.x = -Math.PI / 2;
   helipadMesh.position.set(-10, hqBlueY + 0.12, 97);
@@ -652,7 +668,7 @@ export function buildTuxOutpostMap(
     envMapIntensity: 1.05,
   });
   if (heliGlb) {
-    heliGlb.position.set(heliX, hqBlueY + 0.08, heliZ + 0.6);
+    heliGlb.position.set(heliX, hqBlueY + 0.13, heliZ + 0.6);
     root.add(heliGlb);
     heliGlb.traverse((o) => {
       if ((o as THREE.Mesh).isMesh) extraShadowCasters.push(o);

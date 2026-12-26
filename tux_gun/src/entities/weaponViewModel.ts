@@ -204,6 +204,9 @@ function makeProceduralDataTexture(
   }
 
   const tex = new THREE.DataTexture(data, size, size, THREE.RGBAFormat);
+  if (!kind.endsWith('_bump')) {
+    tex.colorSpace = THREE.SRGBColorSpace;
+  }
   tex.wrapS = THREE.RepeatWrapping;
   tex.wrapT = THREE.RepeatWrapping;
   const dense =
@@ -1157,7 +1160,7 @@ export class WeaponViewModel {
         muzzleAnchor,
         ejectAnchor,
         hipPos: new THREE.Vector3(0.24, -0.23, -0.43),
-        adsPos: new THREE.Vector3(0, -sightCenterY, -0.25),
+        adsPos: new THREE.Vector3(0, -sightCenterY, -0.30),
         sightCenterY,
         baseMagPos: mag.position.clone(),
         baseMagRot: mag.rotation.clone(),
@@ -1864,7 +1867,7 @@ export class WeaponViewModel {
         muzzleAnchor,
         ejectAnchor,
         hipPos: new THREE.Vector3(0.26, -0.25, -0.45),
-        adsPos: new THREE.Vector3(0, -sightCenterY, -0.27),
+        adsPos: new THREE.Vector3(0, -sightCenterY, -0.33),
         sightCenterY,
         baseMagPos: mag.position.clone(),
         baseMagRot: mag.rotation.clone(),
@@ -1985,7 +1988,7 @@ export class WeaponViewModel {
         muzzleAnchor,
         ejectAnchor,
         hipPos: new THREE.Vector3(0.26, -0.25, -0.46),
-        adsPos: new THREE.Vector3(0, -sightCenterY, -0.28),
+        adsPos: new THREE.Vector3(0, -sightCenterY, -0.34),
         sightCenterY,
         baseMagPos: mag.position.clone(),
         baseMagRot: mag.rotation.clone(),
@@ -2438,7 +2441,7 @@ export class WeaponViewModel {
         muzzleAnchor,
         ejectAnchor,
         hipPos: new THREE.Vector3(0.21, -0.21, -0.37),
-        adsPos: new THREE.Vector3(0, -sightCenterY, -0.26),
+        adsPos: new THREE.Vector3(0, -sightCenterY, -0.31),
         sightCenterY,
         baseMagPos: mag.position.clone(),
         baseMagRot: mag.rotation.clone(),

@@ -1,5 +1,24 @@
 import type { WeaponId, WeaponSpec } from '../types';
 
+/**
+ * Computes comfortable stereo pan (-0.85..+0.85) for a world sound source relative to the listener's yaw.
+ * Listener faces (-sin(yaw), -cos(yaw)); listener right vector is (+cos(yaw), -sin(yaw)).
+ */
+export function computeStereoPan(
+  sourcePos: { x: number; z: number },
+  listenerPos: { x: number; z: number },
+  listenerYaw: number
+): number {
+  const dx = sourcePos.x - listenerPos.x;
+  const dz = sourcePos.z - listenerPos.z;
+  const dist = Math.hypot(dx, dz);
+  if (dist < 0.5) return 0;
+  const rightX = Math.cos(listenerYaw);
+  const rightZ = -Math.sin(listenerYaw);
+  const dot = (dx * rightX + dz * rightZ) / dist;
+  return Math.max(-0.85, Math.min(0.85, dot * 0.85));
+}
+
 interface WeaponAcousticProfile {
   dur: number;
   nWaveMs: number;
@@ -899,7 +918,19 @@ export class SoundEngine {
     osc.stop(t + 0.038);
   }
 
-  playWeaponFire(kind: WeaponId | WeaponSpec['category'], distance = 0): void {
+  private connectWithPan(node: AudioNode, pan: number): void {
+    if (!this.ctx || !this.masterGain) return;
+    if (Math.abs(pan) > 0.02 && typeof this.ctx.createStereoPanner === 'function') {
+      const panner = this.ctx.createStereoPanner();
+      panner.pan.value = Math.max(-0.9, Math.min(0.9, pan));
+      node.connect(panner);
+      panner.connect(this.masterGain);
+    } else {
+      node.connect(this.masterGain);
+    }
+  }
+
+  playWeaponFire(kind: WeaponId | WeaponSpec['category'], distance = 0, pan = 0): void {
     if (!this.ensureReady() || !this.ctx || !this.masterGain) return;
     const now = this.ctx.currentTime;
 
@@ -908,11 +939,11 @@ export class SoundEngine {
       : CATEGORY_FALLBACK[kind as WeaponSpec['category']] ?? 'ak_tux';
     const profile = WEAPON_ACOUSTICS[weaponId];
 
-    // Throttle distant AI shots cleanly to stay crisp during intense 24-bot firefights
+    // Throttle distant AI shots cleanly (>25m) while NEVER muting nearby close-range threats!
     if (distance > 1) {
       if (distance > 125) return;
-      if (now >= this.lastRemoteShotTime && now - this.lastRemoteShotTime < 0.038) return;
-      this.lastRemoteShotTime = now;
+      if (distance >= 25 && now >= this.lastRemoteShotTime && now - this.lastRemoteShotTime < 0.038) return;
+      if (distance >= 25) this.lastRemoteShotTime = now;
     }
 
     const buf = this.weaponBuffers.get(weaponId);
@@ -942,7 +973,7 @@ export class SoundEngine {
 
     src.connect(airLp);
     airLp.connect(outGain);
-    outGain.connect(this.masterGain);
+    this.connectWithPan(outGain, close ? 0 : pan);
 
     // Outdoor alpine valley reflection send (grows with distance on unsuppressed calibers)
     const reverbSend = Math.min(
@@ -1447,14 +1478,14 @@ export class SoundEngine {
     src.start(now, Math.random() * 0.8, dur + 0.015);
   }
 
-  playExplosion(distance = 0): void {
+  playExplosion(distance = 0, pan = 0): void {
     if (!this.ensureReady() || !this.ctx || !this.masterGain || !this.noiseBuffer) return;
     const now = this.ctx.currentTime;
     const atten = Math.max(0.07, 1 / (1 + distance * 0.028));
 
     const expOut = this.ctx.createGain();
     expOut.gain.value = 1.0;
-    expOut.connect(this.masterGain);
+    this.connectWithPan(expOut, distance < 2 ? 0 : pan);
     if (this.reverbNode) {
       const wet = this.ctx.createGain();
       wet.gain.value = Math.min(1.0, 0.72 * atten + 0.16);
@@ -1704,10 +1735,13 @@ export class SoundEngine {
   /**
    * 30mm IFV Autocannon rhythmic heavy thump!
    */
-  playAutocannon(distance = 0): void {
+  playAutocannon(distance = 0, pan = 0): void {
     if (!this.ensureReady() || !this.ctx || !this.masterGain || !this.noiseBuffer) return;
     const now = this.ctx.currentTime;
     const atten = Math.max(0.07, 1 / (1 + distance * 0.024));
+    const bus = this.ctx.createGain();
+    bus.gain.value = 1.0;
+    this.connectWithPan(bus, distance < 2 ? 0 : pan);
 
     const osc = this.ctx.createOscillator();
     const og = this.ctx.createGain();
@@ -1717,7 +1751,7 @@ export class SoundEngine {
     og.gain.setValueAtTime(Math.max(0.004, 0.78 * atten), now);
     og.gain.exponentialRampToValueAtTime(0.001, now + 0.16);
     osc.connect(og);
-    og.connect(this.masterGain);
+    og.connect(bus);
     osc.start(now);
     osc.stop(now + 0.18);
 
@@ -1732,17 +1766,20 @@ export class SoundEngine {
     ng.gain.exponentialRampToValueAtTime(0.001, now + 0.18);
     n.connect(bp);
     bp.connect(ng);
-    ng.connect(this.masterGain);
+    ng.connect(bus);
     n.start(now, Math.random() * 0.4, 0.2);
   }
 
   /**
    * .50cal Roof HMG deep rapid bark!
    */
-  playHeavyMg(distance = 0): void {
+  playHeavyMg(distance = 0, pan = 0): void {
     if (!this.ensureReady() || !this.ctx || !this.masterGain || !this.noiseBuffer) return;
     const now = this.ctx.currentTime;
     const atten = Math.max(0.06, 1 / (1 + distance * 0.026));
+    const bus = this.ctx.createGain();
+    bus.gain.value = 1.0;
+    this.connectWithPan(bus, distance < 2 ? 0 : pan);
 
     const n = this.ctx.createBufferSource();
     n.buffer = this.noiseBuffer;
@@ -1755,7 +1792,7 @@ export class SoundEngine {
     ng.gain.exponentialRampToValueAtTime(0.001, now + 0.095);
     n.connect(bp);
     bp.connect(ng);
-    ng.connect(this.masterGain);
+    ng.connect(bus);
     n.start(now, Math.random() * 0.4, 0.11);
 
     const punch = this.ctx.createOscillator();

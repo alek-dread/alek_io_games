@@ -19,6 +19,18 @@ export interface MinimapVehicle {
   team: Team | null;
   alive: boolean;
   occupied: boolean;
+  spottedTimer?: number;
+  fireVisibleTimer?: number;
+}
+
+/**
+ * Minimap fairness rule: friendly and unoccupied vehicles are visible, while enemy-occupied
+ * vehicles remain hidden until spotted, firing, or swept by UAV/motion sensor.
+ */
+export function shouldShowVehicleOnMinimap(v: MinimapVehicle, playerTeam: Team, uavActive: boolean): boolean {
+  if (!v.alive) return false;
+  if (!v.occupied || !v.team || v.team === playerTeam) return true;
+  return uavActive || (v.spottedTimer ?? 0) > 0 || (v.fireVisibleTimer ?? 0) > 0;
 }
 
 /**
@@ -72,11 +84,12 @@ export class TacticalMinimap {
     vehicles: MinimapVehicle[],
     playerTeam: Team,
     targetSize: number,
+    uavActive: boolean,
     scale = 1
   ): void {
     for (let i = 0; i < vehicles.length; i++) {
       const v = vehicles[i];
-      if (!v.alive) continue;
+      if (!shouldShowVehicleOnMinimap(v, playerTeam, uavActive)) continue;
       const vx = this.worldToPx(v.x, targetSize);
       const vy = this.worldToPx(v.z, targetSize);
       const col =
@@ -141,7 +154,7 @@ export class TacticalMinimap {
     ctx.fillRect(0, 0, s, s);
 
     if (vehicles.length > 0) {
-      this.drawVehicles(ctx, vehicles, playerTeam, s, 1.3);
+      this.drawVehicles(ctx, vehicles, playerTeam, s, uavActive, 1.3);
     }
 
     if (showActors) {
@@ -358,7 +371,7 @@ export class TacticalMinimap {
     }
 
     if (vehicles.length > 0) {
-      this.drawVehicles(ctx, vehicles, player.team, s, 0.95);
+      this.drawVehicles(ctx, vehicles, player.team, s, uavActive, 0.95);
     }
 
     ctx.font = 'bold 9px monospace';

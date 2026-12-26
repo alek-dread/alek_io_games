@@ -431,6 +431,9 @@ export interface VehicleAssetCache {
   // Shared debris geometries
   debrisPlateGeo: THREE.BoxGeometry;
   debrisWheelGeo: THREE.CylinderGeometry;
+  mergedGroups: Map<string, Array<{ geo: THREE.BufferGeometry; mat: THREE.Material }>>;
+  sharedGeos: Map<string, THREE.BufferGeometry>;
+  getSharedGeo: <T extends THREE.BufferGeometry>(key: string, factory: () => T) => T;
   disposableGeos: THREE.BufferGeometry[];
   disposableTexs: THREE.Texture[];
   assets?: AssetBank;
@@ -725,6 +728,17 @@ export function createVehicleAssetCache(textures: TextureLibrary, assets?: Asset
     wreckEmberMat,
   ];
 
+  const mergedGroups = new Map<string, Array<{ geo: THREE.BufferGeometry; mat: THREE.Material }>>();
+  const sharedGeos = new Map<string, THREE.BufferGeometry>();
+  const getSharedGeo = <T extends THREE.BufferGeometry>(key: string, factory: () => T): T => {
+    const existing = sharedGeos.get(key);
+    if (existing) return existing as T;
+    const created = factory();
+    sharedGeos.set(key, created);
+    disposableGeos.push(created);
+    return created;
+  };
+
   return {
     hullMat,
     hullDesertMat,
@@ -762,10 +776,15 @@ export function createVehicleAssetCache(textures: TextureLibrary, assets?: Asset
     wreckEmberMat,
     debrisPlateGeo,
     debrisWheelGeo,
+    mergedGroups,
+    sharedGeos,
+    getSharedGeo,
     disposableGeos,
     disposableTexs,
     assets,
     dispose: () => {
+      mergedGroups.clear();
+      sharedGeos.clear();
       for (const g of disposableGeos) g.dispose();
       for (const m of allMats) m.dispose();
       for (const t of disposableTexs) t.dispose();
@@ -946,16 +965,7 @@ class VehiclePartBatcher {
     this.pushGeo(mat, g, x, y, z);
   }
 
-  /**
-   * Flushes all accumulated parts into a SINGLE vertex-colored mesh (1 draw call total!),
-   * used to collapse multi-material military wheels into 1 draw call per wheel!
-   */
-  flushSingleVertexColored(
-    parent: THREE.Object3D,
-    sharedVertexMat: THREE.Material,
-    castShadow: boolean,
-    disposableGeos: THREE.BufferGeometry[]
-  ): THREE.Mesh | null {
+  buildSingleVertexColoredGeo(): THREE.BufferGeometry | null {
     const all: THREE.BufferGeometry[] = [];
     for (const [mat, geos] of this.buckets.entries()) {
       const col = (mat as THREE.MeshPhongMaterial).color ?? new THREE.Color(0x808080);
@@ -975,6 +985,20 @@ class VehiclePartBatcher {
     if (all.length === 0) return null;
     const merged = mergeGeometries(all, false);
     for (const g of all) g.dispose();
+    return merged ?? null;
+  }
+
+  /**
+   * Flushes all accumulated parts into a SINGLE vertex-colored mesh (1 draw call total!),
+   * used to collapse multi-material military wheels into 1 draw call per wheel!
+   */
+  flushSingleVertexColored(
+    parent: THREE.Object3D,
+    sharedVertexMat: THREE.Material,
+    castShadow: boolean,
+    disposableGeos: THREE.BufferGeometry[]
+  ): THREE.Mesh | null {
+    const merged = this.buildSingleVertexColoredGeo();
     if (!merged) return null;
     disposableGeos.push(merged);
     const mesh = new THREE.Mesh(merged, sharedVertexMat);
@@ -1000,6 +1024,62 @@ class VehiclePartBatcher {
     }
     this.buckets.clear();
     return out;
+  }
+
+  flushCached(cache: VehicleAssetCache, key: string, parent: THREE.Object3D, castShadow: boolean): THREE.Mesh[] {
+    let entries = cache.mergedGroups.get(key);
+    if (!entries) {
+      entries = [];
+      for (const [mat, geos] of this.buckets.entries()) {
+        if (geos.length === 0) continue;
+        const merged = mergeGeometries(geos, false);
+        for (const g of geos) g.dispose();
+        if (!merged) continue;
+        cache.disposableGeos.push(merged);
+        entries.push({ geo: merged, mat });
+      }
+      cache.mergedGroups.set(key, entries);
+    } else {
+      for (const geos of this.buckets.values()) {
+        for (const g of geos) g.dispose();
+      }
+    }
+    this.buckets.clear();
+    const out: THREE.Mesh[] = [];
+    for (let i = 0; i < entries.length; i++) {
+      const mat = entries[i].mat;
+      const mesh = new THREE.Mesh(entries[i].geo, mat);
+      mesh.castShadow = castShadow && !mat.transparent;
+      mesh.receiveShadow = !mat.transparent;
+      parent.add(mesh);
+      out.push(mesh);
+    }
+    return out;
+  }
+
+  static attachCached(
+    cache: VehicleAssetCache,
+    key: string,
+    parent: THREE.Object3D,
+    castShadow: boolean,
+    buildFn: (b: VehiclePartBatcher) => void
+  ): THREE.Mesh[] {
+    const existing = cache.mergedGroups.get(key);
+    if (existing) {
+      const out: THREE.Mesh[] = [];
+      for (let i = 0; i < existing.length; i++) {
+        const mat = existing[i].mat;
+        const mesh = new THREE.Mesh(existing[i].geo, mat);
+        mesh.castShadow = castShadow && !mat.transparent;
+        mesh.receiveShadow = !mat.transparent;
+        parent.add(mesh);
+        out.push(mesh);
+      }
+      return out;
+    }
+    const b = new VehiclePartBatcher();
+    buildFn(b);
+    return b.flushCached(cache, key, parent, castShadow);
   }
 }
 
@@ -1262,9 +1342,24 @@ export class MilitaryVehicle {
 
   private cache: VehicleAssetCache;
   private ownedGeos: THREE.BufferGeometry[] = [];
-  private leftWheels: THREE.Object3D[] = [];
-  private rightWheels: THREE.Object3D[] = [];
-  private steerPivots: THREE.Group[] = [];
+  private instancedWheelGroups: Array<{
+    mesh: THREE.InstancedMesh;
+    slots: Array<{ x: number; y: number; z: number; isLeft: boolean; steerable: boolean; sideIdx: number; spin: number }>;
+  }> = [];
+  private pendingWheelMap = new Map<
+    string,
+    {
+      geo: THREE.BufferGeometry;
+      castShadow: boolean;
+      slots: Array<{ x: number; y: number; z: number; isLeft: boolean; steerable: boolean; sideIdx: number; spin: number }>;
+    }
+  >();
+  private totalWheelCount = 0;
+  private leftWheelCount = 0;
+  private rightWheelCount = 0;
+  private steerWheelCount = 0;
+  private wheelsDirty = true;
+  private wheelDummy = new THREE.Object3D();
   private antennas: THREE.Group[] = [];
   private headlightMeshes: THREE.Mesh[] = [];
   private brakeLightMeshes: THREE.Mesh[] = [];
@@ -1368,10 +1463,9 @@ export class MilitaryVehicle {
     this.gunPivot.add(this.barrelGroup);
     this.gunPivot.add(this.gunnerOpticNode);
 
-    // Crisp multi-plane additive star muzzle flash
+    // Crisp multi-plane additive star muzzle flash (shared geometry per vehicle type)
     const flashSize = this.type === 'tank' ? 2.15 : this.type === 'ifv' ? 1.08 : 0.68;
-    const planeGeo = new THREE.PlaneGeometry(flashSize, flashSize);
-    this.ownedGeos.push(planeGeo);
+    const planeGeo = cache.getSharedGeo(`flash:${this.type}`, () => new THREE.PlaneGeometry(flashSize, flashSize));
     const f1 = new THREE.Mesh(planeGeo, cache.muzzleFlashMat);
     const f2 = new THREE.Mesh(planeGeo, cache.muzzleFlashMat);
     f2.rotation.y = Math.PI / 2;
@@ -1381,14 +1475,18 @@ export class MilitaryVehicle {
     this.muzzleFlashGroup.visible = false;
     this.muzzleNode.add(this.muzzleFlashGroup);
 
+    this.wheelDummy.rotation.order = 'YXZ';
     if (this.type === 'tank') this.buildTankMesh(castShadow);
     else if (this.type === 'ifv') this.buildIfvMesh(castShadow);
     else this.buildBuggyMesh(castShadow);
+    this.finalizeInstancedWheels();
 
-    // Soft undercarriage ambient-occlusion contact shadow (grounds vehicle on all quality presets!)
-    const shadowGeo = new THREE.PlaneGeometry(this.spec.halfW * 2.48, this.spec.halfL * 2.38);
-    shadowGeo.rotateX(-Math.PI / 2);
-    this.ownedGeos.push(shadowGeo);
+    // Soft undercarriage ambient-occlusion contact shadow (shared geometry per vehicle type!)
+    const shadowGeo = cache.getSharedGeo(`shadow:${this.type}`, () => {
+      const g = new THREE.PlaneGeometry(this.spec.halfW * 2.48, this.spec.halfL * 2.38);
+      g.rotateX(-Math.PI / 2);
+      return g;
+    });
     const contactShadow = new THREE.Mesh(shadowGeo, cache.contactShadowMat);
     contactShadow.position.set(0, 0.045, 0);
     contactShadow.renderOrder = 1;
@@ -1437,9 +1535,10 @@ export class MilitaryVehicle {
     rotX = 0,
     rotY = 0,
     rotZ = 0,
-    isTeamStripe = false
+    isTeamStripe = false,
+    shared = false
   ): THREE.Mesh {
-    this.ownedGeos.push(geo);
+    if (!shared) this.ownedGeos.push(geo);
     const m = new THREE.Mesh(geo, mat);
     m.position.set(x, y, z);
     m.rotation.set(rotX, rotY, rotZ);
@@ -1450,9 +1549,47 @@ export class MilitaryVehicle {
     return m;
   }
 
+  private addDynamicBox(
+    parent: THREE.Object3D,
+    w: number,
+    h: number,
+    d: number,
+    mat: THREE.Material,
+    x: number,
+    y: number,
+    z: number,
+    castShadow: boolean,
+    rotX = 0,
+    rotY = 0,
+    rotZ = 0,
+    isTeamStripe = false
+  ): THREE.Mesh {
+    const geo = this.cache.getSharedGeo(`box:${w}:${h}:${d}`, () => new THREE.BoxGeometry(w, h, d));
+    return this.addDynamicPart(parent, geo, mat, x, y, z, castShadow, rotX, rotY, rotZ, isTeamStripe, true);
+  }
+
+  private addDynamicCyl(
+    parent: THREE.Object3D,
+    rt: number,
+    rb: number,
+    h: number,
+    segs: number,
+    mat: THREE.Material,
+    x: number,
+    y: number,
+    z: number,
+    castShadow: boolean,
+    rotX = 0,
+    rotY = 0,
+    rotZ = 0
+  ): THREE.Mesh {
+    const geo = this.cache.getSharedGeo(`cyl:${rt}:${rb}:${h}:${segs}`, () => new THREE.CylinderGeometry(rt, rb, h, segs));
+    return this.addDynamicPart(parent, geo, mat, x, y, z, castShadow, rotX, rotY, rotZ, false, true);
+  }
+
   /**
-   * Detailed real-world military wheel/roadwheel assembly (batched into just 2–3 draw calls per wheel):
-   * deep-lugged rubber tire, recessed armored dish rim, central hub cap / CTIS protector, & radial spokes!
+   * Detailed real-world military wheel/roadwheel assembly:
+   * Shares cached merged wheel geometry across all vehicles and batches per-vehicle wheels into InstancedMeshes!
    */
   private addDetailedWheel(
     x: number,
@@ -1466,80 +1603,100 @@ export class MilitaryVehicle {
     castShadow: boolean
   ): void {
     const c = this.cache;
-    const mount = new THREE.Group();
-    mount.position.set(x, y, z);
-    this.hullGroup.add(mount);
-    if (steerable) this.steerPivots.push(mount);
-
-    const spinGroup = new THREE.Group();
-    mount.add(spinGroup);
-
-    const wb = new VehiclePartBatcher();
-    const outSign = isLeft ? -1 : 1;
-
-    if (style === 'tank_road') {
-      // T-90M dual-rubberized stamped steel road wheel with 6 radial stiffening ribs & central hubcap (2 draw calls!)
-      wb.addCyl(c.rubberMat, radius, radius, width * 0.44, 14, -width * 0.25, 0, 0, 0, 0, Math.PI / 2);
-      wb.addCyl(c.rubberMat, radius, radius, width * 0.44, 14, width * 0.25, 0, 0, 0, 0, Math.PI / 2);
-      wb.addCyl(c.rubberMat, radius * 0.28, radius * 0.34, width + 0.08, 8, 0, 0, 0, 0, 0, Math.PI / 2);
-      wb.addCyl(c.hullDesertMat, radius * 0.78, radius * 0.78, width + 0.02, 12, 0, 0, 0, 0, 0, Math.PI / 2);
-      for (let a = 0; a < 3; a++) {
-        wb.addBox(c.rubberMat, width + 0.05, radius * 1.38, radius * 0.13, 0, 0, 0, (a * Math.PI) / 3, 0, 0);
+    const symmetric = style === 'tank_road' || style === 'tank_sprocket';
+    const geoKey = `whl:${style}:${radius.toFixed(3)}:${width.toFixed(3)}:${symmetric ? 'S' : isLeft ? 'L' : 'R'}`;
+    const geo = c.getSharedGeo(geoKey, () => {
+      const wb = new VehiclePartBatcher();
+      const outSign = isLeft ? -1 : 1;
+      if (style === 'tank_road') {
+        wb.addCyl(c.rubberMat, radius, radius, width * 0.44, 14, -width * 0.25, 0, 0, 0, 0, Math.PI / 2);
+        wb.addCyl(c.rubberMat, radius, radius, width * 0.44, 14, width * 0.25, 0, 0, 0, 0, Math.PI / 2);
+        wb.addCyl(c.rubberMat, radius * 0.28, radius * 0.34, width + 0.08, 8, 0, 0, 0, 0, 0, Math.PI / 2);
+        wb.addCyl(c.hullDesertMat, radius * 0.78, radius * 0.78, width + 0.02, 12, 0, 0, 0, 0, 0, Math.PI / 2);
+        for (let a = 0; a < 3; a++) {
+          wb.addBox(c.rubberMat, width + 0.05, radius * 1.38, radius * 0.13, 0, 0, 0, (a * Math.PI) / 3, 0, 0);
+        }
+      } else if (style === 'tank_sprocket') {
+        wb.addCyl(c.steelDarkMat, radius * 0.96, radius * 0.96, width, 12, 0, 0, 0, 0, 0, Math.PI / 2);
+        wb.addCyl(c.rimMat, radius * 0.54, radius * 0.54, width + 0.08, 10, 0, 0, 0, 0, 0, Math.PI / 2);
+        for (let a = 0; a < 4; a++) {
+          wb.addBox(c.rimMat, width + 0.04, radius * 2.12, radius * 0.14, 0, 0, 0, (a * Math.PI) / 4, 0, 0);
+        }
+      } else {
+        wb.addCyl(c.rubberMat, radius, radius, width, 14, 0, 0, 0, 0, 0, Math.PI / 2);
+        for (let k = 0; k < 8; k++) {
+          const ang = (k / 8) * Math.PI * 2;
+          wb.addBox(
+            c.trackMat,
+            width * 0.94,
+            0.08,
+            radius * 0.24,
+            0,
+            Math.sin(ang) * (radius - 0.01),
+            Math.cos(ang) * (radius - 0.01),
+            -ang,
+            0,
+            0
+          );
+        }
+        const rimColor = style === 'ctis_ifv' ? c.hullMat : c.hullDesertMat;
+        wb.addCyl(rimColor, radius * 0.58, radius * 0.58, width + 0.03, 12, 0, 0, 0, 0, 0, Math.PI / 2);
+        wb.addCyl(c.steelDarkMat, radius * 0.28, radius * 0.34, width + 0.1, 8, outSign * 0.02, 0, 0, 0, 0, Math.PI / 2);
+        wb.addBox(c.rimMat, width + 0.06, radius * 0.96, radius * 0.13, 0, 0, 0);
+        wb.addBox(c.rimMat, width + 0.06, radius * 0.13, radius * 0.96, 0, 0, 0);
       }
-    } else if (style === 'tank_sprocket') {
-      // Toothed drive sprocket / idler drum (2 draw calls!)
-      wb.addCyl(c.steelDarkMat, radius * 0.96, radius * 0.96, width, 12, 0, 0, 0, 0, 0, Math.PI / 2);
-      wb.addCyl(c.rimMat, radius * 0.54, radius * 0.54, width + 0.08, 10, 0, 0, 0, 0, 0, Math.PI / 2);
-      for (let a = 0; a < 4; a++) {
-        wb.addBox(c.rimMat, width + 0.04, radius * 2.12, radius * 0.14, 0, 0, 0, (a * Math.PI) / 4, 0, 0);
-      }
-    } else {
-      // BTR-82A CTIS / HMMWV 37" MT/R deep-tread armored off-road wheel
-      wb.addCyl(c.rubberMat, radius, radius, width, 14, 0, 0, 0, 0, 0, Math.PI / 2);
-      // Aggressive shoulder tread lugs around circumference (8 lugs)
-      for (let k = 0; k < 8; k++) {
-        const ang = (k / 8) * Math.PI * 2;
-        wb.addBox(
-          c.trackMat,
-          width * 0.94,
-          0.08,
-          radius * 0.24,
-          0,
-          Math.sin(ang) * (radius - 0.01),
-          Math.cos(ang) * (radius - 0.01),
-          -ang,
-          0,
-          0
-        );
-      }
-      const rimColor = style === 'ctis_ifv' ? c.hullMat : c.hullDesertMat;
-      wb.addCyl(rimColor, radius * 0.58, radius * 0.58, width + 0.03, 12, 0, 0, 0, 0, 0, Math.PI / 2);
-      // Recessed dish face + CTIS/portal armored hubcap + lug ring
-      wb.addCyl(c.steelDarkMat, radius * 0.28, radius * 0.34, width + 0.1, 8, outSign * 0.02, 0, 0, 0, 0, Math.PI / 2);
-      wb.addBox(c.rimMat, width + 0.06, radius * 0.96, radius * 0.13, 0, 0, 0);
-      wb.addBox(c.rimMat, width + 0.06, radius * 0.13, radius * 0.96, 0, 0, 0);
+      return wb.buildSingleVertexColoredGeo() ?? new THREE.BoxGeometry(0.1, 0.1, 0.1);
+    });
+
+    const sideIdx = isLeft ? this.leftWheelCount++ : this.rightWheelCount++;
+    this.totalWheelCount++;
+    if (steerable) this.steerWheelCount++;
+
+    let bucket = this.pendingWheelMap.get(geoKey);
+    if (!bucket) {
+      bucket = { geo, castShadow, slots: [] };
+      this.pendingWheelMap.set(geoKey, bucket);
     }
+    bucket.slots.push({ x, y, z, isLeft, steerable, sideIdx, spin: 0 });
+  }
 
-    wb.flushSingleVertexColored(spinGroup, c.wheelVertexMat, castShadow, this.ownedGeos);
+  private finalizeInstancedWheels(): void {
+    for (const bucket of this.pendingWheelMap.values()) {
+      const im = new THREE.InstancedMesh(bucket.geo, this.cache.wheelVertexMat, bucket.slots.length);
+      im.castShadow = bucket.castShadow;
+      im.receiveShadow = true;
+      im.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+      this.hullGroup.add(im);
+      this.instancedWheelGroups.push({ mesh: im, slots: bucket.slots });
+    }
+    this.pendingWheelMap.clear();
+    this.wheelsDirty = true;
+    this.updateWheelInstances();
+  }
 
-    if (isLeft) this.leftWheels.push(spinGroup);
-    else this.rightWheels.push(spinGroup);
+  private updateWheelInstances(): void {
+    const d = this.wheelDummy;
+    for (let gi = 0; gi < this.instancedWheelGroups.length; gi++) {
+      const grp = this.instancedWheelGroups[gi];
+      for (let i = 0; i < grp.slots.length; i++) {
+        const s = grp.slots[i];
+        d.position.set(s.x, s.y, s.z);
+        d.rotation.set(s.spin, s.steerable ? this.steerAngle : 0, 0);
+        d.scale.set(1, 1, 1);
+        d.updateMatrix();
+        grp.mesh.setMatrixAt(i, d.matrix);
+      }
+      grp.mesh.instanceMatrix.needsUpdate = true;
+    }
+    this.wheelsDirty = false;
   }
 
   private addWhipAntenna(parent: THREE.Object3D, x: number, y: number, z: number, height: number): void {
     const pivot = new THREE.Group();
     pivot.position.set(x, y, z);
     parent.add(pivot);
-    this.addDynamicPart(pivot, new THREE.CylinderGeometry(0.05, 0.072, 0.15, 6), this.cache.steelDarkMat, 0, 0.075, 0, false);
-    this.addDynamicPart(
-      pivot,
-      new THREE.CylinderGeometry(0.011, 0.024, height, 5),
-      this.cache.rubberMat,
-      0,
-      height * 0.5 + 0.1,
-      0,
-      false
-    );
+    this.addDynamicCyl(pivot, 0.05, 0.072, 0.15, 6, this.cache.steelDarkMat, 0, 0.075, 0, false);
+    this.addDynamicCyl(pivot, 0.011, 0.024, height, 5, this.cache.rubberMat, 0, height * 0.5 + 0.1, 0, false);
     this.antennas.push(pivot);
   }
 
@@ -1659,22 +1816,22 @@ export class MilitaryVehicle {
     hb.addBox(c.steelDarkMat, 0.08, 0.32, 0.32, -1.02, 0.84, 3.46);
     hb.addBox(c.steelDarkMat, 0.08, 0.32, 0.32, 1.02, 0.84, 3.46);
 
-    hb.flush(this.hullGroup, castShadow, this.ownedGeos);
+    hb.flushCached(c, 'tank:hull', this.hullGroup, castShadow);
     // Attach realistic CC0 stowage canisters on rear hull fender when assets are loaded
     this.addStowageGlb(this.hullGroup, 'jerry_can', 0.34, 0.46, 0.22, -1.66, 1.48, 0.42, Math.PI * 0.5, false);
     this.addStowageGlb(this.hullGroup, 'ammo_box', 0.44, 0.28, 0.3, 1.66, 1.48, 0.42, 0, false);
 
     // Dynamic lights & team identification stripes on hull
     this.headlightMeshes.push(
-      this.addDynamicPart(this.hullGroup, new THREE.BoxGeometry(0.32, 0.18, 0.08), c.lampOffMat, -1.38, 1.35, -3.51, false),
-      this.addDynamicPart(this.hullGroup, new THREE.BoxGeometry(0.32, 0.18, 0.08), c.lampOffMat, 1.38, 1.35, -3.51, false)
+      this.addDynamicBox(this.hullGroup, 0.32, 0.18, 0.08, c.lampOffMat, -1.38, 1.35, -3.51, false),
+      this.addDynamicBox(this.hullGroup, 0.32, 0.18, 0.08, c.lampOffMat, 1.38, 1.35, -3.51, false)
     );
     this.brakeLightMeshes.push(
-      this.addDynamicPart(this.hullGroup, new THREE.BoxGeometry(0.28, 0.16, 0.1), c.brakeOffMat, -1.42, 1.28, 3.42, false),
-      this.addDynamicPart(this.hullGroup, new THREE.BoxGeometry(0.28, 0.16, 0.1), c.brakeOffMat, 1.42, 1.28, 3.42, false)
+      this.addDynamicBox(this.hullGroup, 0.28, 0.16, 0.1, c.brakeOffMat, -1.42, 1.28, 3.42, false),
+      this.addDynamicBox(this.hullGroup, 0.28, 0.16, 0.1, c.brakeOffMat, 1.42, 1.28, 3.42, false)
     );
-    this.addDynamicPart(this.hullGroup, new THREE.BoxGeometry(0.1, 0.18, 3.9), c.stripeNeutralMat, -2.23, 1.18, -0.3, false, 0, 0, 0, true);
-    this.addDynamicPart(this.hullGroup, new THREE.BoxGeometry(0.1, 0.18, 3.9), c.stripeNeutralMat, 2.23, 1.18, -0.3, false, 0, 0, 0, true);
+    this.addDynamicBox(this.hullGroup, 0.1, 0.18, 3.9, c.stripeNeutralMat, -2.23, 1.18, -0.3, false, 0, 0, 0, true);
+    this.addDynamicBox(this.hullGroup, 0.1, 0.18, 3.9, c.stripeNeutralMat, 2.23, 1.18, -0.3, false, 0, 0, 0, true);
 
     // 2. T-90M Welded Arrowhead Turret (Extruded sharp wedge profile + Relikt ERA chevrons + bustle + chain net!)
     const tb = new VehiclePartBatcher();
@@ -1786,10 +1943,10 @@ export class MilitaryVehicle {
     tb.addCyl(c.steelBrightMat, 0.024, 0.032, 0.56, 6, 0.12, 1.0, 1.22);
     tb.addCyl(c.steelDarkMat, 0.065, 0.065, 0.08, 8, 0.12, 1.28, 1.22);
 
-    tb.flush(this.turretGroup, castShadow, this.ownedGeos);
+    tb.flushCached(c, 'tank:turret', this.turretGroup, castShadow);
 
     // Team IFF stripe on turret bustle sides
-    this.addDynamicPart(this.turretGroup, new THREE.BoxGeometry(2.24, 0.16, 0.78), c.stripeNeutralMat, 0, 0.46, 1.84, false, 0, 0, 0, true);
+    this.addDynamicBox(this.turretGroup, 2.24, 0.16, 0.78, c.stripeNeutralMat, 0, 0.46, 1.84, false, 0, 0, 0, true);
 
     // Twin flexible whip radio antennas on outer rear bustle corners (keeps screen center 100% clear!)
     this.addWhipAntenna(this.turretGroup, -1.08, 0.7, 1.88, 1.52);
@@ -1811,7 +1968,7 @@ export class MilitaryVehicle {
     bb.addBox(c.steelBrightMat, 0.038, 0.14, 0.04, 0, 0.15, -4.82); // MRS muzzle reference mirror
     // Coaxial 7.62mm PKTM barrel beside mantlet
     bb.addCyl(c.rubberMat, 0.036, 0.036, 1.22, 6, 0.34, -0.04, -0.82, Math.PI / 2);
-    bb.flush(this.barrelGroup, castShadow, this.ownedGeos);
+    bb.flushCached(c, 'tank:barrel', this.barrelGroup, castShadow);
 
     this.muzzleNode.position.set(0, 0, -5.06);
     this.barrelGroup.add(this.muzzleNode);
@@ -1907,22 +2064,22 @@ export class MilitaryVehicle {
       hb.addBox(c.steelBrightMat, 0.04, 0.34, 0.16, jx, 0.76, 3.4); // hydro-jet steering rudder
     }
 
-    hb.flush(this.hullGroup, castShadow, this.ownedGeos);
+    hb.flushCached(c, 'ifv:hull', this.hullGroup, castShadow);
     // Attach realistic CC0 stowage on IFV rear deck when assets are loaded
     this.addStowageGlb(this.hullGroup, 'jerry_can', 0.34, 0.44, 0.22, -1.16, 1.72, 2.38, 0, false);
     this.addStowageGlb(this.hullGroup, 'ammo_box', 0.46, 0.28, 0.32, 1.12, 1.72, 2.38, 0, false);
 
     // Dynamic lights & team stripes
     this.headlightMeshes.push(
-      this.addDynamicPart(this.hullGroup, new THREE.BoxGeometry(0.3, 0.16, 0.08), c.lampOffMat, -1.06, 1.24, -3.33, false),
-      this.addDynamicPart(this.hullGroup, new THREE.BoxGeometry(0.3, 0.16, 0.08), c.lampOffMat, 1.06, 1.24, -3.33, false)
+      this.addDynamicBox(this.hullGroup, 0.3, 0.16, 0.08, c.lampOffMat, -1.06, 1.24, -3.33, false),
+      this.addDynamicBox(this.hullGroup, 0.3, 0.16, 0.08, c.lampOffMat, 1.06, 1.24, -3.33, false)
     );
     this.brakeLightMeshes.push(
-      this.addDynamicPart(this.hullGroup, new THREE.BoxGeometry(0.28, 0.16, 0.1), c.brakeOffMat, -1.2, 1.48, 3.14, false),
-      this.addDynamicPart(this.hullGroup, new THREE.BoxGeometry(0.28, 0.16, 0.1), c.brakeOffMat, 1.2, 1.48, 3.14, false)
+      this.addDynamicBox(this.hullGroup, 0.28, 0.16, 0.1, c.brakeOffMat, -1.2, 1.48, 3.14, false),
+      this.addDynamicBox(this.hullGroup, 0.28, 0.16, 0.1, c.brakeOffMat, 1.2, 1.48, 3.14, false)
     );
-    this.addDynamicPart(this.hullGroup, new THREE.BoxGeometry(0.1, 0.2, 3.6), c.stripeNeutralMat, -1.56, 1.56, -0.1, false, 0, 0, 0, true);
-    this.addDynamicPart(this.hullGroup, new THREE.BoxGeometry(0.1, 0.2, 3.6), c.stripeNeutralMat, 1.56, 1.56, -0.1, false, 0, 0, 0, true);
+    this.addDynamicBox(this.hullGroup, 0.1, 0.2, 3.6, c.stripeNeutralMat, -1.56, 1.56, -0.1, false, 0, 0, 0, true);
+    this.addDynamicBox(this.hullGroup, 0.1, 0.2, 3.6, c.stripeNeutralMat, 1.56, 1.56, -0.1, false, 0, 0, 0, true);
 
     // 8 Heavy Armored CTIS Wheels (front 2 axles = 4 wheels physically steer!)
     const axleZs = [-2.05, -0.68, 0.68, 2.05];
@@ -1979,9 +2136,9 @@ export class MilitaryVehicle {
         );
       }
     }
-    tb.flush(this.turretGroup, castShadow, this.ownedGeos);
+    tb.flushCached(c, 'ifv:turret', this.turretGroup, castShadow);
 
-    this.addDynamicPart(this.turretGroup, new THREE.BoxGeometry(1.98, 0.16, 1.18), c.stripeNeutralMat, 0, 0.42, 0.1, false, 0, 0, 0, true);
+    this.addDynamicBox(this.turretGroup, 1.98, 0.16, 1.18, c.stripeNeutralMat, 0, 0.42, 0.1, false, 0, 0, 0, true);
     this.addWhipAntenna(this.turretGroup, -0.82, 0.66, 0.94, 1.48);
 
     // Side Twin-Tube «Kornet-EM» ATGM Pod (elevation yoke + twin launch tubes + flared nozzles!)
@@ -1997,7 +2154,7 @@ export class MilitaryVehicle {
     ab.addCyl(c.steelDarkMat, 0.115, 0.095, 0.18, 8, 0.1, -0.11, 0.8, Math.PI / 2);
     ab.addCone(c.missileTipMat, 0.084, 0.2, 8, -0.1, 0.11, -0.92, -Math.PI / 2);
     ab.addCone(c.missileTipMat, 0.084, 0.2, 8, 0.1, -0.11, -0.92, -Math.PI / 2);
-    ab.flush(atgm, castShadow, this.ownedGeos);
+    ab.flushCached(c, 'ifv:atgm', atgm, castShadow);
     this.atgmPodGroup = atgm;
 
     // 3. 30mm 2A72 / 2A42 Dual-Feed Autocannon + Twin Recoil Cylinders + Cooling Shroud + Double-Baffle Brake!
@@ -2014,7 +2171,7 @@ export class MilitaryVehicle {
     bb.addBox(c.steelBrightMat, 0.19, 0.04, 0.06, 0, 0.06, -3.52);
     // Coaxial 7.62mm PKTM barrel
     bb.addCyl(c.rubberMat, 0.028, 0.028, 1.02, 6, 0.24, 0.02, -0.78, Math.PI / 2);
-    bb.flush(this.barrelGroup, castShadow, this.ownedGeos);
+    bb.flushCached(c, 'ifv:barrel', this.barrelGroup, castShadow);
 
     this.muzzleNode.position.set(0, 0, -3.68);
     this.barrelGroup.add(this.muzzleNode);
@@ -2153,19 +2310,19 @@ export class MilitaryVehicle {
       hb.addCyl(c.steelDarkMat, 0.065, 0.065, 0.54, 6, sx * 0.96, 0.56, sz, 0, 0, Math.PI / 2);
     }
 
-    hb.flush(this.hullGroup, castShadow, this.ownedGeos);
+    hb.flushCached(c, 'buggy:hull', this.hullGroup, castShadow);
 
     // Dynamic lights & team stripes
     this.headlightMeshes.push(
-      this.addDynamicPart(this.hullGroup, new THREE.CylinderGeometry(0.11, 0.11, 0.08, 10), c.lampOffMat, -0.82, 1.06, -2.28, false, Math.PI / 2),
-      this.addDynamicPart(this.hullGroup, new THREE.CylinderGeometry(0.11, 0.11, 0.08, 10), c.lampOffMat, 0.82, 1.06, -2.28, false, Math.PI / 2)
+      this.addDynamicCyl(this.hullGroup, 0.11, 0.11, 0.08, 10, c.lampOffMat, -0.82, 1.06, -2.28, false, Math.PI / 2),
+      this.addDynamicCyl(this.hullGroup, 0.11, 0.11, 0.08, 10, c.lampOffMat, 0.82, 1.06, -2.28, false, Math.PI / 2)
     );
     this.brakeLightMeshes.push(
-      this.addDynamicPart(this.hullGroup, new THREE.BoxGeometry(0.3, 0.16, 0.1), c.brakeOffMat, -0.94, 1.04, 2.28, false),
-      this.addDynamicPart(this.hullGroup, new THREE.BoxGeometry(0.3, 0.16, 0.1), c.brakeOffMat, 0.94, 1.04, 2.28, false)
+      this.addDynamicBox(this.hullGroup, 0.3, 0.16, 0.1, c.brakeOffMat, -0.94, 1.04, 2.28, false),
+      this.addDynamicBox(this.hullGroup, 0.3, 0.16, 0.1, c.brakeOffMat, 0.94, 1.04, 2.28, false)
     );
-    this.addDynamicPart(this.hullGroup, new THREE.BoxGeometry(0.1, 0.18, 2.85), c.stripeNeutralMat, -1.22, 1.02, 0.12, false, 0, 0, 0, true);
-    this.addDynamicPart(this.hullGroup, new THREE.BoxGeometry(0.1, 0.18, 2.85), c.stripeNeutralMat, 1.22, 1.02, 0.12, false, 0, 0, 0, true);
+    this.addDynamicBox(this.hullGroup, 0.1, 0.18, 2.85, c.stripeNeutralMat, -1.22, 1.02, 0.12, false, 0, 0, 0, true);
+    this.addDynamicBox(this.hullGroup, 0.1, 0.18, 2.85, c.stripeNeutralMat, 1.22, 1.02, 0.12, false, 0, 0, 0, true);
     this.addWhipAntenna(this.hullGroup, -1.06, 1.34, 2.14, 1.48);
 
     // 4 Oversized 37" MT/R Deep-Tread Off-Road Wheels (front 2 physically steer!)
@@ -2190,7 +2347,7 @@ export class MilitaryVehicle {
     tb.addBox(c.ballisticGlassMat, 0.34, 0.22, 0.04, 0.58, 0.62, -0.26, 0, -0.72, 0);
     tb.addBox(c.steelDarkMat, 0.42, 0.05, 0.07, -0.58, 0.74, -0.26, 0, 0.72, 0);
     tb.addBox(c.steelDarkMat, 0.42, 0.05, 0.07, 0.58, 0.74, -0.26, 0, -0.72, 0);
-    tb.flush(this.turretGroup, castShadow, this.ownedGeos);
+    tb.flushCached(c, 'buggy:turret', this.turretGroup, castShadow);
 
     // 3. Detailed M2HB .50cal Browning Heavy Machine Gun (receiver, ammo can, brass belt, cooling jacket, spade grips!)
     this.gunPivot.position.set(0, 0.52, -0.14);
@@ -2207,7 +2364,7 @@ export class MilitaryVehicle {
     bb.addCyl(c.hullAccentMat, 0.062, 0.068, 0.62, 10, 0, 0.02, -0.84, Math.PI / 2);
     bb.addCyl(c.steelDarkMat, 0.032, 0.042, 1.18, 8, 0, 0.02, -1.64, Math.PI / 2);
     bb.addCone(c.rubberMat, 0.052, 0.16, 8, 0, 0.02, -2.26, Math.PI / 2); // conical flash suppressor
-    bb.flush(this.barrelGroup, castShadow, this.ownedGeos);
+    bb.flushCached(c, 'buggy:barrel', this.barrelGroup, castShadow);
 
     this.muzzleNode.position.set(0, 0.02, -2.38);
     this.barrelGroup.add(this.muzzleNode);
@@ -2371,6 +2528,14 @@ export class MilitaryVehicle {
 
   canFirePrimary(): boolean {
     return this.alive && this.primaryCooldown <= 0 && this.primaryReloadTimer <= 0 && this.primaryAmmo > 0;
+  }
+
+  startPrimaryReload(): boolean {
+    if (!this.alive || this.primaryReloadTimer > 0 || this.primaryAmmo >= this.spec.primaryAmmo) {
+      return false;
+    }
+    this.primaryReloadTimer = this.spec.primaryReloadSec;
+    return true;
   }
 
   consumePrimaryShot(): void {
@@ -2747,14 +2912,16 @@ export class MilitaryVehicle {
     const diffRate = this.type === 'tank' ? -this.yawRate * 2.4 : 0;
     const leftDelta = ((this.speed + diffRate) * clampedDt) / wheelRadius;
     const rightDelta = ((this.speed - diffRate) * clampedDt) / wheelRadius;
-    for (let i = 0; i < this.leftWheels.length; i++) {
-      // Lock rear wheels visually during Buggy handbrake powerslide!
-      if (useHandbrake && this.type === 'buggy' && i >= 1) continue;
-      this.leftWheels[i].rotation.x -= leftDelta;
-    }
-    for (let i = 0; i < this.rightWheels.length; i++) {
-      if (useHandbrake && this.type === 'buggy' && i >= 1) continue;
-      this.rightWheels[i].rotation.x -= rightDelta;
+    if (Math.abs(leftDelta) > 1e-5 || Math.abs(rightDelta) > 1e-5 || Math.abs(this.steerAngle) > 1e-4) {
+      for (let gi = 0; gi < this.instancedWheelGroups.length; gi++) {
+        const slots = this.instancedWheelGroups[gi].slots;
+        for (let i = 0; i < slots.length; i++) {
+          const s = slots[i];
+          if (useHandbrake && this.type === 'buggy' && s.sideIdx >= 1) continue;
+          s.spin -= s.isLeft ? leftDelta : rightDelta;
+        }
+      }
+      this.wheelsDirty = true;
     }
 
     // 11. Stabilized Turret Slew Inertia & Gun Elevation Envelope!
@@ -2802,8 +2969,8 @@ export class MilitaryVehicle {
     this.hullGroup.rotation.x = totalPitch;
     this.hullGroup.rotation.z = totalRoll;
 
-    for (let i = 0; i < this.steerPivots.length; i++) {
-      this.steerPivots[i].rotation.y = this.steerAngle;
+    if (this.wheelsDirty) {
+      this.updateWheelInstances();
     }
     for (let i = 0; i < this.antennas.length; i++) {
       this.antennas[i].rotation.x = this.antennaPitch;
@@ -3258,8 +3425,8 @@ export class MilitaryVehicle {
       if ((o as THREE.Mesh).isMesh) meshes++;
     });
     return {
-      wheels: this.leftWheels.length + this.rightWheels.length,
-      steerPivots: this.steerPivots.length,
+      wheels: this.totalWheelCount,
+      steerPivots: this.steerWheelCount,
       antennas: this.antennas.length,
       meshes,
     };

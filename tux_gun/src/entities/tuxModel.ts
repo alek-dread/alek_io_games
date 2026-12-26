@@ -978,7 +978,7 @@ function buildThirdPersonWeapon(
 
     const holo = mk(geos.wHoloGeo, mats.gearDark);
     holo.position.set(0, 0.088, 0.06);
-    const lens = mk(geos.wLensGeo, mats.visorBlue);
+    const lens = mk(geos.wLensGeo, mats.goggleAmber);
     lens.scale.set(0.75, 0.75, 1.0);
     lens.position.set(0, 0.088, 0.105);
     const laser = mk(geos.wLaserGeo, mats.gearMid);
@@ -1195,7 +1195,7 @@ function buildThirdPersonWeapon(
     scope.position.set(0, 0.108, 0.12);
     const bell = mk(geos.wScopeBellGeo, mats.gunMetal);
     bell.position.set(0, 0.108, 0.3);
-    const sLens = mk(geos.wLensGeo, mats.visorBlue);
+    const sLens = mk(geos.wLensGeo, mats.goggleAmber);
     sLens.scale.set(1.25, 1.25, 1.0);
     sLens.position.set(0, 0.108, 0.35);
     weaponPivot.add(scope, bell, sLens);
@@ -1611,7 +1611,7 @@ export function createTuxSoldierRig(
     } else if (classSpec.helmetStyle === 'recon') {
       const cloak = mk(geos.reconCloakGeo, mats.reconCamo, false);
       cloak.position.set(0, 0.73, -0.02);
-      const ant2 = mk(geos.antennaGeo, mats.visorBlue, false);
+      const ant2 = mk(geos.antennaGeo, teamAccentMat, false);
       ant2.scale.set(0.85, 0.78, 0.85);
       ant2.position.set(0.14, 0.98, -0.44);
       ant2.rotation.x = -0.14;
@@ -1622,7 +1622,9 @@ export function createTuxSoldierRig(
   if (hasGlbBackpack) {
     const packTint =
       classSpec.helmetStyle === 'medic'
-        ? 0xeaf2fa
+        ? isBlue
+          ? 0xdceeff
+          : 0xf09ea6
         : isBlue
           ? 0x7cb0db
           : 0xd98088;
@@ -1806,7 +1808,7 @@ export function createTuxSoldierRig(
       [0, 0, 0],
       castShadow,
       shadowMeshes,
-      classSpec.helmetStyle === 'medic' ? 0xf2f7fc : teamHelmetTint
+      classSpec.helmetStyle === 'medic' ? (isBlue ? 0xdceeff : 0xe5737f) : teamHelmetTint
     );
   } else if (classSpec.helmetStyle === 'cap') {
     if (hasGlbCap) {
@@ -2030,6 +2032,11 @@ export function createTuxSoldierRig(
         this.bodyPivot.rotation.x = this.deathFallSign * fall * (Math.PI * 0.48);
         this.bodyPivot.rotation.z = this.deathRollDir * fall;
         this.bodyPivot.position.y = 0.17 - fall * 0.07;
+        // Keep corpse feet angled with the fallen body instead of standing rigidly upright
+        this.leftFoot.rotation.x = this.deathFallSign * fall * 1.15;
+        this.rightFoot.rotation.x = this.deathFallSign * fall * 1.15;
+        this.leftFoot.position.y = fall * 0.06;
+        this.rightFoot.position.y = fall * 0.06;
         this.leftFlipper.rotation.set(-0.35 * (1 - fall), 0, -0.35 - fall * 0.78);
         this.rightFlipper.rotation.set(-0.35 * (1 - fall), 0, 0.35 + fall * 0.78);
         this.leftForearm.rotation.set(-0.2, 0, 0);
@@ -2069,6 +2076,16 @@ export function createTuxSoldierRig(
         this.bodyPivot.rotation.y = c * 0.055;
         this.bodyPivot.position.y = crouchY + Math.abs(s) * 0.048;
         this.headGroup.rotation.y *= 0.85;
+      } else if (moveSpeed > 0.35 && lodFar) {
+        // Lightweight distant running stride so far bots on Iron Basin never ice-skate
+        this.walkCycle += dt * (4.2 + moveSpeed * 1.05);
+        const s = Math.sin(this.walkCycle);
+        this.leftFoot.rotation.x = s * 0.45;
+        this.rightFoot.rotation.x = -s * 0.45;
+        this.leftFoot.position.y = 0;
+        this.rightFoot.position.y = 0;
+        this.bodyPivot.rotation.z = s * 0.05;
+        this.bodyPivot.position.y = crouchY;
       } else {
         this.leftFoot.rotation.x *= 0.82;
         this.rightFoot.rotation.x *= 0.82;

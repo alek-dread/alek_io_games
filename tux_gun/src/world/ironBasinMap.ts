@@ -190,6 +190,12 @@ export function buildIronBasinMap(
     }
   };
 
+  const getUniformHeight = (id: 'light_tower' | 'street_lamp', tw: number, th: number, td: number): number => {
+    const m = assets?.getModel(id);
+    if (!m) return th;
+    const u = Math.min(tw / Math.max(1e-4, m.dims.x), th / Math.max(1e-4, m.dims.y), td / Math.max(1e-4, m.dims.z));
+    return m.dims.y * u;
+  };
   const addFloodlightMast = (x: number, z: number, facingRad = 0) => {
     const y = getIronTerrainHeight(x, z);
     collision.addBox(x, y + 0.375, z, 0.9, 0.75, 0.9, 'concrete');
@@ -197,10 +203,12 @@ export function buildIronBasinMap(
     const isHqPad = Math.abs(z) > 118;
     if (isHqPad && props.has('light_tower')) {
       props.addFitted('light_tower', x, y, z, 1.85, 5.2, 2.35, facingRad, undefined, true);
-      batcher.addBox('lampGlow', x + Math.sin(facingRad) * 0.2, y + 4.95, z + Math.cos(facingRad) * 0.2, 0.82, 0.2, 0.28, facingRad);
+      const h = getUniformHeight('light_tower', 1.85, 5.2, 2.35);
+      batcher.addBox('lampGlow', x + Math.sin(facingRad) * 0.16, y + h * 0.88, z + Math.cos(facingRad) * 0.16, 0.68, 0.18, 0.24, facingRad);
     } else if (props.has('street_lamp')) {
       props.addFitted('street_lamp', x, y, z, 4.4, 8.6, 1.1, facingRad + Math.PI * 0.5, 0x9aa4ac, true);
-      batcher.addBox('lampGlow', x + Math.sin(facingRad) * 1.4, y + 8.2, z + Math.cos(facingRad) * 1.4, 0.78, 0.16, 0.36, facingRad);
+      const h = getUniformHeight('street_lamp', 4.4, 8.6, 1.1);
+      batcher.addBox('lampGlow', x + Math.sin(facingRad) * 1.35, y + h * 0.96, z + Math.cos(facingRad) * 1.35, 0.68, 0.14, 0.32, facingRad);
     } else {
       batcher.addCylinder('steelDark', x, y + 4.4, z, 0.15, 0.24, 8.8, 7);
       batcher.addBox('concreteDark', x, y + 0.375, z, 0.9, 0.75, 0.9);
@@ -218,6 +226,9 @@ export function buildIronBasinMap(
     map: textures.repairPad,
     roughness: 0.78,
     metalness: 0.08,
+    polygonOffset: true,
+    polygonOffsetFactor: -1,
+    polygonOffsetUnits: -2,
     envMapIntensity: 0.75,
   });
   disposableGeos.push(repairPadGeo);
@@ -382,9 +393,9 @@ export function buildIronBasinMap(
   batcher.addBox('hazardStripe', 0, bridgeDeckY + 5.8, 10.28, 16.4, 0.42, 0.12);
   batcher.addBox('hazardStripe', 0, bridgeDeckY + 5.8, -10.28, 16.4, 0.42, 0.12);
 
-  // Gentle 16m-long Armored Bridge Approach Ramps (North & South, slope ~12° -> silky smooth for all vehicles!)
-  addWalkableRamp('concreteDark', -9.8, 9.8, 17.0, 33.5, approachY, bridgeDeckY, '-z', 'concrete');
-  addWalkableRamp('concreteDark', -9.8, 9.8, -33.5, -17.0, approachY, bridgeDeckY, '+z', 'concrete');
+  // Gentle 16m-long Armored Bridge Approach Ramps (North & South, flush with bridgeDeckY + 0.08 asphalt deck!)
+  addWalkableRamp('concreteDark', -9.8, 9.8, 17.0, 33.5, approachY, bridgeDeckY + 0.08, '-z', 'concrete');
+  addWalkableRamp('concreteDark', -9.8, 9.8, -33.5, -17.0, approachY, bridgeDeckY + 0.08, '+z', 'concrete');
   // Approach side concrete wing walls
   addSolid('concrete', -10.1, approachY - 0.5, 25.0, 0.7, 2.8, 16.0, 'concrete');
   addSolid('concrete', 10.1, approachY - 0.5, 25.0, 0.7, 2.8, 16.0, 'concrete');

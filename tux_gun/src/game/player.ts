@@ -347,7 +347,14 @@ export class PlayerController {
   addLookDelta(dx: number, dy: number, sensitivity: number, adsAlpha: number, isScoped: boolean): void {
     const sensScale = 0.0022 * sensitivity * (isScoped ? 0.34 : 1 - adsAlpha * 0.38);
     this.yaw -= dx * sensScale;
-    this.pitch = Math.max(-1.46, Math.min(1.46, this.pitch - dy * sensScale));
+    let deltaPitch = -dy * sensScale;
+    // Absorb manual downward recoil compensation against active recoil climb so stopping fire never slams aim down
+    if (deltaPitch < 0 && this.recoilPitchOffset > 0) {
+      const absorbed = Math.min(this.recoilPitchOffset, -deltaPitch);
+      this.recoilPitchOffset -= absorbed;
+      deltaPitch += absorbed;
+    }
+    this.pitch = Math.max(-1.46, Math.min(1.46, this.pitch + deltaPitch));
   }
 
   getEyePosition(out = new THREE.Vector3()): THREE.Vector3 {
@@ -571,7 +578,7 @@ export class PlayerController {
     this.vel.y -= 20.5 * dt;
 
     const charH = this.crouching || this.sliding ? CROUCH_HEIGHT : STAND_HEIGHT;
-    const moveRes = collision.resolveCharacterMove(this.pos, this.vel, PLAYER_RADIUS, charH, dt);
+    const moveRes = collision.resolveCharacterMove(this.pos, this.vel, PLAYER_RADIUS, charH, dt, wasGrounded);
     this.grounded = moveRes.grounded;
 
     if (!wasGrounded && this.grounded && preVy < -4.0) {

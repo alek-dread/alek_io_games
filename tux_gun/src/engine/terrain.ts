@@ -424,13 +424,15 @@ function createTerrainMaterial(
         `#include <common>
         attribute vec4 aSplat;
         varying vec4 vSplat;
-        varying vec3 vTerrainWorldPos;`
+        varying vec3 vTerrainWorldPos;
+        varying vec3 vViewTangent;`
       )
       .replace(
         '#include <begin_vertex>',
         `#include <begin_vertex>
         vSplat = aSplat;
-        vTerrainWorldPos = (modelMatrix * vec4(position, 1.0)).xyz;`
+        vTerrainWorldPos = (modelMatrix * vec4(position, 1.0)).xyz;
+        vViewTangent = normalize((viewMatrix * vec4(1.0, 0.0, 0.0, 0.0)).xyz);`
       );
 
     shader.fragmentShader = shader.fragmentShader
@@ -447,6 +449,7 @@ function createTerrainMaterial(
         uniform float uIsDesert;
         varying vec4 vSplat;
         varying vec3 vTerrainWorldPos;
+        varying vec3 vViewTangent;
 
         vec2 rotUv(vec2 uv) {
           return vec2(uv.x * 0.7986 - uv.y * 0.6018, uv.x * 0.6018 + uv.y * 0.7986);
@@ -527,9 +530,10 @@ function createTerrainMaterial(
         vec3 nMix = mix(nBase, nRock, clamp(vSplat.y, 0.0, 1.0));
         nMix = mix(nMix, nRoad, clamp(vSplat.z, 0.0, 1.0));
         float nStrength = mix(uIsDesert > 0.5 ? 0.42 : 0.36, 0.72, clamp(vSplat.y, 0.0, 1.0));
-        // Perturb view-space normal cleanly along tangent plane for crisp PBR terrain relief!
-        vec3 nPerturb = vec3(nMix.x * nStrength, nMix.y * nStrength, 0.0);
-        normal = normalize(normal + nPerturb * 0.55);`
+        // Transform tangent-space normal perturbation into view space using world-locked tangent basis!
+        vec3 nTan = normalize(vViewTangent - normal * dot(normal, vViewTangent));
+        vec3 nBitan = normalize(cross(normal, nTan));
+        normal = normalize(normal + (nTan * nMix.x + nBitan * nMix.y) * (nStrength * 0.55));`
       );
   };
   mat.customProgramCacheKey = () => `tux_terrain_splat_${mapId}`;

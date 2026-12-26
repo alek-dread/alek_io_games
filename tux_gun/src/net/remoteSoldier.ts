@@ -129,6 +129,16 @@ export class RemoteSoldier {
     this.rig.setCastShadow(enabled);
   }
 
+  rebindAssetCache(cache: TuxAssetCache): void {
+    this.parentScene.remove(this.rig.root);
+    this.cache = cache;
+    this.rig = createTuxSoldierRig(this.cache, this.team, this.classId, this.weaponId, this.castShadow);
+    this.rig.root.position.copy(this.pos);
+    this.rig.root.rotation.y = this.current.yaw;
+    this.rig.root.visible = this.alive;
+    this.parentScene.add(this.rig.root);
+  }
+
   dispose(): void {
     this.parentScene.remove(this.rig.root);
   }
