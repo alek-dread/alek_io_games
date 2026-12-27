@@ -494,14 +494,25 @@ describe('Full Map Integration (Outpost Kernel)', () => {
     for (let i = 0; i < Math.max(classes.length, weapons.length); i++) {
       const team = i % 2 === 0 ? 'blue' : 'red';
       const cls = classes[i % classes.length];
-      const rig = createTuxSoldierRig(cache, team, cls, weapons[i % weapons.length], false);
+      const wpn = weapons[i % weapons.length];
+      const rig = createTuxSoldierRig(cache, team, cls, wpn, false);
       expect(rig.leftForearm).toBeDefined();
       expect(rig.rightForearm).toBeDefined();
+
+      // Verify idle ready stance keeps weapon clear of belly and elbows outside torso
+      rig.setPose(0.05, 0.0, false, 0.0, true, false, false);
+      rig.root.updateMatrixWorld(true);
+      expect(rig.weaponPivot.position.z, `${wpn} weapon must sit clear in front of belly`).toBeGreaterThan(0.4);
+      const lElbow = rig.bodyPivot.worldToLocal(rig.leftForearm.getWorldPosition(new THREE.Vector3()));
+      const rElbow = rig.bodyPivot.worldToLocal(rig.rightForearm.getWorldPosition(new THREE.Vector3()));
+      expect(Math.hypot(lElbow.x, lElbow.z), `${wpn} left elbow must stay outside torso`).toBeGreaterThan(0.36);
+      expect(Math.hypot(rElbow.x, rElbow.z), `${wpn} right elbow must stay outside torso`).toBeGreaterThan(0.36);
 
       rig.triggerMuzzleFlash();
       rig.triggerFlinch();
       rig.setPose(0.05, 5.2, false, 0.2, true, false, false);
       rig.setPose(0.12, 0.0, true, -0.1, true, false, true);
+      expect(rig.weaponPivot.rotation.x, `${wpn} reload must not stab weapon straight down`).toBeLessThan(0.05);
       rig.setPose(0.2, 0.0, false, 0, false, false, false);
       expect(rig.deathProgress).toBeGreaterThan(0);
     }
