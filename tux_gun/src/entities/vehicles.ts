@@ -1773,15 +1773,41 @@ export class MilitaryVehicle {
     for (const side of [-1, 1] as const) {
       const sx = side * 1.72;
       const isLeft = side < 0;
-      // Continuous armored track belt loop (bottom, top, angled front idler & rear sprocket ramps)
-      hb.addBox(c.trackMat, 0.68, 0.12, 5.45, sx, 0.09, 0.0);
-      hb.addBox(c.trackMat, 0.68, 0.12, 6.45, sx, 0.96, 0.0);
-      hb.addBox(c.trackMat, 0.68, 0.12, 1.02, sx, 0.48, -3.02, -0.78, 0, 0);
-      hb.addBox(c.trackMat, 0.68, 0.12, 1.02, sx, 0.48, 3.02, 0.78, 0, 0);
+
+      // Continuous closed armored track belt wrapping road wheels, front idler, return rollers & rear drive sprocket
+      const trackPts: Array<[number, number]> = [];
+      // 1. Bottom ground-contact run beneath the 6 road wheels (front -> rear)
+      trackPts.push([-2.35, 0.055], [2.35, 0.055]);
+      // 2. Rear lower tangent + smooth wrap around rear toothed drive sprocket (center z=3.14, y=0.68, R=0.355)
+      const rearSteps = 5;
+      for (let i = 0; i <= rearSteps; i++) {
+        const a = -1.24 + (i / rearSteps) * (Math.PI * 0.5 + 1.24);
+        trackPts.push([3.14 + Math.cos(a) * 0.355, 0.68 + Math.sin(a) * 0.355]);
+      }
+      // 3. Top return run + smooth wrap around front idler wheel (center z=-3.14, y=0.68, R=0.34)
+      const frontSteps = 5;
+      for (let i = 0; i <= frontSteps; i++) {
+        const a = Math.PI * 0.5 + (i / frontSteps) * (Math.PI * 0.5 + 1.26);
+        trackPts.push([-3.14 + Math.cos(a) * 0.34, 0.68 + Math.sin(a) * 0.34]);
+      }
+
+      const trackThick = 0.085;
+      for (let i = 0; i < trackPts.length; i++) {
+        const [z0, y0] = trackPts[i];
+        const [z1, y1] = trackPts[(i + 1) % trackPts.length];
+        const dz = z1 - z0;
+        const dy = y1 - y0;
+        const len = Math.hypot(dz, dy);
+        if (len < 1e-4) continue;
+        // Three.js +X rotation maps local +Z to (0, -sin(rx), cos(rx)), so rx = atan2(-dy, dz)
+        const rx = Math.atan2(-dy, dz);
+        hb.addBox(c.trackMat, 0.68, trackThick, len + 0.035, sx, (y0 + y1) * 0.5, (z0 + z1) * 0.5, rx, 0, 0);
+      }
+
       // Heavy armored top sponson fenders + hinged rubberized front & rear mudflaps
       hb.addBox(c.hullDesertMat, 0.88, 0.18, 6.95, sx, 1.15, 0.0);
-      hb.addBox(c.rubberMat, 0.84, 0.42, 0.08, sx, 0.88, -3.52, -0.25, 0, 0);
-      hb.addBox(c.rubberMat, 0.84, 0.38, 0.08, sx, 0.86, 3.52, 0.22, 0, 0);
+      hb.addBox(c.rubberMat, 0.84, 0.34, 0.07, sx, 0.94, -3.55, 0.14, 0, 0);
+      hb.addBox(c.rubberMat, 0.84, 0.34, 0.07, sx, 0.94, 3.55, -0.14, 0, 0);
       // Forward thick Relikt modular ERA side skirt panels (4 heavy armored modules)
       for (const ez of [-2.42, -1.48, -0.54, 0.4]) {
         hb.addBox(c.eraMat, 0.16, 0.56, 0.88, sx + side * 0.46, 0.9, ez);
@@ -1795,16 +1821,16 @@ export class MilitaryVehicle {
       for (let bar = 0; bar < 5; bar++) {
         hb.addBox(c.steelBrightMat, 0.05, 0.04, 2.15, cageX + side * 0.03, 0.62 + bar * 0.125, 2.08);
       }
-      // 3 Upper track return rollers
+      // 3 Upper track return rollers supporting the top track run
       for (const rz of [-1.7, 0.0, 1.7]) {
-        hb.addCyl(c.steelDarkMat, 0.11, 0.11, 0.56, 8, sx, 0.82, rz, 0, 0, Math.PI / 2);
+        hb.addCyl(c.steelDarkMat, 0.1, 0.1, 0.56, 8, sx, 0.89, rz, 0, 0, Math.PI / 2);
       }
       // 6 Dual-Rubberized Road Wheels + Front Idler + Rear Toothed Drive Sprocket (= 8 per side, 16 total!)
       for (const wz of [-2.35, -1.41, -0.47, 0.47, 1.41, 2.35]) {
-        this.addDetailedWheel(sx, 0.44, wz, 0.39, 0.62, isLeft, false, 'tank_road', false);
+        this.addDetailedWheel(sx, 0.45, wz, 0.39, 0.62, isLeft, false, 'tank_road', false);
       }
-      this.addDetailedWheel(sx, 0.72, -3.14, 0.34, 0.6, isLeft, false, 'tank_sprocket', false);
-      this.addDetailedWheel(sx, 0.72, 3.14, 0.36, 0.6, isLeft, false, 'tank_sprocket', false);
+      this.addDetailedWheel(sx, 0.68, -3.14, 0.32, 0.6, isLeft, false, 'tank_sprocket', false);
+      this.addDetailedWheel(sx, 0.68, 3.14, 0.33, 0.6, isLeft, false, 'tank_sprocket', false);
 
       // Headlight brush-guard cage on front fenders
       hb.addBox(c.steelDarkMat, 0.44, 0.28, 0.24, side * 1.38, 1.35, -3.38);
