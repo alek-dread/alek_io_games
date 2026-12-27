@@ -437,6 +437,7 @@ export class SoundEngine {
   private lastExplosionTime = 0;
   private lastVehicleGunTime = 0;
   private lastRicochetTime = 0;
+  private lastRamImpactTime = 0;
   private lastWhizTime = 0;
   private primed = false;
   private gestureListenersBound = false;
@@ -1897,6 +1898,52 @@ export class SoundEngine {
     this.connectWithPan(g, distance < 2 ? 0 : pan);
     osc.start(now);
     osc.stop(now + 0.19);
+  }
+
+  /**
+   * Heavy chassis thud + crunch when a moving vehicle rams infantry.
+   */
+  playVehicleRamImpact(heavy: boolean, lethal: boolean, distance = 0, pan = 0): void {
+    if (!this.ensureReady() || !this.ctx || !this.masterGain) return;
+    if (distance > 110) return;
+    const now = this.ctx.currentTime;
+    if (now - this.lastRamImpactTime < 0.04) return;
+    this.lastRamImpactTime = now;
+
+    const atten = Math.max(0.08, 1 / (1 + distance * 0.032));
+    const power = (heavy ? 1.15 : 0.92) * (lethal ? 1.2 : 0.85) * atten;
+
+    // 1. Low chassis impact thump
+    const thump = this.ctx.createOscillator();
+    const tg = this.ctx.createGain();
+    thump.type = 'triangle';
+    thump.frequency.setValueAtTime(heavy ? 96 : 122, now);
+    thump.frequency.exponentialRampToValueAtTime(30, now + 0.17);
+    tg.gain.setValueAtTime(Math.max(0.004, 0.52 * power), now);
+    tg.gain.exponentialRampToValueAtTime(0.001, now + 0.19);
+    thump.connect(tg);
+    this.connectWithPan(tg, distance < 2.5 ? 0 : pan);
+    thump.start(now);
+    thump.stop(now + 0.2);
+
+    // 2. Band-passed metallic/body crunch burst
+    if (this.noiseBuffer) {
+      const src = this.ctx.createBufferSource();
+      src.buffer = this.noiseBuffer;
+      const bp = this.ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.frequency.setValueAtTime(lethal ? 520 : 380, now);
+      bp.frequency.exponentialRampToValueAtTime(140, now + 0.14);
+      bp.Q.value = 1.2;
+      const ng = this.ctx.createGain();
+      ng.gain.setValueAtTime(Math.max(0.003, 0.34 * power), now);
+      ng.gain.exponentialRampToValueAtTime(0.001, now + 0.15);
+      src.connect(bp);
+      bp.connect(ng);
+      this.connectWithPan(ng, distance < 2.5 ? 0 : pan);
+      src.start(now);
+      src.stop(now + 0.16);
+    }
   }
 
   /**

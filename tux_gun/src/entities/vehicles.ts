@@ -57,6 +57,7 @@ export interface VehicleSpec {
   heavyApMult: number;
   explosiveMult: number;
   rearCritMult: number;
+  ramMinSpeed: number;
   ramKillSpeed: number;
 }
 
@@ -111,6 +112,7 @@ export const VEHICLE_SPECS: Record<VehicleType, VehicleSpec> = {
     heavyApMult: 0.0,
     explosiveMult: 1.0,
     rearCritMult: 1.5,
+    ramMinSpeed: 2.8,
     ramKillSpeed: 5.5,
   },
   ifv: {
@@ -163,6 +165,7 @@ export const VEHICLE_SPECS: Record<VehicleType, VehicleSpec> = {
     heavyApMult: 0.22,
     explosiveMult: 1.12,
     rearCritMult: 1.45,
+    ramMinSpeed: 3.4,
     ramKillSpeed: 6.5,
   },
   buggy: {
@@ -215,6 +218,7 @@ export const VEHICLE_SPECS: Record<VehicleType, VehicleSpec> = {
     heavyApMult: 0.45,
     explosiveMult: 1.28,
     rearCritMult: 1.2,
+    ramMinSpeed: 4.2,
     ramKillSpeed: 8.0,
   },
 };
@@ -1104,6 +1108,20 @@ export interface VehicleActorCollisionResult {
   groundedOnRoof: boolean;
   normalX: number;
   normalZ: number;
+}
+
+export interface VehicleRamHit {
+  damage: number;
+  lethal: boolean;
+  closingSpeed: number;
+  normalX: number;
+  normalZ: number;
+  knockbackX: number;
+  knockbackY: number;
+  knockbackZ: number;
+  contactX: number;
+  contactY: number;
+  contactZ: number;
 }
 
 export interface VehicleDamageResult {
@@ -3210,6 +3228,141 @@ export class MilitaryVehicle {
     }
 
     return { collided: true, groundedOnRoof: false, normalX: nwx, normalZ: nwz };
+  }
+
+  /**
+   * Exact OBB-based infantry ramming evaluation aligned with the solid hull collider.
+   * Uses closing speed along the outward hull normal so front/rear bumper & drift impacts
+   * register reliably while roof-riders and side grazes are protected.
+   */
+  evaluateInfantryRam(
+    actorPos: THREE.Vector3,
+    actorVel: THREE.Vector3,
+    actorRadius: number,
+    actorHeight: number
+  ): VehicleRamHit | null {
+    if (!this.alive) return null;
+
+    let vx = this.vel.x;
+    let vz = this.vel.z;
+    if (vx * vx + vz * vz < 1e-4 && Math.abs(this.speed) > 0.01) {
+      vx = -Math.sin(this.yaw) * this.speed;
+      vz = -Math.cos(this.yaw) * this.speed;
+    }
+    const vehSpeedSq = vx * vx + vz * vz;
+    if (vehSpeedSq < this.spec.ramMinSpeed * this.spec.ramMinSpeed * 0.25) return null;
+
+    const deckH = this.getHullDeckHeight();
+    const ly = actorPos.y - this.pos.y;
+    if (ly + actorHeight <= 0.12 || ly >= deckH - 0.35) return null;
+
+    const ramMargin = 0.24;
+    const hitRadius = actorRadius + ramMargin;
+    const dx = actorPos.x - this.pos.x;
+    const dz = actorPos.z - this.pos.z;
+    const broadR = this.spec.halfL + hitRadius + 0.5;
+    if (dx * dx + dz * dz > broadR * broadR) return null;
+
+    const c = Math.cos(-this.yaw);
+    const s = Math.sin(-this.yaw);
+    const lx = dx * c + dz * s;
+    const lz = -dx * s + dz * c;
+
+    const closestX = Math.max(-this.spec.halfW, Math.min(lx, this.spec.halfW));
+    const closestZ = Math.max(-this.spec.halfL, Math.min(lz, this.spec.halfL));
+    const ox = lx - closestX;
+    const oz = lz - closestZ;
+    const distSq = ox * ox + oz * oz;
+    if (distSq > hitRadius * hitRadius) return null;
+
+    let nlx = 0;
+    let nlz = 0;
+    if (distSq > 1e-8) {
+      const dist = Math.sqrt(distSq);
+      nlx = ox / dist;
+      nlz = oz / dist;
+    } else {
+      const penLeft = Math.abs(lx + this.spec.halfW);
+      const penRight = Math.abs(this.spec.halfW - lx);
+      const penFront = Math.abs(lz + this.spec.halfL);
+      const penBack = Math.abs(this.spec.halfL - lz);
+      const minPen = Math.min(penLeft, penRight, penFront, penBack);
+      if (minPen === penLeft) nlx = -1;
+      else if (minPen === penRight) nlx = 1;
+      else if (minPen === penFront) nlz = -1;
+      else nlz = 1;
+    }
+
+    const cw = Math.cos(this.yaw);
+    const sw = Math.sin(this.yaw);
+    const nwx = nlx * cw + nlz * sw;
+    const nwz = -nlx * sw + nlz * cw;
+
+    const closingSpeed = (vx - actorVel.x) * nwx + (vz - actorVel.z) * nwz;
+    if (closingSpeed < this.spec.ramMinSpeed) return null;
+
+    const lethal = closingSpeed >= this.spec.ramKillSpeed;
+    const damage = lethal
+      ? 180
+      : Math.round(
+          28 +
+            ((closingSpeed - this.spec.ramMinSpeed) /
+              Math.max(0.1, this.spec.ramKillSpeed - this.spec.ramMinSpeed)) *
+              52
+        );
+
+    const vehSpd = Math.sqrt(vehSpeedSq);
+    const vDirX = vehSpd > 0.01 ? vx / vehSpd : nwx;
+    const vDirZ = vehSpd > 0.01 ? vz / vehSpd : nwz;
+    let pushX = nwx * 0.7 + vDirX * 0.3;
+    let pushZ = nwz * 0.7 + vDirZ * 0.3;
+    const pushLen = Math.hypot(pushX, pushZ);
+    if (pushLen > 1e-4) {
+      pushX /= pushLen;
+      pushZ /= pushLen;
+    } else {
+      pushX = nwx;
+      pushZ = nwz;
+    }
+
+    const horizLaunch = Math.min(22, Math.max(7.5, closingSpeed * 1.15 + (lethal ? 4.5 : 2.0)));
+    const vertLaunch = lethal
+      ? Math.min(8.5, 4.2 + closingSpeed * 0.22)
+      : Math.min(5.2, 2.8 + closingSpeed * 0.16);
+
+    const contactX = this.pos.x + closestX * cw + closestZ * sw;
+    const contactZ = this.pos.z - closestX * sw + closestZ * cw;
+    const contactY = actorPos.y + Math.min(1.0, actorHeight * 0.55);
+
+    return {
+      damage,
+      lethal,
+      closingSpeed,
+      normalX: nwx,
+      normalZ: nwz,
+      knockbackX: pushX * horizLaunch,
+      knockbackY: vertLaunch,
+      knockbackZ: pushZ * horizLaunch,
+      contactX,
+      contactY,
+      contactZ,
+    };
+  }
+
+  /**
+   * Mass-weighted momentum loss & suspension recoil when the vehicle rams infantry.
+   */
+  applyInfantryRamReaction(normalX: number, normalZ: number, closingSpeed: number): void {
+    const drag = this.type === 'tank' ? 0.025 : this.type === 'ifv' ? 0.055 : 0.11;
+    const retain = 1 - drag;
+    this.speed *= retain;
+    this.latSpeed *= retain;
+    this.vel.x *= retain;
+    this.vel.z *= retain;
+
+    const joltBase = this.type === 'tank' ? 0.28 : this.type === 'ifv' ? 0.45 : 0.72;
+    const scale = Math.min(1.6, closingSpeed / Math.max(1, this.spec.ramKillSpeed));
+    this.applyCollisionShock(-normalX, -normalZ, joltBase * scale);
   }
 
   /**

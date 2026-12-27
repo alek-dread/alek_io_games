@@ -17,12 +17,18 @@ import {
   MilitaryVehicle,
   VehicleWreck,
 } from '../src/entities/vehicles';
-import { computeBallisticDamage, computeTicketBleed, stepCapturePoints } from '../src/game/conquestRules';
+import {
+  CONQUEST_STARTING_TICKETS,
+  CONQUEST_TICKET_BLEED_PER_FLAG,
+  computeBallisticDamage,
+  computeTicketBleed,
+  stepCapturePoints,
+} from '../src/game/conquestRules';
 import { computeZeroedVelocity, stepBallisticBullet } from '../src/game/ballistics';
 import { CLASS_IDS, CLASSES, QUALITY_PRESETS, WEAPONS } from '../src/config/weapons';
 import { PlayerController } from '../src/game/player';
 import { EffectsManager } from '../src/game/effects';
-import { BOT_VEHICLE_TUNING, findNavPath, findNearestNavNode } from '../src/game/botAI';
+import { BOT_VEHICLE_TUNING, findNavPath, findNearestNavNode, TuxBot } from '../src/game/botAI';
 import type { CapturePointState, WeaponId } from '../src/types';
 import { buildMapById, buildTuxOutpostMap, type NavNode } from '../src/world/mapBuilder';
 import type { TextureLibrary } from '../src/engine/textures';
@@ -239,11 +245,11 @@ describe('Tux Precision Hitboxes & Ballistics', () => {
 });
 
 describe('Conquest Rules & Ticket Bleed', () => {
-  const makeFlag = (id: string, code: 'A' | 'B' | 'C', owner: 'blue' | 'red' | null): CapturePointState => ({
+  const makeFlag = (id: string, code: 'A' | 'B' | 'C', owner: 'blue' | 'red' | null, x = 0): CapturePointState => ({
     id,
     code,
     name: id,
-    x: 0,
+    x,
     y: 1,
     z: 0,
     radius: 12,
@@ -257,7 +263,7 @@ describe('Conquest Rules & Ticket Bleed', () => {
   });
 
   it('captures neutral flags for blue, pauses on contest, and drains losing tickets', () => {
-    const flags = [makeFlag('a', 'A', null), makeFlag('b', 'B', 'blue'), makeFlag('c', 'C', 'red')];
+    const flags = [makeFlag('a', 'A', null, 0), makeFlag('b', 'B', 'blue', 100), makeFlag('c', 'C', 'red', -100)];
 
     // Contested: 1 blue + 1 red inside radius
     stepCapturePoints(
@@ -271,9 +277,9 @@ describe('Conquest Rules & Ticket Bleed', () => {
     expect(flags[0].contested).toBe(true);
     expect(flags[0].progress).toBe(0);
 
-    // Uncontested blue squad captures flag A
+    // Uncontested blue squad captures flag A (2 soldiers: 0.14/s -> ~7.14s)
     let capturedEvents = 0;
-    for (let step = 0; step < 12; step++) {
+    for (let step = 0; step < 15; step++) {
       const evs = stepCapturePoints(
         flags,
         [
@@ -287,10 +293,11 @@ describe('Conquest Rules & Ticket Bleed', () => {
     expect(flags[0].owner).toBe('blue');
     expect(capturedEvents).toBe(1);
 
-    // Blue holds 2 vs Red 1 -> red bleeds tickets
+    // Blue holds 2 vs Red 1 -> red bleeds tickets at prolonged Conquest rate
     const bleed = computeTicketBleed(flags);
     expect(bleed.blueDrain).toBe(0);
-    expect(bleed.redDrain).toBeGreaterThan(0);
+    expect(bleed.redDrain).toBeCloseTo(CONQUEST_TICKET_BLEED_PER_FLAG, 5);
+    expect(CONQUEST_STARTING_TICKETS).toBe(500);
   });
 });
 
@@ -1800,6 +1807,106 @@ describe('Map 2: Iron Arc Basin (400×400m Armored Vehicle Warfare)', () => {
     const farHit = raycastTuxHitbox(eye, farHeadDir, farFeet, false, WEAPONS.awp_ice.range, 0, 0.03);
     expect(farHit?.headshot).toBe(true);
     expect(computeBallisticDamage(WEAPONS.awp_ice, 650, true)).toBeGreaterThanOrEqual(180);
+  });
+
+  it('registers OBB vehicle-vs-infantry ramming on front/rear bumpers, scales damage & knockback, and protects roof riders & side grazes', () => {
+    const tex = makeMockTextures();
+    const map = buildMapById('iron_basin', tex, false);
+    const vCache = createVehicleAssetCache(tex);
+    const vehicles = map.vehicleSpawns.slice(0, 3).map((def) => {
+      const v = new MilitaryVehicle(def, vCache, false);
+      v.resetToSpawn(map.collision, 'blue');
+      return v;
+    });
+    const [tank, ifv, buggy] = vehicles;
+
+    // 1. Front bumper lethal ram on all 3 vehicle classes right at OBB contact (where old radius circle failed!)
+    for (const v of [tank, ifv, buggy]) {
+      v.yaw = 0; // facing -Z
+      v.speed = v.spec.ramKillSpeed + 2.5;
+      v.latSpeed = 0;
+      v.vel.set(0, 0, -v.speed);
+      const frontEnemyPos = new THREE.Vector3(v.pos.x, v.pos.y + 0.05, v.pos.z - (v.spec.halfL + 0.44));
+      const enemyVel = new THREE.Vector3(0, 0, 0);
+      const hit = v.evaluateInfantryRam(frontEnemyPos, enemyVel, 0.44, 1.78);
+      expect(hit).not.toBeNull();
+      expect(hit!.lethal).toBe(true);
+      expect(hit!.damage).toBeGreaterThanOrEqual(150);
+      expect(hit!.knockbackZ).toBeLessThan(-6);
+      expect(hit!.knockbackY).toBeGreaterThan(3.5);
+    }
+
+    // 2. Non-lethal medium-speed bump: partial damage + knockback
+    tank.yaw = 0;
+    tank.speed = (tank.spec.ramMinSpeed + tank.spec.ramKillSpeed) * 0.5;
+    tank.vel.set(0, 0, -tank.speed);
+    const bumpPos = new THREE.Vector3(tank.pos.x, tank.pos.y + 0.05, tank.pos.z - (tank.spec.halfL + 0.44));
+    const bumpHit = tank.evaluateInfantryRam(bumpPos, new THREE.Vector3(), 0.44, 1.78);
+    expect(bumpHit).not.toBeNull();
+    expect(bumpHit!.lethal).toBe(false);
+    expect(bumpHit!.damage).toBeGreaterThanOrEqual(25);
+    expect(bumpHit!.damage).toBeLessThan(100);
+    expect(bumpHit!.knockbackZ).toBeLessThan(-4);
+
+    // 3. Driving straight past someone touching the side hull -> closingSpeed ~ 0 -> NO ram!
+    tank.speed = 14;
+    tank.vel.set(0, 0, -14);
+    const sidePos = new THREE.Vector3(tank.pos.x + tank.spec.halfW + 0.44, tank.pos.y + 0.05, tank.pos.z);
+    expect(tank.evaluateInfantryRam(sidePos, new THREE.Vector3(), 0.44, 1.78)).toBeNull();
+
+    // 4. Reversing into an enemy behind the rear bumper -> registers ram!
+    tank.speed = -7.0;
+    tank.vel.set(0, 0, 7.0);
+    const rearPos = new THREE.Vector3(tank.pos.x, tank.pos.y + 0.05, tank.pos.z + tank.spec.halfL + 0.44);
+    const rearHit = tank.evaluateInfantryRam(rearPos, new THREE.Vector3(), 0.44, 1.78);
+    expect(rearHit).not.toBeNull();
+    expect(rearHit!.lethal).toBe(true);
+    expect(rearHit!.knockbackZ).toBeGreaterThan(5);
+
+    // 5. Roof-rider standing atop the moving hull deck -> completely safe!
+    tank.speed = 15;
+    tank.vel.set(0, 0, -15);
+    const roofPos = new THREE.Vector3(tank.pos.x, tank.pos.y + tank.getHullDeckHeight(), tank.pos.z);
+    expect(tank.evaluateInfantryRam(roofPos, new THREE.Vector3(), 0.44, 1.78)).toBeNull();
+
+    // 6. Vehicle momentum reaction: lighter buggy slows down noticeably more than 46t tank
+    tank.speed = 12;
+    tank.vel.set(0, 0, -12);
+    buggy.speed = 12;
+    buggy.vel.set(0, 0, -12);
+    tank.applyInfantryRamReaction(0, -1, 12);
+    buggy.applyInfantryRamReaction(0, -1, 12);
+    expect(tank.speed).toBeGreaterThan(buggy.speed);
+
+    // 7. Bot knockback preserves launch momentum even on lethal hits (flies through air instead of freezing)
+    const tuxCache = createTuxAssetCache(tex);
+    const bot = new TuxBot('ram_bot', 0, 'red', 'assault', tuxCache, false);
+    bot.spawnAt(new THREE.Vector3(0, getIronTerrainHeight(0, 0), 0), 0);
+    const startZ = bot.pos.z;
+    bot.applyKnockback(0, 6.0, -12.0, 0.55);
+    bot.takeDamage(180, 0.9);
+    expect(bot.alive).toBe(false);
+    for (let i = 0; i < 12; i++) {
+      bot.update(
+        0.025,
+        'conquest',
+        'normal',
+        map.collision,
+        map.navNodes,
+        [],
+        [],
+        new THREE.Vector3(0, 5, 10),
+        () => {},
+        () => {},
+        () => {}
+      );
+    }
+    expect(bot.pos.z).toBeLessThan(startZ - 1.5);
+
+    tuxCache.dispose();
+    for (const v of vehicles) v.dispose();
+    vCache.dispose();
+    map.dispose();
   });
 });
 

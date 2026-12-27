@@ -209,6 +209,7 @@ export class TuxBot {
   fireVisibleTimer = 0;
   vehicleId: string | null = null;
   vehicleExitCooldown = 0;
+  knockbackTimer = 0;
 
   private path: number[] = [];
   private pathTargetFlagId: string | null = null;
@@ -299,6 +300,7 @@ export class TuxBot {
     this.fireVisibleTimer = 0;
     this.vehicleId = null;
     this.vehicleExitCooldown = 0;
+    this.knockbackTimer = 0;
     this.rig.root.visible = true;
     this.rig.root.position.copy(this.pos);
     this.rig.root.rotation.y = this.yaw;
@@ -323,6 +325,12 @@ export class TuxBot {
     if (this.pos.distanceToSquared(origin) > maxRange * maxRange) return;
     this.alertTimer = Math.max(this.alertTimer, 2.2);
     this.scanTimer = Math.min(this.scanTimer, 0.14);
+  }
+
+  applyKnockback(vx: number, vy: number, vz: number, duration = 0.38): void {
+    this.vel.set(vx, vy, vz);
+    this.grounded = false;
+    this.knockbackTimer = Math.max(this.knockbackTimer, duration);
   }
 
   takeDamage(amount: number, armorPen = 0): boolean {
@@ -377,6 +385,18 @@ export class TuxBot {
       if (this.corpseTimer <= 0) {
         this.rig.root.visible = false;
       } else {
+        if (this.knockbackTimer > 0) {
+          this.knockbackTimer = Math.max(0, this.knockbackTimer - dt);
+          this.vel.y -= 20.5 * dt;
+          const res = collision.resolveCharacterMove(this.pos, this.vel, BOT_RADIUS, 0.9, dt, this.grounded);
+          this.grounded = res.grounded;
+          if (res.grounded) {
+            const drag = Math.exp(-dt * 7.5);
+            this.vel.x *= drag;
+            this.vel.z *= drag;
+          }
+          this.rig.root.position.copy(this.pos);
+        }
         this.rig.setPose(dt, 0, false, 0, false, lodFar);
       }
       if (this.respawnTimer <= 0) {
@@ -642,8 +662,15 @@ export class TuxBot {
     }
 
     const spd = activeTarget ? moveSpeedBase * (this.crouching ? 0.55 : 0.78) : moveSpeedBase;
-    this.vel.x += (wishX * spd - this.vel.x) * Math.min(1, dt * 8.5);
-    this.vel.z += (wishZ * spd - this.vel.z) * Math.min(1, dt * 8.5);
+    if (this.knockbackTimer > 0) {
+      this.knockbackTimer = Math.max(0, this.knockbackTimer - dt);
+      const airDrag = Math.exp(-dt * 2.4);
+      this.vel.x *= airDrag;
+      this.vel.z *= airDrag;
+    } else {
+      this.vel.x += (wishX * spd - this.vel.x) * Math.min(1, dt * 8.5);
+      this.vel.z += (wishZ * spd - this.vel.z) * Math.min(1, dt * 8.5);
+    }
     this.vel.y -= 20.5 * dt;
 
     const botH = this.crouching ? 1.24 : BOT_HEIGHT;

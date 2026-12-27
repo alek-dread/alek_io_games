@@ -1,5 +1,10 @@
 import type { CapturePointState, Team, WeaponSpec } from '../types';
 
+export const CONQUEST_STARTING_TICKETS = 500;
+export const CONQUEST_TICKET_BLEED_PER_FLAG = 0.45;
+export const CONQUEST_CAPTURE_BASE_SPEED = 0.1;
+export const CONQUEST_CAPTURE_SQUAD_BONUS = 0.04;
+
 export interface SoldierOccupancy {
   team: Team;
   x: number;
@@ -51,10 +56,10 @@ export function stepCapturePoints(
     const net = blueCount - redCount;
     if (net === 0) continue;
 
-    // Rate scales smoothly with squad presence (capped so 1 soldier captures in ~7.5s, 3+ in ~4.2s)
+    // Rate scales smoothly with squad presence (capped so 1 soldier captures neutral in 10s / enemy in 20s, 3+ in ~5.6s / ~11.1s)
     const team: Team = net > 0 ? 'blue' : 'red';
     const mag = Math.min(3, Math.abs(net));
-    const speed = (0.13 + (mag - 1) * 0.055) * dt;
+    const speed = (CONQUEST_CAPTURE_BASE_SPEED + (mag - 1) * CONQUEST_CAPTURE_SQUAD_BONUS) * dt;
     const prevOwner = f.owner;
 
     if (team === 'blue') {
@@ -99,11 +104,11 @@ export function computeTicketBleed(flags: CapturePointState[]): { blueDrain: num
   }
   const diff = blueOwned - redOwned;
   if (diff > 0) {
-    // Holding 3 vs 2 -> gentle bleed; 5 vs 0 -> rapid victory push
-    return { blueDrain: 0, redDrain: diff * 0.85 };
+    // Holding 3 vs 2 -> gentle bleed; 5 vs 0 -> steady victory push
+    return { blueDrain: 0, redDrain: diff * CONQUEST_TICKET_BLEED_PER_FLAG };
   }
   if (diff < 0) {
-    return { blueDrain: -diff * 0.85, redDrain: 0 };
+    return { blueDrain: -diff * CONQUEST_TICKET_BLEED_PER_FLAG, redDrain: 0 };
   }
   return { blueDrain: 0, redDrain: 0 };
 }

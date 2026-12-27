@@ -44,6 +44,7 @@ import {
   type BotShotEvent,
 } from './botAI';
 import {
+  CONQUEST_STARTING_TICKETS,
   computeBallisticDamage,
   computeTicketBleed,
   shouldShieldBlockDamage,
@@ -202,6 +203,7 @@ export class TuxGunEngine {
     }
   >();
   private vehicleSpawnGrace = new Map<string, number>();
+  private ramHitCooldowns = new Map<string, number>();
   private repairScoreAccum = 0;
   private lastRicochetPopupAt = -10;
   remoteSoldiers = new Map<string, RemoteSoldier>();
@@ -218,11 +220,11 @@ export class TuxGunEngine {
   state: 'menu' | 'playing' | 'paused' | 'gameover' = 'menu';
   private lastShieldBlockPopupAt = -10;
   private bladeComboAlt = false;
-  blueScore = 200;
-  redScore = 200;
-  maxScore = 200;
-  private blueScoreFloat = 200;
-  private redScoreFloat = 200;
+  blueScore = CONQUEST_STARTING_TICKETS;
+  redScore = CONQUEST_STARTING_TICKETS;
+  maxScore = CONQUEST_STARTING_TICKETS;
+  private blueScoreFloat = CONQUEST_STARTING_TICKETS;
+  private redScoreFloat = CONQUEST_STARTING_TICKETS;
   private respawnCountdown = 0;
   selectedSpawnId = 'hq_blue';
   private lastKillerText = '';
@@ -697,6 +699,7 @@ export class TuxGunEngine {
     this.botVehicleStuck.clear();
     this.botVehicleAi.clear();
     this.vehicleSpawnGrace.clear();
+    this.ramHitCooldowns.clear();
     for (const v of this.vehicles) {
       this.scene.remove(v.root);
       v.dispose();
@@ -788,6 +791,7 @@ export class TuxGunEngine {
     this.vehicleCameraMode = 'third';
     this.vehicleCameraFellBackToFirst = false;
     this.hitstopShake = 0;
+    this.ramHitCooldowns.clear();
     this.camStrafeRoll = 0;
     this.breathStamina = 4.5;
     this.breathExhausted = false;
@@ -1088,11 +1092,11 @@ export class TuxGunEngine {
 
   private initMatchScores(mode: GameSettings['mode']): void {
     if (mode === 'conquest') {
-      this.maxScore = 200;
-      this.blueScore = 200;
-      this.redScore = 200;
-      this.blueScoreFloat = 200;
-      this.redScoreFloat = 200;
+      this.maxScore = CONQUEST_STARTING_TICKETS;
+      this.blueScore = CONQUEST_STARTING_TICKETS;
+      this.redScore = CONQUEST_STARTING_TICKETS;
+      this.blueScoreFloat = CONQUEST_STARTING_TICKETS;
+      this.redScoreFloat = CONQUEST_STARTING_TICKETS;
     } else if (mode === 'tdm') {
       this.maxScore = 75;
       this.blueScore = 0;
@@ -1736,6 +1740,7 @@ export class TuxGunEngine {
           v.turretYaw = pkt.turretYaw;
           v.turretPitch = pkt.turretPitch;
           v.speed = pkt.speed !== undefined ? Math.max(-25, Math.min(40, pkt.speed)) : Math.hypot(dx, dz) * 20;
+          v.vel.set(-Math.sin(v.yaw) * v.speed, 0, -Math.cos(v.yaw) * v.speed);
           v.syncTransforms();
         }
         break;
@@ -6658,55 +6663,104 @@ export class TuxGunEngine {
         }
       }
 
-      // 5. Roadkill / Ramming enemy infantry at speed (excl. roof-riders, incl. drift & remote clients!)
+      // 5. Roadkill / Ramming enemy infantry via exact OBB hull & closing speed (excl. roof-riders, incl. drift & remote clients!)
       const ramOwnerId = v.driverId ?? (v.ghostCoastTimer > 0 ? v.lastDriverId : null);
       const ramOwnerName = v.driverId ? v.driverName : v.lastDriverName;
       const ramTeam = v.driverId ? v.team : v.lastDriverTeam ?? v.team;
       const ramSpeed = Math.hypot(v.speed, v.latSpeed);
-      const maxRamY = v.pos.y + v.getHullDeckHeight() - 0.35;
-      if (!this.net.isClient && ramOwnerId && ramSpeed > v.spec.ramKillSpeed && ramTeam) {
-        const hitR = v.spec.radius + 0.55;
+      if (!this.net.isClient && ramOwnerId && ramSpeed >= v.spec.ramMinSpeed * 0.75 && ramTeam) {
+        const isLocalDriver = ramOwnerId === this.net.localPeerId;
+        const isHeavyVeh = v.type !== 'buggy';
         for (let bi = 0; bi < this.activeBots.length; bi++) {
           const b = this.activeBots[bi];
           if (!b.alive || b.team === ramTeam || b.vehicleId !== null) continue;
-          if (Math.hypot(b.pos.x - v.pos.x, b.pos.z - v.pos.z) < hitR && b.pos.y > v.pos.y - 1.2 && b.pos.y < maxRamY) {
-            const died = b.takeDamage(160, 0.8);
-            if (died) {
-              this.awardAuthoritativeKill(ramOwnerId, ramOwnerName, ramTeam, b.name, b.team, t('wepVehicleRam'), false);
-              if (ramOwnerId === this.net.localPeerId) {
-                this.callbacks.onScorePopup(t('popupRoadkill', { name: b.name }), true);
-              }
+          const bH = b.crouching ? 1.24 : 1.78;
+          const hit = v.evaluateInfantryRam(b.pos, b.vel, 0.44, bH);
+          if (!hit) continue;
+          const cdKey = `${v.id}:${b.id}`;
+          if ((this.ramHitCooldowns.get(cdKey) ?? -1) > this.elapsed) continue;
+          this.ramHitCooldowns.set(cdKey, this.elapsed + 0.42);
+
+          b.applyKnockback(hit.knockbackX, hit.knockbackY, hit.knockbackZ, hit.lethal ? 0.65 : 0.34);
+          const died = b.takeDamage(hit.damage, 0.9);
+          v.applyInfantryRamReaction(hit.normalX, hit.normalZ, hit.closingSpeed);
+
+          this.tmpVecA.set(hit.contactX, hit.contactY, hit.contactZ);
+          this.effects.spawnTuxHitFeathers(this.tmpVecA, hit.lethal || died);
+          this.effects.spawnVehicleDust(this.tmpVecA, hit.lethal || died ? 1.2 : 0.75);
+          this.sound.playVehicleRamImpact(
+            isHeavyVeh,
+            hit.lethal || died,
+            this.tmpVecA.distanceTo(this.player.pos),
+            computeStereoPan(this.tmpVecA, this.player.pos, this.player.yaw)
+          );
+          if (isLocalDriver) {
+            this.sound.playHitmarker(false, died);
+            this.callbacks.onHitmarker(false, died);
+            this.hitstopShake = Math.min(0.24, this.hitstopShake + (died ? 0.12 : 0.06));
+          }
+          if (died) {
+            this.awardAuthoritativeKill(ramOwnerId, ramOwnerName, ramTeam, b.name, b.team, t('wepVehicleRam'), false);
+            if (isLocalDriver) {
+              this.callbacks.onScorePopup(t('popupRoadkill', { name: b.name }), true);
             }
           }
         }
-        if (
-          this.player.alive &&
-          !this.playerVehicle &&
-          this.player.team !== ramTeam &&
-          Math.hypot(this.player.pos.x - v.pos.x, this.player.pos.z - v.pos.z) < hitR &&
-          this.player.pos.y > v.pos.y - 1.2 &&
-          this.player.pos.y < maxRamY
-        ) {
-          this.applyDamageToPlayer(140, v.pos, ramOwnerName, t('wepVehicleRam'), undefined, ramOwnerId, ramTeam, false, 0.8, 'ram');
+        if (this.player.alive && !this.playerVehicle && this.player.team !== ramTeam) {
+          const pH = this.player.crouching || this.player.sliding ? CROUCH_HEIGHT : STAND_HEIGHT;
+          const hit = v.evaluateInfantryRam(this.player.pos, this.player.vel, PLAYER_RADIUS, pH);
+          const cdKey = `${v.id}:${this.net.localPeerId}`;
+          if (hit && (this.ramHitCooldowns.get(cdKey) ?? -1) <= this.elapsed) {
+            this.ramHitCooldowns.set(cdKey, this.elapsed + 0.42);
+            this.player.vel.set(hit.knockbackX, hit.knockbackY, hit.knockbackZ);
+            this.player.grounded = false;
+            v.applyInfantryRamReaction(hit.normalX, hit.normalZ, hit.closingSpeed);
+            this.tmpVecA.set(hit.contactX, hit.contactY, hit.contactZ);
+            this.effects.spawnTuxHitFeathers(this.tmpVecA, hit.lethal);
+            this.effects.spawnVehicleDust(this.tmpVecA, hit.lethal ? 1.2 : 0.75);
+            this.sound.playVehicleRamImpact(isHeavyVeh, hit.lethal, 0, 0);
+            this.hitstopShake = Math.min(0.32, this.hitstopShake + (hit.lethal ? 0.22 : 0.12));
+            this.applyDamageToPlayer(hit.damage, v.pos, ramOwnerName, t('wepVehicleRam'), undefined, ramOwnerId, ramTeam, false, 0.9, 'ram');
+          }
         }
         if (this.net.isHost) {
           for (const c of this.hostClients.values()) {
             if (!c.alive || c.team === ramTeam || this.remoteSoldiers.get(c.id)?.vehicleId) continue;
-            if (Math.hypot(c.x - v.pos.x, c.z - v.pos.z) < hitR && c.y > v.pos.y - 1.2 && c.y < maxRamY) {
-              this.net.sendToPeer(c.id, {
-                type: 'damage',
-                targetId: c.id,
-                amount: 140,
-                armorPen: 0.8,
-                fromX: v.pos.x,
-                fromZ: v.pos.z,
-                attackerId: ramOwnerId,
-                attackerName: ramOwnerName,
-                attackerTeam: ramTeam,
-                weaponName: t('wepVehicleRam'),
-                headshot: false,
-              });
+            this.tmpVecB.set(c.x, c.y, c.z);
+            this.tmpVecC.set(0, 0, 0);
+            const hit = v.evaluateInfantryRam(this.tmpVecB, this.tmpVecC, 0.44, c.crouching ? 1.24 : 1.78);
+            const cdKey = `${v.id}:${c.id}`;
+            if (!hit || (this.ramHitCooldowns.get(cdKey) ?? -1) > this.elapsed) continue;
+            this.ramHitCooldowns.set(cdKey, this.elapsed + 0.42);
+
+            v.applyInfantryRamReaction(hit.normalX, hit.normalZ, hit.closingSpeed);
+            this.tmpVecA.set(hit.contactX, hit.contactY, hit.contactZ);
+            this.effects.spawnTuxHitFeathers(this.tmpVecA, hit.lethal);
+            this.effects.spawnVehicleDust(this.tmpVecA, hit.lethal ? 1.2 : 0.75);
+            this.sound.playVehicleRamImpact(
+              isHeavyVeh,
+              hit.lethal,
+              this.tmpVecA.distanceTo(this.player.pos),
+              computeStereoPan(this.tmpVecA, this.player.pos, this.player.yaw)
+            );
+            if (isLocalDriver) {
+              this.sound.playHitmarker(false, hit.lethal);
+              this.callbacks.onHitmarker(false, hit.lethal);
+              this.hitstopShake = Math.min(0.24, this.hitstopShake + (hit.lethal ? 0.12 : 0.06));
             }
+            this.net.sendToPeer(c.id, {
+              type: 'damage',
+              targetId: c.id,
+              amount: hit.damage,
+              armorPen: 0.9,
+              fromX: v.pos.x,
+              fromZ: v.pos.z,
+              attackerId: ramOwnerId,
+              attackerName: ramOwnerName,
+              attackerTeam: ramTeam,
+              weaponName: t('wepVehicleRam'),
+              headshot: false,
+            });
           }
         }
       }
