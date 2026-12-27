@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { RGBELoader } from 'three/examples/jsm/loaders/RGBELoader.js';
+import { attachWorldLods } from './worldLod';
 import type { MapId } from '../types';
 
 export type ModelAssetId =
@@ -56,6 +57,7 @@ export interface PbrTextureSet {
 export type PbrTexturePack = Partial<Record<PbrTextureSetId, PbrTextureSet>>;
 
 export interface MeshPartTemplate {
+  lod?: THREE.BufferGeometry;
   geometry: THREE.BufferGeometry;
   material: THREE.MeshStandardMaterial;
 }
@@ -129,7 +131,8 @@ export function attachSnowCapShader(mat: THREE.MeshStandardMaterial, strength = 
         `#include <beginnormal_vertex>
         #ifdef USE_INSTANCING
           mat3 instNMat = mat3(instanceMatrix);
-          vSnowWorldNorm = normalize(mat3(modelMatrix) * (instNMat * objectNormal));
+          vec3 lengthsSq = vec3(dot(instNMat[0], instNMat[0]), dot(instNMat[1], instNMat[1]), dot(instNMat[2], instNMat[2]));
+          vSnowWorldNorm = normalize(mat3(modelMatrix) * (instNMat * (objectNormal / lengthsSq)));
         #else
           vSnowWorldNorm = normalize(mat3(modelMatrix) * objectNormal);
         #endif`
@@ -429,10 +432,15 @@ export class AssetBank {
       'combat_knife',
     ];
 
+    const lod = fetch('./assets/world-lod.bin')
+      .then(async response => response.ok ? new Uint16Array(await response.arrayBuffer()) : null)
+      .catch(() => null);
     this.readyPromise = Promise.all([
+      lod,
       this.loadPbrTextures(maxAnisotropy),
       ...allModels.map((id) => this.loadModel(id)),
-    ]).then(() => {
+    ]).then(([indices]) => {
+      if (indices) attachWorldLods(this.models, indices);
       this.isLoaded = true;
     });
 
@@ -459,6 +467,8 @@ export class AssetBank {
       rotY?: number;
       envMapIntensity?: number;
       roughnessMult?: number;
+      /** Ownership of tinted copies belongs to the caller, shared templates stay cached. */
+      ownedMaterials?: THREE.Material[];
     }
   ): THREE.Group | null {
     const asset = this.models.get(id);
@@ -483,6 +493,7 @@ export class AssetBank {
         options?.envMapIntensity !== undefined ||
         options?.roughnessMult !== undefined;
       const mat = needsCloneMat ? part.material.clone() : part.material;
+      if (needsCloneMat) options?.ownedMaterials?.push(mat);
       if (options?.colorTint !== undefined) mat.color.multiply(new THREE.Color(options.colorTint));
       if (options?.envMapIntensity !== undefined) mat.envMapIntensity = options.envMapIntensity;
       if (options?.roughnessMult !== undefined) mat.roughness = Math.min(1, mat.roughness * options.roughnessMult);
@@ -532,6 +543,7 @@ export class AssetBank {
         mat.roughnessMap = options.overridePbr.arm;
         mat.metalnessMap = null;
         mat.aoMap = null;
+        mat.vertexColors = false;
         mat.color.setHex(0xffffff);
       }
       if (options?.colorTint !== undefined) mat.color.multiply(new THREE.Color(options.colorTint));
@@ -576,13 +588,20 @@ export class AssetBank {
       env.dispose();
     }
     this.envCache.clear();
+    const modelTextures = new Set<THREE.Texture>();
     for (const loaded of this.models.values()) {
       for (const p of loaded.parts) {
+        p.lod?.dispose();
         p.geometry.dispose();
+        for (const value of Object.values(p.material)) {
+          if (value instanceof THREE.Texture) modelTextures.add(value);
+        }
         p.material.dispose();
       }
     }
+    for (const texture of modelTextures) texture.dispose();
     this.models.clear();
+    this.modelPromises.clear();
     for (const set of Object.values(this.pbr)) {
       if (!set) continue;
       set.diff.dispose();

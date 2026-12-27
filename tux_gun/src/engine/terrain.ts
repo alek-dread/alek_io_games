@@ -425,14 +425,16 @@ function createTerrainMaterial(
         attribute vec4 aSplat;
         varying vec4 vSplat;
         varying vec3 vTerrainWorldPos;
-        varying vec3 vViewTangent;`
+        varying vec3 vViewTangent;
+        varying vec3 vViewTangentZ;`
       )
       .replace(
         '#include <begin_vertex>',
         `#include <begin_vertex>
         vSplat = aSplat;
         vTerrainWorldPos = (modelMatrix * vec4(position, 1.0)).xyz;
-        vViewTangent = normalize((viewMatrix * vec4(1.0, 0.0, 0.0, 0.0)).xyz);`
+        vViewTangent = normalize((viewMatrix * vec4(1.0, 0.0, 0.0, 0.0)).xyz);
+        vViewTangentZ = normalize((viewMatrix * vec4(0.0, 0.0, 1.0, 0.0)).xyz);`
       );
 
     shader.fragmentShader = shader.fragmentShader
@@ -450,6 +452,7 @@ function createTerrainMaterial(
         varying vec4 vSplat;
         varying vec3 vTerrainWorldPos;
         varying vec3 vViewTangent;
+        varying vec3 vViewTangentZ;
 
         vec2 rotUv(vec2 uv) {
           return vec2(uv.x * 0.7986 - uv.y * 0.6018, uv.x * 0.6018 + uv.y * 0.7986);
@@ -466,38 +469,54 @@ function createTerrainMaterial(
         `#include <map_fragment>
         vec2 twp = vTerrainWorldPos.xz;
         float wRock = clamp(vSplat.y, 0.0, 1.0);
-        float wRoad = clamp(vSplat.z, 0.0, 1.0);
+        float wRoad = smoothstep(0.18, 0.85, vSplat.z);
         float wSpec = clamp(vSplat.w, 0.0, 1.0);
-        float wBase = max(0.001, 1.0 - max(wRock, wRoad));
 
         vec3 baseCol = sampleDualAlbedo(uBaseDiff, twp, uIsDesert > 0.5 ? 0.11 : 0.14, 0.028);
-        // Triplanar-inspired cliff projection eliminates horizontal stretching on steep perimeter canyon slopes!
-        vec2 cliffUv = vec2((twp.x + twp.y) * 0.72, vTerrainWorldPos.y * 1.15);
-        vec3 rockCol = sampleDualAlbedo(uRockDiff, cliffUv, 0.13, 0.036);
-        vec3 roadCol = sampleDualAlbedo(uRoadDiff, twp, 0.22, 0.065);
-
-        // Normalize balanced snow, warm sandstone & weathered tarmac (prevents highlight clipping & oversaturation!)
         if (uIsDesert < 0.5) {
           baseCol = mix(baseCol, vec3(0.72, 0.77, 0.83), 0.24);
-          rockCol = mix(rockCol * vec3(0.90, 0.94, 0.99), vec3(0.32, 0.36, 0.41), 0.14);
-          roadCol = mix(roadCol * vec3(1.18, 1.21, 1.26), vec3(0.27, 0.30, 0.34), 0.28);
         } else {
-          // Warm sun-baked desert steppe sand — natural ochre richness without acidic burnt-orange clipping
           float sandL = dot(baseCol, vec3(0.2126, 0.7152, 0.0722));
           baseCol = mix(vec3(sandL), baseCol, 0.84) * vec3(1.03, 0.94, 0.82);
-          // Natural sedimentary sandstone strata bands on desert canyon slopes
-          float strata = 0.86 + 0.14 * sin(vTerrainWorldPos.y * 2.1 + sin(twp.x * 0.06 + twp.y * 0.05) * 1.8);
-          float rockL = dot(rockCol, vec3(0.2126, 0.7152, 0.0722));
-          rockCol = mix(vec3(rockL), rockCol, 0.84) * vec3(1.04, 0.87, 0.71) * strata;
-          roadCol = mix(roadCol * vec3(1.24, 1.16, 1.04), vec3(0.41, 0.36, 0.31), 0.34);
+        }
+
+        vec3 splatCol = baseCol;
+        // Coherent branch: skip rock/road texture fetches where weight is zero (~85% of terrain pixels).
+        if (wRock > 0.005) {
+          vec2 cliffUv = vec2((twp.x + twp.y) * 0.72, vTerrainWorldPos.y * 1.15);
+          vec3 rockCol = wRock > 0.2
+            ? sampleDualAlbedo(uRockDiff, cliffUv, 0.13, 0.036)
+            : texture2D(uRockDiff, cliffUv * 0.13).rgb;
+          if (uIsDesert < 0.5) {
+            rockCol = mix(rockCol * vec3(0.90, 0.94, 0.99), vec3(0.32, 0.36, 0.41), 0.14);
+          } else {
+            float strata = 0.86 + 0.14 * sin(vTerrainWorldPos.y * 2.1 + sin(twp.x * 0.06 + twp.y * 0.05) * 1.8);
+            float rockL = dot(rockCol, vec3(0.2126, 0.7152, 0.0722));
+            rockCol = mix(vec3(rockL), rockCol, 0.84) * vec3(1.04, 0.87, 0.71) * strata;
+          }
+          splatCol = mix(splatCol, rockCol, wRock);
+        }
+        if (wRoad > 0.005) {
+          vec3 roadCol = wRoad > 0.2
+            ? sampleDualAlbedo(uRoadDiff, twp, 0.22, 0.065)
+            : texture2D(uRoadDiff, twp * 0.22).rgb;
+          if (uIsDesert < 0.5) {
+            // Harmonize road tarmac brightness & cool grey tone with the paved HQ aprons
+            vec3 roadGrey = vec3(dot(roadCol, vec3(0.3, 0.6, 0.1)));
+            roadCol = mix(roadCol, roadGrey * vec3(0.97, 1.07, 1.19), 0.82) + vec3(0.042);
+            roadCol = mix(roadCol, vec3(0.36, 0.41, 0.46), 0.26);
+          } else {
+            vec3 roadGrey = vec3(dot(roadCol, vec3(0.3, 0.6, 0.1)));
+            roadCol = mix(roadCol * vec3(1.18, 1.12, 1.02), roadGrey * vec3(1.04, 1.01, 0.96) + vec3(0.04), 0.42);
+          }
+          splatCol = mix(splatCol, roadCol, wRoad);
+          // Mottled verge at the asphalt transition, using existing albedo samples.
+          float verge = 4.0 * wRoad * (1.0 - wRoad);
+          splatCol = mix(splatCol, baseCol, verge * clamp((baseCol.g - roadCol.g) * 0.35, 0.0, 0.25));
         }
 
         // Macro organic breakup modulation (completely eliminates large-scale flat uniformity)
         float macro = 0.91 + 0.14 * sin(twp.x * 0.031 + sin(twp.y * 0.027) * 1.8) * cos(twp.y * 0.029);
-
-        vec3 splatCol = baseCol;
-        splatCol = mix(splatCol, rockCol, wRock);
-        splatCol = mix(splatCol, roadCol, wRoad);
 
         // Frozen glacier ice (Alpine) or dark damp clay silt (Desert Wadi)
         if (wSpec > 0.01) {
@@ -524,31 +543,28 @@ function createTerrainMaterial(
         '#include <normal_fragment_maps>',
         `#include <normal_fragment_maps>
         vec2 nwp = vTerrainWorldPos.xz;
-        vec3 nBase = texture2D(uBaseNor, nwp * (uIsDesert > 0.5 ? 0.11 : 0.14)).xyz * 2.0 - 1.0;
-        vec3 nRock = texture2D(uRockNor, nwp * 0.16 + vec2(vTerrainWorldPos.y * 0.35, 0.0)).xyz * 2.0 - 1.0;
-        vec3 nRoad = texture2D(uRoadNor, nwp * 0.22).xyz * 2.0 - 1.0;
-        vec3 nMix = mix(nBase, nRock, clamp(vSplat.y, 0.0, 1.0));
-        nMix = mix(nMix, nRoad, clamp(vSplat.z, 0.0, 1.0));
-        float nStrength = mix(uIsDesert > 0.5 ? 0.42 : 0.36, 0.72, clamp(vSplat.y, 0.0, 1.0));
-        // Transform tangent-space normal perturbation into view space using world-locked tangent basis!
-        vec3 nTan = normalize(vViewTangent - normal * dot(normal, vViewTangent));
-        vec3 nBitan = normalize(cross(normal, nTan));
+        float nwRock = clamp(vSplat.y, 0.0, 1.0);
+        float nwRoad = clamp(vSplat.z, 0.0, 1.0);
+        vec3 nMix = texture2D(uBaseNor, nwp * (uIsDesert > 0.5 ? 0.11 : 0.14)).xyz * 2.0 - 1.0;
+        if (nwRock > 0.005) {
+          vec2 rockNormUv = vec2((nwp.x + nwp.y) * 0.72, vTerrainWorldPos.y * 1.15) * 0.13;
+          vec3 nRock = texture2D(uRockNor, rockNormUv).xyz * 2.0 - 1.0;
+          nMix = mix(nMix, nRock, nwRock);
+        }
+        if (nwRoad > 0.005) {
+          vec3 nRoad = texture2D(uRoadNor, nwp * 0.22).xyz * 2.0 - 1.0;
+          nMix = mix(nMix, nRoad, nwRoad);
+        }
+        float nStrength = mix(uIsDesert > 0.5 ? 0.42 : 0.36, 0.72, nwRock);
+        // Guard East/West steep cliff singularity & orient bitangent along +Z (+V) for OpenGL normal maps.
+        vec3 refTan = abs(dot(normal, vViewTangent)) > 0.95 ? vViewTangentZ : vViewTangent;
+        vec3 nTan = normalize(refTan - normal * dot(normal, refTan));
+        vec3 nBitan = normalize(cross(nTan, normal));
         normal = normalize(normal + (nTan * nMix.x + nBitan * nMix.y) * (nStrength * 0.55));`
       );
   };
   mat.customProgramCacheKey = () => `tux_terrain_splat_${mapId}`;
   return mat;
-}
-
-/**
- * Upgrades an existing terrain mesh in-place once Poly Haven PBR texture sets finish loading.
- */
-export function upgradeTerrainPbr(mesh: THREE.Mesh, mapId: MapId, pbr?: PbrTexturePack): void {
-  if (!pbr) return;
-  const oldMat = mesh.material as THREE.MeshStandardMaterial;
-  const nextMat = createTerrainMaterial(oldMat.map ?? new THREE.Texture(), mapId, pbr);
-  mesh.material = nextMat;
-  oldMat.dispose();
 }
 
 /**
@@ -734,6 +750,27 @@ export function buildIronTerrainMesh(
   return mesh;
 }
 
+// Share vertices across the 2π seam so both sides contribute to the same normals.
+function buildHorizonRing(positions: number[], colors: number[], bands: number): THREE.BufferGeometry {
+  const ringSegs = positions.length / (3 * bands);
+  const indices: number[] = [];
+  for (let i = 0; i < ringSegs; i++) {
+    const base = i * bands;
+    const next = ((i + 1) % ringSegs) * bands;
+    for (let b = 0; b < bands - 1; b++) {
+      indices.push(base + b, next + b, base + b + 1);
+      indices.push(base + b + 1, next + b, next + b + 1);
+    }
+  }
+
+  const mGeo = new THREE.BufferGeometry();
+  mGeo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  mGeo.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
+  mGeo.setIndex(indices);
+  mGeo.computeVertexNormals();
+  return mGeo;
+}
+
 /**
  * Physically-inspired Rayleigh/Mie sky dome + high-detail ridged-fBM multi-tier Alpine mountain massif (2 draw calls total).
  */
@@ -754,9 +791,9 @@ export function buildSkyAndMountains(): THREE.Group {
     vertexShader: `
       varying vec3 vWorldDir;
       void main() {
-        vec4 wp = modelMatrix * vec4(position, 1.0);
+        // Ignore camera translation so the horizon and solar disc stay at infinity.
         vWorldDir = normalize(position);
-        gl_Position = projectionMatrix * viewMatrix * wp;
+        gl_Position = (projectionMatrix * vec4(mat3(viewMatrix) * position, 1.0)).xyww;
       }
     `,
     fragmentShader: `
@@ -827,15 +864,15 @@ export function buildSkyAndMountains(): THREE.Group {
   });
   const skyMesh = new THREE.Mesh(skyGeo, skyMat);
   skyMesh.frustumCulled = false;
+  skyMesh.renderOrder = 100; // Let opaque surfaces reject expensive cloud fragments.
   group.add(skyMesh);
 
-  // High-detail sculpted smooth ridged-fBM 7-band Alpine Massif Panorama placed cleanly outside terrain corners!
-  const ringSegs = 220;
-  const radii = [206, 232, 264, 300, 342, 388, 442];
+  // High-detail sculpted smooth ridged-fBM 7-band Alpine Massif Panorama placed cleanly outside terrain corners (r > 221m)!
+  const ringSegs = 480;
+  const radii = [228, 254, 286, 322, 364, 410, 464];
   const bands = radii.length;
   const positions: number[] = [];
   const colors: number[] = [];
-  const indices: number[] = [];
 
   const valleyCol = new THREE.Color(0xb8cee2);
   const slateCol = new THREE.Color(0x4a5d72);
@@ -852,13 +889,15 @@ export function buildSkyAndMountains(): THREE.Group {
     return r1 * 0.44 + r2 * 0.28 + r3 * 0.18 + r4 * 0.10;
   };
 
-  for (let i = 0; i <= ringSegs; i++) {
+  for (let i = 0; i < ringSegs; i++) {
     const a = (i / ringSegs) * Math.PI * 2;
     const ca = Math.cos(a);
     const sa = Math.sin(a);
     const nearPeak = 18 + ridgeNoise(a, 0.6) * 34;
-    const mainPeak = 40 + ridgeNoise(a, 1.9) * 68;
-    const farPeak = 54 + ridgeNoise(a, 3.4) * 78;
+    const spine = 1 - Math.abs(Math.sin(a * 2 + 0.7)) ** 0.7;
+    const scree = Math.sin(a * 87 + 1.6 * Math.cos(a * 17)) * 1.9 + Math.cos(a * 147) * 1.2;
+    const mainPeak = 37 + ridgeNoise(a, 1.9) * 72 + 48 * spine + scree;
+    const farPeak = 52 + ridgeNoise(a, 3.4) * 72 - scree;
 
     const heights = [
       -10,
@@ -886,20 +925,7 @@ export function buildSkyAndMountains(): THREE.Group {
     }
   }
 
-  for (let i = 0; i < ringSegs; i++) {
-    const base = i * bands;
-    const next = (i + 1) * bands;
-    for (let b = 0; b < bands - 1; b++) {
-      indices.push(base + b, next + b, base + b + 1);
-      indices.push(base + b + 1, next + b, next + b + 1);
-    }
-  }
-
-  const mGeo = new THREE.BufferGeometry();
-  mGeo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
-  mGeo.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
-  mGeo.setIndex(indices);
-  mGeo.computeVertexNormals();
+  const mGeo = buildHorizonRing(positions, colors, bands);
 
   // Smooth painterly alpine massif shader with crisp sunlit ridges, glacial blue shadow faces & aerial horizon haze!
   const mMat = new THREE.ShaderMaterial({
@@ -939,14 +965,15 @@ export function buildSkyAndMountains(): THREE.Group {
         float crag = vnoise(vWPos.xz * 0.045 + vec2(0.0, vWPos.y * 0.08)) * 0.65
                    + vnoise(vWPos.xz * 0.14 + vec2(vWPos.y * 0.18, 0.0)) * 0.35;
         float ndl = clamp(dot(n, uSunDir) * 0.72 + 0.38 + (crag - 0.5) * 0.28, 0.0, 1.0);
-        float snowMask = smoothstep(14.0, 38.0, vWPos.y + (crag - 0.5) * 14.0) * smoothstep(0.22, 0.72, n.y + 0.22);
+        float snowMask = smoothstep(14.0, 48.0, vWPos.y + (crag - 0.5) * 27.0)
+                       * smoothstep(0.38, 0.82, n.y + (crag - 0.45) * 0.55);
         vec3 rockBase = mix(vec3(0.20, 0.25, 0.32), vec3(0.36, 0.42, 0.49), crag);
         vec3 snowBase = vec3(0.68, 0.74, 0.81);
-        vec3 albedo = mix(rockBase, snowBase, snowMask);
+        vec3 albedo = mix(rockBase * 0.87, snowBase, snowMask) * mix(vec3(1.0), vCol, 0.11);
         vec3 lit = albedo * mix(vec3(0.48, 0.58, 0.74), vec3(0.94, 0.93, 0.90), ndl);
-        float dist = length(vWPos.xz);
-        float haze = smoothstep(205.0, 440.0, dist) * 0.64 + (1.0 - smoothstep(0.0, 28.0, vWPos.y)) * 0.42;
-        vec3 finalCol = mix(lit, uFogColor, clamp(haze, 0.0, 0.86));
+        float dist = length(vWPos - cameraPosition);
+        float haze = smoothstep(215.0, 470.0, dist) * 0.52 + (1.0 - smoothstep(0.0, 28.0, vWPos.y)) * 0.42;
+        vec3 finalCol = mix(lit, uFogColor, clamp(haze, 0.0, 0.88));
         gl_FragColor = vec4(finalCol, 1.0);
         #include <tonemapping_fragment>
         #include <colorspace_fragment>
@@ -979,9 +1006,9 @@ export function buildDesertSkyAndMesas(): THREE.Group {
     vertexShader: `
       varying vec3 vWorldDir;
       void main() {
-        vec4 wp = modelMatrix * vec4(position, 1.0);
+        // Ignore camera translation so the horizon and solar disc stay at infinity.
         vWorldDir = normalize(position);
-        gl_Position = projectionMatrix * viewMatrix * wp;
+        gl_Position = (projectionMatrix * vec4(mat3(viewMatrix) * position, 1.0)).xyww;
       }
     `,
     fragmentShader: `
@@ -1047,15 +1074,15 @@ export function buildDesertSkyAndMesas(): THREE.Group {
   });
   const skyMesh = new THREE.Mesh(skyGeo, skyMat);
   skyMesh.frustumCulled = false;
+  skyMesh.renderOrder = 100; // Let opaque surfaces reject expensive cloud fragments.
   group.add(skyMesh);
 
-  // High-detail terraced 7-band Red Sandstone Canyon Mesa Panorama placed cleanly outside terrain corners!
-  const ringSegs = 220;
-  const radii = [292, 326, 366, 412, 462, 514, 568];
+  // High-detail terraced 7-band Red Sandstone Canyon Mesa Panorama placed cleanly outside terrain corners (r > 340m)!
+  const ringSegs = 360;
+  const radii = [346, 380, 420, 466, 516, 568, 622];
   const bands = radii.length;
   const positions: number[] = [];
   const colors: number[] = [];
-  const indices: number[] = [];
 
   const talusCol = new THREE.Color(0xa67c56);
   const strataRedCol = new THREE.Color(0x9e5332);
@@ -1074,12 +1101,12 @@ export function buildDesertSkyAndMesas(): THREE.Group {
     return Math.round(clamped * 6.0) / 6.0;
   };
 
-  for (let i = 0; i <= ringSegs; i++) {
+  for (let i = 0; i < ringSegs; i++) {
     const a = (i / ringSegs) * Math.PI * 2;
     const ca = Math.cos(a);
     const sa = Math.sin(a);
     const lowShelf = 16 + mesaProfile(a, 0.4) * 32;
-    const midMesa = 28 + mesaProfile(a, 1.8) * 58;
+    const midMesa = 28 + mesaProfile(a, 1.8) * 68 + 45 * smoothstep(0.8, 0.98, Math.sin(a * 3 + 0.5));
     const farButte = 40 + mesaProfile(a, 3.1) * 70;
 
     const heights = [-12, lowShelf * 0.65, lowShelf, lowShelf * 0.85, midMesa, farButte * 0.88, -26];
@@ -1100,20 +1127,7 @@ export function buildDesertSkyAndMesas(): THREE.Group {
     }
   }
 
-  for (let i = 0; i < ringSegs; i++) {
-    const base = i * bands;
-    const next = (i + 1) * bands;
-    for (let b = 0; b < bands - 1; b++) {
-      indices.push(base + b, next + b, base + b + 1);
-      indices.push(base + b + 1, next + b, next + b + 1);
-    }
-  }
-
-  const mGeo = new THREE.BufferGeometry();
-  mGeo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
-  mGeo.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
-  mGeo.setIndex(indices);
-  mGeo.computeVertexNormals();
+  const mGeo = buildHorizonRing(positions, colors, bands);
 
   // Smooth stratified red-rock sandstone canyon shader + golden desert atmospheric haze!
   const mMat = new THREE.ShaderMaterial({
@@ -1156,13 +1170,13 @@ export function buildDesertSkyAndMesas(): THREE.Group {
         vec3 redRock = vec3(0.30, 0.19, 0.13);
         vec3 ochreRock = vec3(0.44, 0.31, 0.21);
         vec3 capSand = vec3(0.55, 0.44, 0.33);
-        vec3 albedo = mix(redRock, ochreRock, strata * 0.72 + fineBand * 0.28);
+        vec3 albedo = mix(redRock, ochreRock, strata * 0.72 + fineBand * 0.28) * mix(vec3(1.0), vCol, 0.18);
         albedo = mix(albedo, capSand, smoothstep(0.68, 0.92, n.y));
         float ndl = clamp(dot(n, uSunDir) * 0.65 + 0.45 + (fineBand - 0.5) * 0.16, 0.0, 1.0);
         vec3 lit = albedo * mix(vec3(0.58, 0.54, 0.54), vec3(1.04, 0.97, 0.88), ndl);
-        float dist = length(vWPos.xz);
-        float haze = smoothstep(285.0, 560.0, dist) * 0.68 + (1.0 - smoothstep(0.0, 26.0, vWPos.y)) * 0.38;
-        vec3 finalCol = mix(lit, uFogColor, clamp(haze, 0.0, 0.86));
+        float dist = length(vWPos - cameraPosition);
+        float haze = smoothstep(320.0, 620.0, dist) * 0.50 + (1.0 - smoothstep(0.0, 26.0, vWPos.y)) * 0.38;
+        vec3 finalCol = mix(lit, uFogColor, clamp(haze, 0.0, 0.88));
         gl_FragColor = vec4(finalCol, 1.0);
         #include <tonemapping_fragment>
         #include <colorspace_fragment>

@@ -51,10 +51,32 @@ export function computeMarkerCenterOpacity(
   return adsAlpha > 0.35 && kind === 'flag' ? Math.min(baseOpacity, 0.72) : baseOpacity;
 }
 
+// Suppress only redundant friendly labels. Keep objectives, revives and
+// spotted players, then prefer human teammates and nearer squad members.
+export function declutterAllies(markers: WorldMarkerData[]): void {
+  const priority = (m: WorldMarkerData) =>
+    m.kind !== 'ally' ? 0 : m.label.startsWith('★') ? 1 : 2;
+  markers.sort((a, b) => priority(a) - priority(b) || a.distance - b.distance);
+  for (let i = 0; i < markers.length; i++) {
+    const m = markers[i];
+    if (m.kind !== 'ally' || !m.visible) continue;
+    for (let j = 0; j < i; j++) {
+      const other = markers[j];
+      if (!other.visible || Math.abs(m.screenY - other.screenY) > (other.kind === 'flag' ? 36 : 28)) continue;
+      const separation = 16 + (m.label.length + other.label.length) * 3.4;
+      if (Math.abs(m.screenX - other.screenX) < separation) {
+        m.visible = false;
+        break;
+      }
+    }
+  }
+}
+
 export interface HudActions {
   onStartMatch: (settings: GameSettings) => void;
   onResumeMatch: () => void;
   onPauseFromUi: () => void;
+  onBackToMenu: () => void;
   onSettingsChanged: (settings: GameSettings) => void;
   onDeployNow: () => void;
   onSelectSpawn: (spawnId: string) => void;
@@ -232,10 +254,12 @@ export class HudController {
   private scoreboardVisible = false;
   private scoreboardRefreshAccum = 0;
   private activeMatchMode: GameMode;
+  private activeMatchMapId: MapId;
 
   constructor(initialSettings: GameSettings, actions: HudActions) {
     this.settings = { ...initialSettings };
     this.activeMatchMode = initialSettings.mode;
+    this.activeMatchMapId = initialSettings.mapId;
     this.actions = actions;
     setLanguage(this.settings.language);
     applyStaticTranslations(this.settings.language);
@@ -464,6 +488,16 @@ export class HudController {
     const optQuality = el<HTMLSelectElement>('opt-quality');
     optQuality.addEventListener('change', () => onQualityChange(optQuality.value));
 
+    // Preview the value while dragging and resize GPU targets only on commit.
+    const scale = el<HTMLInputElement>('opt-scale');
+    scale.addEventListener('input', () => {
+      el<HTMLElement>('val-scale').textContent = scale.value + '%';
+    });
+    scale.addEventListener('change', () => {
+      this.settings.renderScale = Number(scale.value);
+      this.actions.onSettingsChanged({ ...this.settings });
+    });
+
     const optDiff = el<HTMLSelectElement>('opt-difficulty');
     optDiff.addEventListener('change', () => {
       this.settings.difficulty = optDiff.value as Difficulty;
@@ -549,6 +583,7 @@ export class HudController {
       this.gameoverOverlay.classList.add('hidden');
       this.hud.classList.add('hidden');
       this.matchStarted = false;
+      this.actions.onBackToMenu();
       this.showMainMenu();
     });
 
@@ -628,15 +663,20 @@ export class HudController {
 
     const cls = CLASSES[this.settings.classId];
     const clsText = getClassText(this.settings.classId, cls, lang);
-    const allowAll = this.settings.mode === 'freeroam';
-    if (!allowAll && !cls.allowedWeapons.includes(this.settings.primaryWeapon)) {
+    const allowAllMenu = this.settings.mode === 'freeroam';
+    const allowAllDeploy = this.matchStarted ? this.activeMatchMode === 'freeroam' : allowAllMenu;
+    if (!allowAllMenu && !cls.allowedWeapons.includes(this.settings.primaryWeapon)) {
       this.settings.primaryWeapon = cls.defaultPrimary;
     }
-    this.populateWeaponOptions(this.menuWeaponSelect, this.settings.classId, allowAll);
-    this.populateWeaponOptions(this.deployWeaponSelect, this.settings.classId, allowAll);
+    this.populateWeaponOptions(this.menuWeaponSelect, this.settings.classId, allowAllMenu);
+    this.populateWeaponOptions(this.deployWeaponSelect, this.settings.classId, allowAllDeploy);
 
     this.menuWeaponSelect.value = this.settings.primaryWeapon;
-    this.deployWeaponSelect.value = this.settings.primaryWeapon;
+    const validDeployWeapon =
+      allowAllDeploy || cls.allowedWeapons.includes(this.settings.primaryWeapon)
+        ? this.settings.primaryWeapon
+        : cls.defaultPrimary;
+    this.deployWeaponSelect.value = validDeployWeapon;
     const w = WEAPONS[this.settings.primaryWeapon];
     const wText = getWeaponText(w.id, w.roleLabel, w.traitSummary, lang);
     this.weaponBrief.textContent = `${w.name} • ${w.magSize}/${w.reserveAmmo} ${t('unitAmmo', undefined, lang)} • ${wText.traitSummary}`;
@@ -644,6 +684,8 @@ export class HudController {
     this.classBrief.innerHTML = `<strong>${t('slot3MenuTag', undefined, lang)} ${clsText.slot3Name}:</strong> ${clsText.slot3Description}<br/><strong>${t('gadgetMenuTag', undefined, lang)} ${clsText.gadgetName}:</strong> ${clsText.gadgetDescription}<br/><strong>${t('perkLabel', undefined, lang)} «${clsText.passiveName}»:</strong> ${clsText.passiveDescription}`;
 
     this.optQualityQuick.value = this.settings.quality;
+    el<HTMLInputElement>('opt-scale').value = String(this.settings.renderScale ?? 100);
+    el<HTMLElement>('val-scale').textContent = (this.settings.renderScale ?? 100) + '%';
     this.mpPlayerName.value = this.settings.playerName;
     this.mpBotsToggle.checked = this.settings.mpBotsEnabled;
     document.querySelectorAll<HTMLButtonElement>('#mp-team-selector .mp-team-btn').forEach((b) => {
@@ -691,6 +733,16 @@ export class HudController {
     this.mpStatusPill.classList.remove('error');
   }
 
+  exitRoomUI(): void {
+    this.matchStarted = false;
+    this.hideAllModals();
+    this.hud.classList.add('hidden');
+    this.deathOverlay.classList.add('hidden');
+    this.scopeOverlay.classList.add('hidden');
+    this.vehOpticsOverlay.classList.add('hidden');
+    this.showMainMenu();
+  }
+
   enterActiveMatchUI(): void {
     this.matchStarted = true;
     this.hideAllModals();
@@ -713,8 +765,12 @@ export class HudController {
     this.mpRoomCode.textContent = lobby.roomCode ?? '----';
     this.mpClientWait.classList.toggle('hidden', lobby.role !== 'client');
 
-    // Update main Start button contextually for Host vs Client vs Solo
-    if (lobby.role === 'client') {
+    // Update main Start button & lock map/mode buttons for P2P clients
+    const isClient = lobby.role === 'client';
+    document.querySelectorAll<HTMLButtonElement>('#map-selector .bf-map-btn, #mode-selector .bf-mode-btn').forEach((b) => {
+      b.disabled = isClient;
+    });
+    if (isClient) {
       this.btnStart.disabled = true;
       this.btnStart.textContent = t('btnWaitHost');
     } else if (lobby.role === 'host') {
@@ -778,7 +834,7 @@ export class HudController {
     const badge = el<HTMLDivElement>('gameover-badge');
     badge.textContent = playerWon ? t('goVictory') : t('goDefeat');
     badge.classList.toggle('defeat', !playerWon);
-    const isIron = this.settings.mapId === 'iron_basin';
+    const isIron = this.activeMatchMapId === 'iron_basin';
     el<HTMLHeadingElement>('gameover-title').textContent =
       winner === 'blue'
         ? isIron
@@ -848,6 +904,10 @@ export class HudController {
     this.playerAlive = snap.playerAlive;
     this.respawnRemaining = snap.respawnRemaining;
     this.activeMatchMode = snap.mode;
+    if (snap.mapId && snap.mapId !== this.activeMatchMapId) {
+      this.activeMatchMapId = snap.mapId;
+      this.syncMapLabels(snap.mapId);
+    }
 
     // Score & mode
     this.scoreBlue.textContent = String(snap.blueScore);
@@ -870,7 +930,7 @@ export class HudController {
     this.perfFps.textContent = `${snap.fps} FPS`;
     if (snap.showTelemetry) {
       this.perfExtra.classList.remove('hidden');
-      this.perfExtra.textContent = `DC: ${snap.drawCalls} • TRIS: ${(snap.triangles / 1000).toFixed(1)}k`;
+      this.perfExtra.textContent = `P95 ${snap.frameP95Ms?.toFixed(1)} ms • DC: ${snap.drawCalls} • TRIS: ${(snap.triangles / 1000).toFixed(1)}k`;
     } else {
       this.perfExtra.classList.add('hidden');
     }
@@ -1159,11 +1219,13 @@ export class HudController {
       this.crosshair.style.setProperty('--gap', `${gap}px`);
     }
     if (snap.isScoped) {
+      this.scopeRing.style.transform = `translate3d(${(snap.scopeSwayX * 22).toFixed(1)}px, ${(snap.scopeSwayY * 22).toFixed(1)}px, 0)`;
       this.scopeModelLabel.textContent = 'AWP-ICE 4.5x MIL-DOT';
       if (snap.scopeRange !== null) {
         this.scopeRangeEl.textContent = `RNG ${snap.scopeRange}${t('unitMeter')}`;
+      } else {
+        this.scopeRangeEl.textContent = `RNG ---${t('unitMeter')}`;
       }
-      this.scopeRing.style.transform = `translate(${(-snap.scopeSwayX * 8).toFixed(1)}px, ${(-snap.scopeSwayY * 8).toFixed(1)}px)`;
       this.scopeBreathEl.textContent = snap.holdingBreath ? t('scopeBreathSteady') : t('scopeHoldBreath');
       this.scopeBreathEl.classList.toggle('steady', snap.holdingBreath);
     }
@@ -1251,6 +1313,7 @@ export class HudController {
   }
 
   private updateWorldMarkers(markers: WorldMarkerData[], adsAlpha = 0): void {
+    declutterAllies(markers);
     while (this.markerPool.length < markers.length) {
       const root = document.createElement('div');
       root.className = 'w-marker';

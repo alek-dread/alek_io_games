@@ -209,6 +209,10 @@ function makeProceduralDataTexture(
   }
   tex.wrapS = THREE.RepeatWrapping;
   tex.wrapT = THREE.RepeatWrapping;
+  tex.generateMipmaps = true;
+  tex.minFilter = THREE.LinearMipmapLinearFilter;
+  tex.magFilter = THREE.LinearFilter;
+  tex.anisotropy = 4;
   const dense =
     kind === 'polymer' ||
     kind === 'polymer_bump' ||
@@ -264,6 +268,7 @@ export class WeaponViewModel {
   private strafeRoll = 0;
   private sprintAlpha = 0;
   private slideAlpha = 0;
+  private wallProximity = 0;
   private drawAlpha = 0;
   private reloadProgress = 0;
   private isReloading = false;
@@ -308,7 +313,13 @@ export class WeaponViewModel {
 
   setLightsEnabled(enabled: boolean): void {
     this.lightsEnabled = enabled;
+    this.muzzleLight.visible = enabled;
     if (!enabled) this.muzzleLight.intensity = 0;
+  }
+
+  setWallProximity(amount: number): void {
+    const clamped = Math.max(0, Math.min(1, amount));
+    this.wallProximity += (clamped - this.wallProximity) * 0.25;
   }
 
   setTeam(team: Team): void {
@@ -3011,6 +3022,7 @@ export class WeaponViewModel {
       // Ergonomic paracord-wrapped grip with diagonal cord ribs + pommel karambit ring + cyan lanyard bead
       // Right hand: CC0 Polygonal Combat Knife when loaded, else sculpted procedural Tanto!
       const glbKnife = assets?.createFittedGroup('combat_knife', 0.042, 0.34, 0.042, {
+        ownedMaterials: this.disposableMats,
         castShadow: false,
         receiveShadow: false,
         uniformScale: true,
@@ -3485,6 +3497,7 @@ export class WeaponViewModel {
 
     const targetAds = aiming && !reloading && !sprinting ? 1 : 0;
     this.adsAlpha += (targetAds - this.adsAlpha) * Math.min(1, dt * spec.adsSpeed);
+    if (Math.abs(targetAds - this.adsAlpha) < 0.004) this.adsAlpha = targetAds;
 
     if (this.drawAlpha < 1) {
       this.drawAlpha = Math.min(1, this.drawAlpha + dt * 4.2 * spec.drawSpeed);
@@ -3580,6 +3593,15 @@ export class WeaponViewModel {
     if (this.slideAlpha > 0.001) {
       pos.x -= 0.03 * this.slideAlpha;
       pos.y -= 0.035 * this.slideAlpha;
+    }
+
+    // Smooth close-wall barrel pullback so long rifles/LMGs/snipers never clip through walls
+    const wallPull = this.wallProximity * (1 - this.adsAlpha * 0.92);
+    if (wallPull > 0.005) {
+      pos.z += 0.22 * wallPull;
+      pos.y -= 0.06 * wallPull;
+      rotX -= 0.34 * wallPull;
+      rotY += 0.28 * wallPull;
     }
 
     // Weapon Draw / Equip sweep with left-hand slap-to-handguard settle!

@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { PropVisibility, type PropPlacement } from './propVisibility';
 import type { AssetBank, ModelAssetId, PbrTexturePack } from '../engine/assetLoader';
 import type { TextureLibrary } from '../engine/textures';
 import type { MatBucketKey } from './mapBuilder';
@@ -148,16 +149,19 @@ export function createWorldPbrMaterials(
       normalScale: 0.82,
       envMapIntensity: 1.15,
     }),
-    asphalt: makeStd({
-      fallbackMap: textures.asphalt,
-      pbrKey: 'asphalt',
-      color: isDesert ? 0xd2c9bc : 0xb8c2ce,
-      tintOverPbr: isDesert ? 0xeae0d0 : 0xdce4ec,
-      roughness: 0.9,
-      metalness: 0.03,
-      normalScale: 0.68,
-      envMapIntensity: 0.94,
-    }),
+    asphalt: Object.assign(
+      makeStd({
+        fallbackMap: textures.asphalt,
+        pbrKey: 'asphalt',
+        color: isDesert ? 0xd2c9bc : 0xb8c2ce,
+        tintOverPbr: isDesert ? 0xeae0d0 : 0xdce4ec,
+        roughness: 0.9,
+        metalness: 0.03,
+        normalScale: 0.68,
+        envMapIntensity: 0.94,
+      }),
+      { polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1 }
+    ),
     steelDark: makeStd({
       pbrKey: 'armor_steel',
       color: isDesert ? 0x6c7680 : 0x667382,
@@ -215,16 +219,8 @@ export function createWorldPbrMaterials(
   };
 }
 
-interface PropPlacement {
-  matrix: THREE.Matrix4;
-  color?: THREE.Color;
-}
-
-/**
- * Collects world-space placements for CC0 polygonal GLB props and flushes each asset ID
- * into a single GPU-instanced InstancedMesh (1 draw call per prop species!).
- */
 export class InstancedPropCollector {
+  readonly visibility = new PropVisibility();
   private buckets = new Map<ModelAssetId, PropPlacement[]>();
   private tmpPos = new THREE.Vector3();
   private tmpQuat = new THREE.Quaternion();
@@ -338,7 +334,6 @@ export class InstancedPropCollector {
     disposables: Array<() => void>
   ): void {
     if (!this.assets) return;
-    const posTmp = new THREE.Vector3();
 
     for (const [id, placements] of this.buckets.entries()) {
       const isFoliage =
@@ -348,57 +343,53 @@ export class InstancedPropCollector {
         id === 'grass_clump';
       const castShadow = id !== 'grass_clump' && id !== 'ammo_box' && id !== 'jerry_can';
 
-      // Spatial 4-quadrant chunking for large instanced prop sets (> 18 instances):
-      // enables Three.js camera & shadow frustum culling to discard 60-75% of off-screen triangles!
-      const chunks: PropPlacement[][] = placements.length > 18 ? [[], [], [], []] : [placements];
-      if (chunks.length === 4) {
-        for (let i = 0; i < placements.length; i++) {
-          posTmp.setFromMatrixPosition(placements[i].matrix);
-          const qi = (posTmp.x >= 0 ? 1 : 0) + (posTmp.z >= 0 ? 2 : 0);
-          chunks[qi].push(placements[i]);
-        }
-      }
-
       const isAlpineRock = id === 'alpine_boulder';
       const isDesertRock = id === 'desert_boulder';
 
-      for (let ci = 0; ci < chunks.length; ci++) {
-        const chunk = chunks[ci];
-        if (chunk.length === 0) continue;
-        const matrices = chunk.map((p) => p.matrix);
-        const hasColors = chunk.some((p) => p.color !== undefined);
-        const colors = hasColors
-          ? chunk.map((p) => p.color ?? new THREE.Color(0xffffff))
-          : undefined;
+      const matrices = placements.map((p) => p.matrix);
+      const hasColors = placements.some((p) => p.color !== undefined);
+      const colors = hasColors
+        ? placements.map((p) => p.color ?? new THREE.Color(0xffffff))
+        : undefined;
 
-        const inst = this.assets.createInstancedGroup(id, matrices, {
-          colors,
-          castShadow: shadowsEnabled && castShadow,
-          receiveShadow: true,
-          windSway: isFoliage
-            ? { amplitude: id === 'grass_clump' ? 0.07 : 0.036, speed: id === 'grass_clump' ? 2.3 : 1.45 }
-            : undefined,
-          overridePbr: isAlpineRock ? this.assets.pbr.alpine_rock : undefined,
-          snowCap: isAlpineRock ? 0.78 : undefined,
-          roughness: isAlpineRock ? 0.94 : isDesertRock ? 0.92 : id === 'shipping_container' ? 0.62 : undefined,
-          metalness: isAlpineRock || isDesertRock ? 0.0 : id === 'shipping_container' ? 0.3 : undefined,
-          envMapIntensity: isAlpineRock
-            ? 0.84
-            : isDesertRock
-              ? 0.88
-              : id === 'shipping_container'
-                ? 1.05
-                : isFoliage
-                  ? 0.92
-                  : 0.92,
-        });
-        if (!inst) continue;
-        root.add(inst.group);
-        if (castShadow) {
-          for (const m of inst.meshes) shadowCasters.push(m);
+      const inst = this.assets.createInstancedGroup(id, matrices, {
+        colors,
+        castShadow: shadowsEnabled && castShadow,
+        receiveShadow: true,
+        windSway: isFoliage
+          ? { amplitude: id === 'grass_clump' ? 0.07 : 0.036, speed: id === 'grass_clump' ? 2.3 : 1.45 }
+          : undefined,
+        overridePbr: isAlpineRock ? this.assets.pbr.alpine_rock : undefined,
+        snowCap: isAlpineRock ? 0.78 : undefined,
+        roughness: isAlpineRock ? 0.94 : isDesertRock ? 0.92 : id === 'shipping_container' ? 0.62 : undefined,
+        metalness: isAlpineRock || isDesertRock ? 0.0 : id === 'shipping_container' ? 0.3 : undefined,
+        envMapIntensity: isAlpineRock ? 0.84 : isDesertRock ? 0.88 : id === 'shipping_container' ? 1.05 : 0.92,
+      });
+      if (!inst) continue;
+      root.add(inst.group);
+      const asset = this.assets.getModel(id)!;
+      for (const [index, mesh] of inst.meshes.entries()) {
+        mesh.name = id;
+        const geometry = asset.parts[index].lod;
+        let far: THREE.InstancedMesh | undefined;
+        if (geometry) {
+          far = new THREE.InstancedMesh(geometry, mesh.material, placements.length);
+          far.name = id + '_lod';
+          if (mesh.instanceColor) {
+            far.instanceColor = new THREE.InstancedBufferAttribute(new Float32Array(placements.length * 3), 3);
+          }
+          far.boundingSphere = mesh.boundingSphere!.clone();
+          far.castShadow = mesh.castShadow;
+          far.receiveShadow = mesh.receiveShadow;
+          far.visible = false;
+          inst.group.add(far);
+          disposables.push(() => far?.dispose());
+          if (castShadow) shadowCasters.push(far);
         }
-        disposables.push(inst.dispose);
+        this.visibility.register(mesh, far, placements, id === 'grass_clump');
+        if (castShadow) shadowCasters.push(mesh);
       }
+      disposables.push(inst.dispose);
     }
     this.buckets.clear();
   }

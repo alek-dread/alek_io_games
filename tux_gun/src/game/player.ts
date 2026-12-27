@@ -65,6 +65,17 @@ export class PlayerController {
   private coyoteTimer = 0;
   private jumpBufferTimer = 0;
   private prevJump = false;
+  private jumpQueued = false;
+
+  setJumpHeld(held: boolean): void {
+    if (held && !this.input.jump) this.jumpQueued = true;
+    this.input.jump = held;
+  }
+
+  cancelJumpInput(): void {
+    this.jumpQueued = this.prevJump = this.input.jump = false;
+    this.jumpBufferTimer = 0;
+  }
 
   eyeHeight = STAND_EYE;
   private landBob = 0;
@@ -227,6 +238,10 @@ export class PlayerController {
   spawnAt(point: THREE.Vector3, lookYaw: number): void {
     this.pos.copy(point);
     this.vel.set(0, 0, 0);
+    this.cancelJumpInput();
+    this.grounded = this.sprinting = false;
+    this.slideCooldown = this.coyoteTimer = this.jumpBufferTimer = 0;
+    this.footstepAccum = this.landBob = 0;
     this.yaw = lookYaw;
     this.pitch = 0;
     this.alive = true;
@@ -346,7 +361,14 @@ export class PlayerController {
 
   addLookDelta(dx: number, dy: number, sensitivity: number, adsAlpha: number, isScoped: boolean): void {
     const sensScale = 0.0022 * sensitivity * (isScoped ? 0.34 : 1 - adsAlpha * 0.38);
-    this.yaw -= dx * sensScale;
+    let deltaYaw = -dx * sensScale;
+    // Absorb horizontal counter-steering against active recoil yaw drift so stopping fire never snaps past center
+    if (deltaYaw !== 0 && this.recoilYawOffset !== 0 && Math.sign(deltaYaw) !== Math.sign(this.recoilYawOffset)) {
+      const absorbedYaw = Math.min(Math.abs(this.recoilYawOffset), Math.abs(deltaYaw));
+      this.recoilYawOffset -= Math.sign(this.recoilYawOffset) * absorbedYaw;
+      deltaYaw -= Math.sign(deltaYaw) * absorbedYaw;
+    }
+    this.yaw += deltaYaw;
     let deltaPitch = -dy * sensScale;
     // Absorb manual downward recoil compensation against active recoil climb so stopping fire never slams aim down
     if (deltaPitch < 0 && this.recoilPitchOffset > 0) {
@@ -370,14 +392,22 @@ export class PlayerController {
 
   getCurrentSpread(adsAlpha: number): number {
     const spec = this.currentWeapon;
-    const base = spec.hipSpread * (1 - adsAlpha) + spec.adsSpread * adsAlpha;
+    // Scoped optics activate at adsAlpha > 0.72: reach full adsSpread the instant the scope overlay opens
+    const effectiveAds = spec.hasScope ? Math.min(1, Math.max(0, adsAlpha / 0.72)) : adsAlpha;
+    const scoped = spec.hasScope && adsAlpha > 0.72;
+    const base = spec.hipSpread * (1 - effectiveAds) + spec.adsSpread * effectiveAds;
     const horizSpeed = Math.hypot(this.vel.x, this.vel.z);
-    const movePenalty = horizSpeed * (adsAlpha > 0.5 ? 0.0014 : 0.0042) * spec.moveSpreadMult;
-    const airPenalty = this.grounded ? 0 : 0.032;
+    const moveCoeff = scoped ? 0.00008 : adsAlpha > 0.5 ? 0.0014 : 0.0042;
+    const movePenalty = horizSpeed * moveCoeff * spec.moveSpreadMult;
+    // Ignore 1-frame terrain micro-hops while coyote time is active; keep scoped air penalty tight & predictable
+    const airborne = !this.grounded && this.coyoteTimer <= 0;
+    const airPenalty = airborne ? (scoped ? 0.006 : 0.032) : 0;
     const crouchBonus = this.crouching || this.sliding ? 0.68 : 1.0;
     // LMG sustained-fire hyper-stabilization: tightens spread once settled into a burst!
     const sustainedFactor = spec.sustainedBonus && this.burstShots >= 4 ? 0.64 : 1.0;
-    return Math.max(0.0005, (base + movePenalty + airPenalty + this.bloom * sustainedFactor) * crouchBonus);
+    const bloomPart = scoped ? 0 : this.bloom * sustainedFactor;
+    const minSpread = scoped ? 0 : 0.0005;
+    return Math.max(minSpread, (base + movePenalty + airPenalty + bloomPart) * crouchBonus);
   }
 
   update(
@@ -519,7 +549,8 @@ export class PlayerController {
 
     if (this.sliding) {
       this.slideTimer -= dt;
-      const slideSpd = 11.4 * (0.45 + 0.55 * Math.max(0, this.slideTimer / 0.56));
+      const maxSlideSpd = Math.max(9.6, Math.min(12.2, speedBase * 1.62));
+      const slideSpd = maxSlideSpd * (0.45 + 0.55 * Math.max(0, this.slideTimer / 0.56));
       this.vel.x = this.slideDir.x * slideSpd;
       this.vel.z = this.slideDir.z * slideSpd;
       this.crouching = true;
@@ -550,13 +581,15 @@ export class PlayerController {
       const accel = this.grounded ? 15.0 : 4.2;
       const targetVx = wishX * targetSpeed;
       const targetVz = wishZ * targetSpeed;
-      const alpha = Math.min(1, dt * accel);
+      // Match the original 60 Hz response regardless of refresh rate.
+      const alpha = 1 - Math.pow(1 - accel / 60, dt * 60);
       this.vel.x += (targetVx - this.vel.x) * alpha;
       this.vel.z += (targetVz - this.vel.z) * alpha;
     }
 
     // Jump with coyote time & jump buffer
-    const jumpPressed = this.input.jump && !this.prevJump;
+    const jumpPressed = this.jumpQueued || (this.input.jump && !this.prevJump);
+    this.jumpQueued = false;
     this.prevJump = this.input.jump;
     if (jumpPressed) this.jumpBufferTimer = 0.14;
     else this.jumpBufferTimer = Math.max(0, this.jumpBufferTimer - dt);
@@ -575,11 +608,17 @@ export class PlayerController {
     // Gravity & collision sweep
     const wasGrounded = this.grounded;
     const preVy = this.vel.y;
-    this.vel.y -= 20.5 * dt;
+    // Sweep at midpoint velocity so jump height stays stable at low frame rates.
+    const halfGravity = 0.5 * 20.5 * dt;
+    this.vel.y -= halfGravity;
 
     const charH = this.crouching || this.sliding ? CROUCH_HEIGHT : STAND_HEIGHT;
     const moveRes = collision.resolveCharacterMove(this.pos, this.vel, PLAYER_RADIUS, charH, dt, wasGrounded);
     this.grounded = moveRes.grounded;
+    if (this.sliding && moveRes.hitWall) {
+      this.sliding = false;
+    }
+    if (!this.grounded) this.vel.y -= halfGravity;
 
     if (!wasGrounded && this.grounded && preVy < -4.0) {
       this.landBob = Math.max(-0.18, preVy * 0.015);
@@ -588,7 +627,7 @@ export class PlayerController {
 
     // Smooth eye height interpolation
     const targetEye = this.sliding ? SLIDE_EYE : this.crouching ? CROUCH_EYE : STAND_EYE;
-    this.eyeHeight += (targetEye - this.eyeHeight) * Math.min(1, dt * 15);
+    this.eyeHeight += (targetEye - this.eyeHeight) * (1 - Math.pow(0.75, dt * 60));
 
     // Footstep cadence (natural unhurried stride so footsteps stay subtle)
     const horizSpeed = Math.hypot(this.vel.x, this.vel.z);
@@ -596,7 +635,7 @@ export class PlayerController {
       this.footstepAccum += horizSpeed * dt;
       const stride = this.sprinting ? 3.25 : this.crouching ? 2.5 : 2.75;
       if (this.footstepAccum >= stride) {
-        this.footstepAccum = 0;
+        this.footstepAccum -= stride;
         onFootstep(moveRes.surface === 'snow');
       }
     }

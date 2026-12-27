@@ -23,6 +23,7 @@ export class RemoteSoldier {
   crouching = false;
   reloading = false;
   alive = true;
+  vehicleId: string | null = null;
   hp = 100;
   kills = 0;
   deaths = 0;
@@ -104,7 +105,7 @@ export class RemoteSoldier {
     this.fireVisibleTimer = 2.4;
   }
 
-  update(dt: number, cameraPos: THREE.Vector3): void {
+  update(dt: number, cameraPos: THREE.Vector3, detailDistance = 68): void {
     stepInterpolatedTransform(this.current, this.target, dt);
     this.pos.set(this.current.x, this.current.y, this.current.z);
 
@@ -114,9 +115,9 @@ export class RemoteSoldier {
     this.rig.root.position.copy(this.pos);
     this.rig.root.rotation.y = this.current.yaw;
 
-    const lodFar = this.pos.distanceTo(cameraPos) > 68;
+    const lodFar = this.pos.distanceTo(cameraPos) > detailDistance;
     // Hide long-dead remote corpses cleanly after collapse finishes
-    if (!this.alive && this.rig.deathProgress >= 0.99) {
+    if (this.vehicleId || (!this.alive && this.rig.deathProgress >= 0.99)) {
       this.rig.root.visible = false;
     } else {
       this.rig.root.visible = true;

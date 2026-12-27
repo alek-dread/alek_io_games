@@ -1,6 +1,7 @@
 import * as THREE from 'three';
+import { dressGround } from './groundDetail';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
-import type { CapturePointDef, MapId, Team, VehicleType } from '../types';
+import type { CapturePointDef, MapId, QualityPreset, Team, VehicleType } from '../types';
 import {
   CollisionWorld,
   type BoxCollider,
@@ -122,6 +123,7 @@ export interface BuiltMap {
   beaconLight: THREE.Mesh;
   heliRotor: THREE.Object3D;
   update: (dt: number, elapsed: number) => void;
+  prepareView: (camera: THREE.PerspectiveCamera, quality: QualityPreset) => void;
   updateFlagVisual: (pointId: string, owner: Team | null, progress: number, contested: boolean) => void;
   setShadowsEnabled: (enabled: boolean) => void;
   dispose: () => void;
@@ -404,6 +406,26 @@ export class StaticGeometryBatcher {
     list.push(g);
   }
 
+  /** Recessed service panels and inward-facing guide chevrons at the HQ exits. */
+  addGateTrim(z: number, y: number, innerEdge: number, depth: number, height: number): void {
+    const side = Math.sign(z);
+    const accent = side > 0 ? 'accentBlue' : 'accentRed';
+    const face = z + side * depth * 0.5;
+    for (const dx of [-1, 1]) {
+      const x = dx * (innerEdge + 2.25);
+      this.addBox('steelDark', x, y + height * 0.52, face, 4.5, 1.52, 0.09);
+      this.addBox(accent, x, y + height - 0.14, face, 4.5, 0.24, 0.16);
+      this.addBox('concreteDark', x, y + 0.22, face, 4.5, 0.44, 0.12);
+      this.addBox('lampGlow', x - dx * 1.82, y + height * 0.52, face + side * 0.06, 0.085, 0.94, 0.05);
+      for (let i = -1; i <= 1; i++) {
+        for (const up of [-1, 1]) {
+          this.addBox(accent, x + i * 0.95, y + height * 0.52 + up * 0.24, face + side * 0.06,
+            0.22, 0.77, 0.06, 0, 0, -up * dx * 0.72);
+        }
+      }
+    }
+  }
+
   buildMeshes(materials: Record<MatBucketKey, THREE.Material>, targetGroup: THREE.Group): THREE.Mesh[] {
     const meshes: THREE.Mesh[] = [];
     for (const [key, geos] of this.buckets.entries()) {
@@ -551,17 +573,20 @@ export function buildTuxOutpostMap(
   };
   const addLampPost = (x: number, z: number, facingRad = 0) => {
     const y = getTerrainHeight(x, z);
-    collision.addBox(x, y + 0.32, z, 0.72, 0.64, 0.72, 'concrete');
-    collision.addCylinder(x, y + 0.64, y + 6.8, z, 0.16, 'metal');
     const isHqPad = Math.abs(z) > 72;
-    if (isHqPad && props.has('light_tower')) {
+    const useLightTower = isHqPad && props.has('light_tower');
+    const mastH = useLightTower ? getUniformHeight('light_tower', 1.75, 4.9, 2.25) : 6.8;
+    collision.addBox(x, y + 0.32, z, 0.72, 0.64, 0.72, 'concrete');
+    collision.addCylinder(x, y + 0.64, y + mastH, z, 0.16, 'metal');
+    if (useLightTower) {
       props.addFitted('light_tower', x, y, z, 1.75, 4.9, 2.25, facingRad, undefined, true);
-      const h = getUniformHeight('light_tower', 1.75, 4.9, 2.25);
-      batcher.addBox('lampGlow', x + Math.sin(facingRad) * 0.16, y + h * 0.88, z + Math.cos(facingRad) * 0.16, 0.62, 0.16, 0.22, facingRad);
+      batcher.addBox('lampGlow', x + Math.sin(facingRad) * 0.16, y + mastH * 0.88, z + Math.cos(facingRad) * 0.16, 0.62, 0.16, 0.22, facingRad);
     } else if (props.has('street_lamp')) {
       props.addFitted('street_lamp', x, y, z, 3.6, 6.9, 0.9, facingRad + Math.PI * 0.5, 0x8ea0b2, true);
       const h = getUniformHeight('street_lamp', 3.6, 6.9, 0.9);
-      batcher.addBox('lampGlow', x + Math.sin(facingRad) * 1.15, y + h * 0.96, z + Math.cos(facingRad) * 1.15, 0.48, 0.12, 0.28, facingRad);
+      for (const s of [-1, 1]) {
+        batcher.addBox('lampGlow', x + s * Math.sin(facingRad) * 1.15, y + h * 0.96, z + s * Math.cos(facingRad) * 1.15, 0.48, 0.12, 0.28, facingRad);
+      }
     } else {
       batcher.addCylinder('steelDark', x, y + 3.4, z, 0.12, 0.18, 6.8, 7);
       batcher.addBox('concreteDark', x, y + 0.32, z, 0.72, 0.64, 0.72);
@@ -624,8 +649,8 @@ export function buildTuxOutpostMap(
   // ZONE 1: HQ BLUE — «БАЗА ЯДРО» (South: x=0, z=+96)
   // =========================================================================
   const hqBlueY = getTerrainHeight(0, 96);
-  // Concrete base apron
-  batcher.addBox('asphalt', 0, hqBlueY + 0.03, 96, 36, 0.12, 26);
+  // Concrete base apron (top flush at +0.015m so feet, contact shadows & deployable rings sit cleanly above)
+  batcher.addBox('asphalt', 0, hqBlueY - 0.045, 96, 36, 0.12, 26);
 
   // Helipad decal plane (PBR concrete-tarmac matte sheen with polygonOffset to prevent distance Z-fighting)
   const helipadMesh = new THREE.Mesh(
@@ -636,30 +661,22 @@ export function buildTuxOutpostMap(
       metalness: 0.06,
       envMapIntensity: 0.72,
       polygonOffset: true,
-      polygonOffsetFactor: -1,
+      polygonOffsetFactor: -2,
       polygonOffsetUnits: -2,
     })
   );
   helipadMesh.rotation.x = -Math.PI / 2;
-  helipadMesh.position.set(-10, hqBlueY + 0.12, 97);
+  helipadMesh.position.set(-10, hqBlueY + 0.032, 97);
   helipadMesh.receiveShadow = true;
   root.add(helipadMesh);
   disposableGeos.push(helipadMesh.geometry);
   disposableMats.push(helipadMesh.material as THREE.Material);
 
-  // Parked Tactical Rescue Helicopter on Blue Helipad (CC0 military-transport-helicopter GLB + full multi-part hitboxes!)
+  // Parked Tactical Rescue Helicopter on Blue Helipad (CC0 military-transport-helicopter GLB + matched hitboxes!)
   const heliX = -10;
   const heliZ = 97;
-  collision.addBox(heliX, hqBlueY + 1.65, heliZ, 2.8, 2.1, 6.2, 'metal');
-  minimapRects.push({ x: heliX, z: heliZ, w: 2.8, d: 6.2, color: '#335c81' });
-  collision.addBox(heliX, hqBlueY + 1.35, heliZ - 3.3, 2.45, 1.1, 1.4, 'metal');
-  collision.addBox(heliX, hqBlueY + 2.0, heliZ - 2.65, 2.35, 0.9, 1.45, 'metal');
-  collision.addBox(heliX, hqBlueY + 2.75, heliZ - 0.5, 2.15, 0.72, 2.2, 'metal');
-  collision.addBox(heliX, hqBlueY + 1.85, heliZ + 5.2, 0.85, 0.95, 4.7, 'metal');
-  collision.addBox(heliX, hqBlueY + 2.65, heliZ + 7.3, 0.26, 2.2, 1.35, 'metal');
-  collision.addBox(heliX, hqBlueY + 1.95, heliZ + 6.4, 2.6, 0.16, 0.65, 'metal');
-
   const heliGlb = assets?.createFittedGroup('helicopter', 11.4, 4.4, 12.6, {
+    ownedMaterials: disposableMats,
     castShadow: shadowsEnabled,
     receiveShadow: true,
     uniformScale: true,
@@ -667,13 +684,23 @@ export function buildTuxOutpostMap(
     colorTint: 0x9ec0d8,
     envMapIntensity: 1.05,
   });
+  const heliOffZ = heliGlb ? 0.6 : 0;
+  collision.addBox(heliX, hqBlueY + 1.85, heliZ + heliOffZ, 2.9, 2.5, 6.2, 'metal');
+  minimapRects.push({ x: heliX, z: heliZ + heliOffZ, w: 2.9, d: 6.2, color: '#335c81' });
+  collision.addBox(heliX, hqBlueY + 1.35, heliZ + heliOffZ - 3.3, 2.45, 1.2, 1.4, 'metal');
+  collision.addBox(heliX, hqBlueY + 2.1, heliZ + heliOffZ - 2.65, 2.35, 1.0, 1.45, 'metal');
+  collision.addBox(heliX, hqBlueY + 3.25, heliZ + heliOffZ - 0.5, 2.15, 1.2, 2.6, 'metal');
+  collision.addBox(heliX, hqBlueY + 1.9, heliZ + heliOffZ + 5.2, 0.85, 1.0, 4.7, 'metal');
+  collision.addBox(heliX, hqBlueY + 2.75, heliZ + heliOffZ + 7.3, 0.28, 2.3, 1.35, 'metal');
+  collision.addBox(heliX, hqBlueY + 1.95, heliZ + heliOffZ + 6.4, 2.6, 0.16, 0.65, 'metal');
+
   if (heliGlb) {
-    heliGlb.position.set(heliX, hqBlueY + 0.13, heliZ + 0.6);
+    heliGlb.position.set(heliX, hqBlueY + 0.04, heliZ + heliOffZ);
     root.add(heliGlb);
     heliGlb.traverse((o) => {
       if ((o as THREE.Mesh).isMesh) extraShadowCasters.push(o);
     });
-    batcher.addBox('lampGlow', heliX, hqBlueY + 1.05, heliZ - 3.9, 0.52, 0.2, 0.12);
+    batcher.addBox('lampGlow', heliX, hqBlueY + 1.05, heliZ + heliOffZ - 3.9, 0.52, 0.2, 0.12);
   } else {
     batcher.addBox('armorPlate', heliX, hqBlueY + 1.65, heliZ, 2.8, 2.1, 6.2);
     batcher.addBox('accentBlue', heliX, hqBlueY + 1.35, heliZ - 3.3, 2.45, 1.1, 1.4);
@@ -700,7 +727,8 @@ export function buildTuxOutpostMap(
   }
 
   const heliRotor = new THREE.Group();
-  heliRotor.position.set(heliX, hqBlueY + (heliGlb ? 4.35 : 3.05), heliZ + (heliGlb ? -0.4 : 0));
+  heliRotor.position.set(heliX, hqBlueY + 3.05, heliZ);
+  heliRotor.visible = !heliGlb; // GLB helicopter already includes static rotor blades!
   const bladeGeo = new THREE.BoxGeometry(10.8, 0.06, 0.32);
   const hubGeo = new THREE.CylinderGeometry(0.36, 0.44, 0.3, 10);
   const bladeMat = new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.45, metalness: 0.65 });
@@ -726,12 +754,14 @@ export function buildTuxOutpostMap(
   // ZONE 2: HQ RED — «ПЛАЦДАРМ РУТ» (North: x=0, z=-96)
   // =========================================================================
   const hqRedY = getTerrainHeight(0, -96);
-  batcher.addBox('asphalt', 0, hqRedY + 0.03, -96, 36, 0.12, 26);
+  batcher.addBox('asphalt', 0, hqRedY - 0.045, -96, 36, 0.12, 26);
 
   addSolid('concrete', -12, hqRedY, -83, 12, 2.8, 1.2, 'concrete', '#64748b');
   addSolid('concrete', 12, hqRedY, -83, 12, 2.8, 1.2, 'concrete', '#64748b');
   addSolid('accentRed', -12, hqRedY + 2.5, -82.9, 11.8, 0.35, 1.3, 'concrete');
   addSolid('accentRed', 12, hqRedY + 2.5, -82.9, 11.8, 0.35, 1.3, 'concrete');
+  batcher.addGateTrim(83, hqBlueY, 6, 1.2, 2.8);
+  batcher.addGateTrim(-83, hqRedY, 6, 1.2, 2.8);
   addSolid('containerRed', -12, hqRedY, -96, 3.2, 3.1, 8.2, 'metal', '#8c2d2d');
   addSolid('containerOlive', 12, hqRedY, -98, 7.6, 3.1, 3.2, 'metal', '#3c5540');
   // Parked Red Armored Transport Truck (CC0 army-cargo-truck GLB + matched colliders!)
@@ -739,6 +769,7 @@ export function buildTuxOutpostMap(
   collision.addBox(9, hqRedY + 2.25, -86.65, 2.6, 0.72, 0.5, 'metal');
   minimapRects.push({ x: 9, z: -90, w: 3.1, d: 7.2, color: '#475569' });
   const truckGlb = assets?.createFittedGroup('cargo_truck', 3.2, 3.3, 7.5, {
+    ownedMaterials: disposableMats,
     castShadow: shadowsEnabled,
     receiveShadow: true,
     rotY: 0,
@@ -773,7 +804,7 @@ export function buildTuxOutpostMap(
   // =========================================================================
   const cY = getTerrainHeight(0, 0);
   // Concrete courtyard plaza
-  batcher.addBox('asphalt', 0, cY + 0.02, 0, 34, 0.12, 34);
+  batcher.addBox('asphalt', 0, cY - 0.045, 0, 34, 0.12, 34);
 
   // Main Command Bunker sits slightly NW of exact center (centered at -4, -3) so Flag C stands in an open tactical plaza at (5, 4)!
   const bx = -4;
@@ -783,23 +814,23 @@ export function buildTuxOutpostMap(
   const floorH = 4.2;
   const wallT = 0.9;
 
-  // Ground walls with 4 wide 4.4m doorways (North, South, East, West)
+  // Ground walls with 4 wide 4.4m doorways (North, South, East, West) — inset lintels avoid coplanar Z-fighting
   // North wall (z = bz - bD/2 = -11)
   addSolid('concrete', bx - 5.2, cY, bz - 8, 5.6, floorH, wallT, 'concrete', '#94a3b8');
   addSolid('concrete', bx + 5.2, cY, bz - 8, 5.6, floorH, wallT, 'concrete', '#94a3b8');
-  addSolid('concreteDark', bx, cY + 3.0, bz - 8, 4.8, 1.2, wallT, 'concrete'); // door lintel
+  addSolid('concreteDark', bx, cY + 3.0, bz - 8, 4.76, 1.18, wallT - 0.04, 'concrete'); // door lintel
   // South wall (z = bz + 8 = +5)
   addSolid('concrete', bx - 5.2, cY, bz + 8, 5.6, floorH, wallT, 'concrete', '#94a3b8');
   addSolid('concrete', bx + 5.2, cY, bz + 8, 5.6, floorH, wallT, 'concrete', '#94a3b8');
-  addSolid('concreteDark', bx, cY + 3.0, bz + 8, 4.8, 1.2, wallT, 'concrete');
+  addSolid('concreteDark', bx, cY + 3.0, bz + 8, 4.76, 1.18, wallT - 0.04, 'concrete');
   // West wall (x = bx - 8 = -12)
   addSolid('concrete', bx - 8, cY, bz - 5.2, wallT, floorH, 5.6, 'concrete', '#94a3b8');
   addSolid('concrete', bx - 8, cY, bz + 5.2, wallT, floorH, 5.6, 'concrete', '#94a3b8');
-  addSolid('concreteDark', bx - 8, cY + 3.0, bz, wallT, 1.2, 4.8, 'concrete');
+  addSolid('concreteDark', bx - 8, cY + 3.0, bz, wallT - 0.04, 1.18, 4.76, 'concrete');
   // East wall (x = bx + 8 = +4)
   addSolid('concrete', bx + 8, cY, bz - 5.2, wallT, floorH, 5.6, 'concrete', '#94a3b8');
   addSolid('concrete', bx + 8, cY, bz + 5.2, wallT, floorH, 5.6, 'concrete', '#94a3b8');
-  addSolid('concreteDark', bx + 8, cY + 3.0, bz, wallT, 1.2, 4.8, 'concrete');
+  addSolid('concreteDark', bx + 8, cY + 3.0, bz, wallT - 0.04, 1.18, 4.76, 'concrete');
 
   // Interior cover pillars & Linux mainframe console inside Bunker C
   addSolid('concreteDark', bx - 3.2, cY, bz - 2.8, 1.3, floorH, 1.3, 'concrete');
@@ -879,7 +910,7 @@ export function buildTuxOutpostMap(
   const aX = -66;
   const aZ = 6;
   const aY = getTerrainHeight(aX, aZ);
-  batcher.addBox('asphalt', aX, aY + 0.03, aZ, 28, 0.12, 34);
+  batcher.addBox('asphalt', aX, aY - 0.045, aZ, 28, 0.12, 34);
 
   const hW = 20; // x: -76 to -56
   const hD = 26; // z: -7 to +19
@@ -930,6 +961,7 @@ export function buildTuxOutpostMap(
   for (const gx of [aX - 5.4, aX + 5.4]) {
     for (const gz of [aZ - 13.9, aZ + 13.9]) {
       batcher.addCylinder('hazardStripe', gx, aY + 0.55, gz, 0.22, 0.24, 1.1, 8);
+      collision.addCylinder(gx, aY, aY + 1.1, gz, 0.25, 'metal');
     }
   }
   addLampPost(aX + 15.5, aZ + 14.5, -2.4);
@@ -958,7 +990,7 @@ export function buildTuxOutpostMap(
   const bX = 64;
   const bZ = -12;
   const bY = getTerrainHeight(bX, bZ);
-  batcher.addBox('asphalt', bX, bY + 0.03, bZ, 26, 0.12, 26);
+  batcher.addBox('asphalt', bX, bY - 0.045, bZ, 26, 0.12, 26);
 
   // Radar Bunker Base (enterable small side cover + solid radar pedestal)
   addSolid('concrete', bX + 5.5, bY, bZ - 4.5, 6.8, 3.8, 6.8, 'concrete', '#94a3b8');
@@ -988,6 +1020,7 @@ export function buildTuxOutpostMap(
   const pedMesh = new THREE.Mesh(pedGeo, mastMat);
   pedMesh.position.y = -0.6;
   const radarGlb = assets?.createFittedGroup('radar_dish', 4.6, 4.6, 3.4, {
+    ownedMaterials: disposableMats,
     castShadow: shadowsEnabled,
     receiveShadow: true,
     uniformScale: true,
@@ -1061,7 +1094,7 @@ export function buildTuxOutpostMap(
   const dX = -40;
   const dZ = 54;
   const dY = getTerrainHeight(dX, dZ);
-  batcher.addBox('asphalt', dX, dY + 0.03, dZ, 32, 0.12, 28);
+  batcher.addBox('asphalt', dX, dY - 0.045, dZ, 32, 0.12, 28);
 
   // CoD Shipment/Cargo-inspired shipping container cluster (clear flanking alleys!)
   addSolid('containerRed', dX - 10, dY, dZ - 7, 3.0, 3.0, 7.8, 'metal', '#8c2d2d');
@@ -1098,7 +1131,7 @@ export function buildTuxOutpostMap(
   const eX = 38;
   const eZ = -54;
   const eY = getTerrainHeight(eX, eZ);
-  batcher.addBox('asphalt', eX, eY + 0.03, eZ, 28, 0.12, 24);
+  batcher.addBox('asphalt', eX, eY - 0.045, eZ, 28, 0.12, 24);
 
   // Elevated Concrete Tactical Overpass Bridge (walk over OR duck beneath!)
   const brY = eY + 3.1;
@@ -1129,6 +1162,7 @@ export function buildTuxOutpostMap(
   collision.addBox(apcX, eY + 2.72, apcZ - 0.3, 1.75, 0.82, 2.1, 'metal');
   collision.addBox(apcX, eY + 2.82, apcZ - 2.55, 0.26, 0.26, 2.8, 'metal');
   const apcGlb = assets?.createFittedGroup('apc_vehicle', 3.25, 2.9, 7.2, {
+    ownedMaterials: disposableMats,
     castShadow: shadowsEnabled,
     receiveShadow: true,
     rotY: Math.PI,
@@ -1282,8 +1316,8 @@ export function buildTuxOutpostMap(
     const sy = 1.1 + rand() * 1.6;
     const sz = 1.6 + rand() * 2.2;
     rockPositions.push({ x, y, z, sx, sy, sz, rot: rand() * Math.PI * 2 });
-    // Exact ellipsoid boulder collider matching visual DodecahedronGeometry (no oversized invisible corners!)
-    collision.addEllipsoid(x, y + sy * 0.3, z, sx * 0.88, sy * 0.88, sz * 0.88, 'rock');
+    // Ellipsoid boulder collider matched to GLB alpine_boulder height (top ~y + 1.55*sy)
+    collision.addEllipsoid(x, y + sy * 0.58, z, sx * 0.9, sy * 0.92, sz * 0.9, 'rock');
   }
 
   const dummy = new THREE.Object3D();
@@ -1430,6 +1464,7 @@ export function buildTuxOutpostMap(
 
   // Flush all batched GPU-instanced CC0 polygonal props (containers, sandbags, barriers, crates, trees, rocks, lamps!)
   props.flush(root, shadowsEnabled, extraShadowCasters, extraDisposers);
+  extraDisposers.push(dressGround(collision, terrainMesh.material as THREE.Material, mats.asphalt));
 
   // =========================================================================
   // CAPTURE POINT FLAGPOLES (A - E)
@@ -1483,10 +1518,11 @@ export function buildTuxOutpostMap(
       color: cp.initialOwner === 'blue' ? 0x38bdf8 : cp.initialOwner === 'red' ? 0xf87171 : 0xf8fafc,
       transparent: true,
       opacity: 0.55,
+      depthWrite: false,
       side: THREE.DoubleSide,
     });
     const ringMesh = new THREE.Mesh(ringGeo, ringMat);
-    ringMesh.position.set(cp.x, y + 0.16, cp.z);
+    ringMesh.position.set(cp.x, y + 0.055, cp.z);
     root.add(ringMesh);
     disposableMats.push(flagMat, ringMat);
 
@@ -1762,6 +1798,7 @@ export function buildTuxOutpostMap(
     beaconLight,
     heliRotor,
     update,
+    prepareView: props.visibility.prepareView,
     updateFlagVisual,
     setShadowsEnabled,
     dispose,

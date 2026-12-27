@@ -38,6 +38,13 @@ export type WeaponId =
 
 export type KillstreakType = 'uav' | 'airstrike' | 'armor';
 
+export interface BallisticSpec {
+  gravity: number; // m/s^2 downward acceleration
+  drag: number; // 1/m quadratic air drag coefficient
+  zeroRange: number; // meters at which scope optical axis intersects bullet arc
+  maxFlightSec: number; // safety despawn timer for shots into open sky
+}
+
 export interface WeaponSpec {
   id: WeaponId;
   name: string;
@@ -62,6 +69,7 @@ export interface WeaponSpec {
   moveSpeedMult: number;
   range: number;
   bulletSpeed: number;
+  ballistic?: BallisticSpec;
   hasScope: boolean;
   colorAccent: number;
   // Unique Weapon Feel & Gameplay Signature
@@ -123,6 +131,7 @@ export interface GameSettings {
   mapId: MapId;
   mode: GameMode;
   quality: QualityPreset;
+  renderScale?: number;
   difficulty: Difficulty;
   teamSize: number;
   sensitivity: number;
@@ -260,6 +269,7 @@ export interface HudSnapshot {
   maxScore: number;
   mode: GameMode;
   fps: number;
+  frameP95Ms?: number;
   drawCalls: number;
   triangles: number;
   showTelemetry: boolean;

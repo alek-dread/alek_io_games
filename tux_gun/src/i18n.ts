@@ -186,6 +186,7 @@ export const UI_STRINGS = {
 
     // Settings Tab
     setLanguage: 'Язык интерфейса / Language',
+    setScale: 'Масштаб 3D-сцены',
     setQuality: 'Качество графики',
     setDifficulty: 'Сложность ботов',
     diffEasy: 'Лёгкая (Рекрут)',
@@ -288,7 +289,7 @@ export const UI_STRINGS = {
     mapOutpostDesc: '260×260м • Альпийская база • Пехота',
     mapIronName: 'ЖЕЛЕЗНАЯ ДУГА',
     mapIronDesc: '400×400м • Танки, БМП и багги',
-    backdropMapIron: 'КАРТА: КАНОН «ЖЕЛЕЗНАЯ ДУГА»',
+    backdropMapIron: 'КАРТА: КАНЬОН «ЖЕЛЕЗНАЯ ДУГА»',
     backdropSubIron: 'БРОНЕТАНКОВЫЕ БАТАЛИИ • СЕКТОР 400×400м • ТАНКИ / БМП / БАГГИ',
     enterVehiclePrompt: '[F] СЕСТЬ В {name}',
     enterEnemyVehiclePrompt: '[F] УГНАТЬ {name} (ВРАЖ.)',
@@ -484,6 +485,7 @@ export const UI_STRINGS = {
 
     // Settings Tab
     setLanguage: 'Language / Язык интерфейса',
+    setScale: '3D render scale',
     setQuality: 'Graphics Quality',
     setDifficulty: 'Bot Difficulty',
     diffEasy: 'Easy (Recruit)',

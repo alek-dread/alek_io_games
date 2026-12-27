@@ -210,8 +210,10 @@ export class EffectsManager {
   private dummy = new THREE.Object3D();
   private tmpQuat = new THREE.Quaternion();
   private tmpRollQuat = new THREE.Quaternion();
+  private tmpWorldQuat = new THREE.Quaternion();
   private tmpVec = new THREE.Vector3();
   private tmpVel = new THREE.Vector3();
+  private decalHasAny = false;
   private readonly unitZ = new THREE.Vector3(0, 0, 1);
   private readonly unitY = new THREE.Vector3(0, 1, 0);
 
@@ -237,7 +239,10 @@ export class EffectsManager {
     });
     this.tracerMesh = new THREE.InstancedMesh(tracerGeo, tracerMat, MAX_TRACERS);
     this.tracerMesh.frustumCulled = false;
+    this.tracerMesh.visible = false;
     this.tracerMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    const initWhite = new THREE.Color(0xffffff);
+    this.tracerMesh.setColorAt(0, initWhite);
     for (let i = 0; i < MAX_TRACERS; i++) {
       this.tracers.push({
         active: false,
@@ -269,8 +274,10 @@ export class EffectsManager {
     attachInstancedAlphaShader(partMat, 'vfx_alpha_smoke');
     this.particleMesh = new THREE.InstancedMesh(partGeo, partMat, MAX_PARTICLES_CAP);
     this.particleMesh.frustumCulled = false;
+    this.particleMesh.visible = false;
     this.particleMesh.renderOrder = 2;
     this.particleMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    this.particleMesh.setColorAt(0, initWhite);
     for (let i = 0; i < MAX_PARTICLES_CAP; i++) {
       this.particles.push({
         active: false,
@@ -309,8 +316,10 @@ export class EffectsManager {
     attachInstancedAlphaShader(addPartMat, 'vfx_alpha_add');
     this.addParticleMesh = new THREE.InstancedMesh(addPartGeo, addPartMat, MAX_ADD_PARTICLES_CAP);
     this.addParticleMesh.frustumCulled = false;
+    this.addParticleMesh.visible = false;
     this.addParticleMesh.renderOrder = 3;
     this.addParticleMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    this.addParticleMesh.setColorAt(0, initWhite);
     for (let i = 0; i < MAX_ADD_PARTICLES_CAP; i++) {
       this.addParticles.push({
         active: false,
@@ -350,6 +359,7 @@ export class EffectsManager {
     });
     this.shellMesh = new THREE.InstancedMesh(shellGeo, shellMat, MAX_SHELLS);
     this.shellMesh.frustumCulled = false;
+    this.shellMesh.visible = false;
     this.shellMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
     for (let i = 0; i < MAX_SHELLS; i++) {
       this.shells.push({
@@ -395,6 +405,7 @@ export class EffectsManager {
     });
     this.decalMesh = new THREE.InstancedMesh(decalGeo, decalMat, MAX_DECALS_CAP);
     this.decalMesh.frustumCulled = false;
+    this.decalMesh.visible = false;
     for (let i = 0; i < MAX_DECALS_CAP; i++) {
       this.hideInstance(this.decalMesh, i);
     }
@@ -572,9 +583,16 @@ export class EffectsManager {
         t.color.setHex(colorHex).multiplyScalar(1.55);
         this.tracerMesh.setColorAt(i, t.color);
         if (this.tracerMesh.instanceColor) this.tracerMesh.instanceColor.needsUpdate = true;
+        this.tracerMesh.visible = true;
         return;
       }
     }
+  }
+
+  /** Subtle supersonic vapor wake emitted along a flying sniper bullet's parabolic arc. */
+  spawnBulletWake(pos: THREE.Vector3, colorHex = 0xe9d5ff): void {
+    this.tmpVel.set((Math.random() - 0.5) * 0.25, 0.12, (Math.random() - 0.5) * 0.25);
+    this.spawnAdditiveParticle(pos, this.tmpVel, colorHex, 0.22, 0.18, 0, true, 1.35);
   }
 
   spawnShell(pos: THREE.Vector3, rightDir: THREE.Vector3, upDir: THREE.Vector3): void {
@@ -590,6 +608,7 @@ export class EffectsManager {
         s.rot.set(Math.random() * 6, Math.random() * 6, Math.random() * 6);
         s.rotVel.set(12 + Math.random() * 10, 8 + Math.random() * 10, 14);
         s.life = 0.75;
+        this.shellMesh.visible = true;
         return;
       }
     }
@@ -609,6 +628,8 @@ export class EffectsManager {
       this.dummy.updateMatrix();
       this.decalMesh.setMatrixAt(idx, this.dummy.matrix);
       this.decalMesh.instanceMatrix.needsUpdate = true;
+      this.decalHasAny = true;
+      this.decalMesh.visible = true;
     }
 
     const col =
@@ -809,6 +830,7 @@ export class EffectsManager {
         p.color.setHex(colorHex);
         this.particleMesh.setColorAt(i, p.color);
         if (this.particleMesh.instanceColor) this.particleMesh.instanceColor.needsUpdate = true;
+        this.particleMesh.visible = true;
         return;
       }
     }
@@ -841,6 +863,7 @@ export class EffectsManager {
         p.color.setHex(colorHex).multiplyScalar(1.65);
         this.addParticleMesh.setColorAt(i, p.color);
         if (this.addParticleMesh.instanceColor) this.addParticleMesh.instanceColor.needsUpdate = true;
+        this.addParticleMesh.visible = true;
         return;
       }
     }
@@ -946,7 +969,7 @@ export class EffectsManager {
     return g;
   }
 
-  private spawnStuckKnife(point: THREE.Vector3, dir: THREE.Vector3): void {
+  spawnStuckKnife(point: THREE.Vector3, dir: THREE.Vector3): void {
     // Keep at most 12 embedded knives in the arena for zero performance impact
     while (this.stuckProps.length >= 12) {
       const oldest = this.stuckProps.shift()!;
@@ -1203,7 +1226,7 @@ export class EffectsManager {
    * Updates world transform of every C4 brick stuck to a moving vehicle hull or rotating turret!
    */
   syncAttachedDeployables(vehicles: ReadonlyArray<AttachableVehicleTarget>): void {
-    const worldQuat = new THREE.Quaternion();
+    const worldQuat = this.tmpWorldQuat;
     for (let i = this.deployables.length - 1; i >= 0; i--) {
       const dep = this.deployables[i];
       if (!dep.attachedVehicleId || !dep.attachedLocalPos || !dep.attachedLocalQuat) continue;
@@ -1424,6 +1447,7 @@ export class EffectsManager {
   ): void {
     // 1. Update tracers
     let tracerDirty = false;
+    let tracerActive = 0;
     for (let i = 0; i < MAX_TRACERS; i++) {
       const t = this.tracers[i];
       if (!t.active) continue;
@@ -1434,6 +1458,7 @@ export class EffectsManager {
         this.hideInstance(this.tracerMesh, i);
         continue;
       }
+      tracerActive++;
       this.tmpVec.copy(t.start).addScaledVector(t.dir, t.traveled);
       this.dummy.position.copy(this.tmpVec);
       this.dummy.lookAt(t.end);
@@ -1443,9 +1468,11 @@ export class EffectsManager {
       this.tracerMesh.setMatrixAt(i, this.dummy.matrix);
     }
     if (tracerDirty) this.tracerMesh.instanceMatrix.needsUpdate = true;
+    this.tracerMesh.visible = tracerActive > 0;
 
     // 2A. Update volumetric soft smoke/dust/feather billboards
     let partDirty = false;
+    let partActive = 0;
     for (let i = 0; i < this.particleLimit; i++) {
       const p = this.particles[i];
       if (!p.active) continue;
@@ -1457,6 +1484,7 @@ export class EffectsManager {
         this.hideInstance(this.particleMesh, i);
         continue;
       }
+      partActive++;
       if (p.drag > 0) {
         const damp = Math.exp(-p.drag * dt);
         p.vel.x *= damp;
@@ -1484,9 +1512,11 @@ export class EffectsManager {
       this.particleMesh.instanceMatrix.needsUpdate = true;
       this.particleAlphaAttr.needsUpdate = true;
     }
+    this.particleMesh.visible = partActive > 0;
 
     // 2B. Update HDR additive fire/spark billboards
     let addDirty = false;
+    let addActive = 0;
     for (let i = 0; i < this.addParticleLimit; i++) {
       const p = this.addParticles[i];
       if (!p.active) continue;
@@ -1498,6 +1528,7 @@ export class EffectsManager {
         this.hideInstance(this.addParticleMesh, i);
         continue;
       }
+      addActive++;
       if (p.drag > 0) {
         const damp = Math.exp(-p.drag * dt);
         p.vel.x *= damp;
@@ -1525,6 +1556,7 @@ export class EffectsManager {
       this.addParticleMesh.instanceMatrix.needsUpdate = true;
       this.addParticleAlphaAttr.needsUpdate = true;
     }
+    this.addParticleMesh.visible = addActive > 0;
 
     // 2C. Decay dynamic explosion / cannon flash point lights (intensity-only toggle -> zero shader recompile!)
     for (let i = 0; i < this.blastLights.length; i++) {
@@ -1541,6 +1573,7 @@ export class EffectsManager {
 
     // 3. Update shell casings
     let shellDirty = false;
+    let shellActive = 0;
     for (let i = 0; i < MAX_SHELLS; i++) {
       const s = this.shells[i];
       if (!s.active) continue;
@@ -1551,6 +1584,7 @@ export class EffectsManager {
         this.hideInstance(this.shellMesh, i);
         continue;
       }
+      shellActive++;
       s.vel.y -= 14 * dt;
       s.pos.addScaledVector(s.vel, dt);
       s.rot.x += s.rotVel.x * dt;
@@ -1562,6 +1596,7 @@ export class EffectsManager {
       this.shellMesh.setMatrixAt(i, this.dummy.matrix);
     }
     if (shellDirty) this.shellMesh.instanceMatrix.needsUpdate = true;
+    this.shellMesh.visible = shellActive > 0;
 
     // 4. Update shockwaves
     for (let i = this.shockwaves.length - 1; i >= 0; i--) {
@@ -1807,6 +1842,64 @@ export class EffectsManager {
         else if (arr[idx + 1] > cy + 28) arr[idx + 1] = cy + 4;
       }
       this.snowPoints.geometry.attributes.position.needsUpdate = true;
+    }
+  }
+
+  clearAll(): void {
+    this.clearProjectiles();
+    for (let i = 0; i < MAX_TRACERS; i++) {
+      if (this.tracers[i].active) {
+        this.tracers[i].active = false;
+        this.hideInstance(this.tracerMesh, i);
+      }
+    }
+    this.tracerMesh.instanceMatrix.needsUpdate = true;
+    this.tracerMesh.visible = false;
+
+    for (let i = 0; i < MAX_PARTICLES_CAP; i++) {
+      if (this.particles[i].active) {
+        this.particles[i].active = false;
+        this.particleAlphas[i] = 0;
+        this.hideInstance(this.particleMesh, i);
+      }
+    }
+    this.particleMesh.instanceMatrix.needsUpdate = true;
+    this.particleAlphaAttr.needsUpdate = true;
+    this.particleMesh.visible = false;
+
+    for (let i = 0; i < MAX_ADD_PARTICLES_CAP; i++) {
+      if (this.addParticles[i].active) {
+        this.addParticles[i].active = false;
+        this.addParticleAlphas[i] = 0;
+        this.hideInstance(this.addParticleMesh, i);
+      }
+    }
+    this.addParticleMesh.instanceMatrix.needsUpdate = true;
+    this.addParticleAlphaAttr.needsUpdate = true;
+    this.addParticleMesh.visible = false;
+
+    for (let i = 0; i < MAX_SHELLS; i++) {
+      if (this.shells[i].active) {
+        this.shells[i].active = false;
+        this.hideInstance(this.shellMesh, i);
+      }
+    }
+    this.shellMesh.instanceMatrix.needsUpdate = true;
+    this.shellMesh.visible = false;
+
+    if (this.decalHasAny) {
+      for (let i = 0; i < MAX_DECALS_CAP; i++) {
+        this.hideInstance(this.decalMesh, i);
+      }
+      this.decalMesh.instanceMatrix.needsUpdate = true;
+      this.decalIndex = 0;
+      this.decalHasAny = false;
+      this.decalMesh.visible = false;
+    }
+
+    for (let i = 0; i < this.blastLights.length; i++) {
+      this.blastLights[i].light.intensity = 0;
+      this.blastLights[i].age = this.blastLights[i].maxAge;
     }
   }
 

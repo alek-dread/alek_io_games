@@ -23,6 +23,7 @@ function loadSettings(): GameSettings {
     mapId: 'outpost_kernel',
     mode: 'conquest',
     quality: detectDefaultQuality(),
+    renderScale: 100,
     difficulty: 'normal',
     teamSize: 8,
     sensitivity: 1.0,
@@ -50,13 +51,15 @@ function loadSettings(): GameSettings {
     if (merged.mode !== 'conquest' && merged.mode !== 'tdm' && merged.mode !== 'freeroam') {
       merged.mode = defaults.mode;
     }
-    if (!(merged.quality in QUALITY_PRESETS)) {
+    merged.renderScale = typeof merged.renderScale === 'number' && Number.isFinite(merged.renderScale)
+      ? Math.max(60, Math.min(100, Math.round(merged.renderScale))) : 100;
+    if (!Object.prototype.hasOwnProperty.call(QUALITY_PRESETS, merged.quality)) {
       merged.quality = defaults.quality;
     }
     if (merged.difficulty !== 'easy' && merged.difficulty !== 'normal' && merged.difficulty !== 'veteran') {
       merged.difficulty = defaults.difficulty;
     }
-    if (!(merged.classId in CLASSES)) {
+    if (!Object.prototype.hasOwnProperty.call(CLASSES, merged.classId)) {
       merged.classId = defaults.classId;
     }
     if (!(merged.primaryWeapon in WEAPONS) || WEAPONS[merged.primaryWeapon].slot !== 'primary') {
@@ -157,6 +160,7 @@ function bootstrap(): void {
     onMultiplayerLobbyUpdate: (lobby) => {
       if (hud) hud.updateMultiplayerLobby(lobby);
     },
+    onRoomExited: () => hud.exitRoomUI(),
     onClientMatchEntered: () => {
       if (hud) hud.enterActiveMatchUI();
     },
@@ -174,6 +178,7 @@ function bootstrap(): void {
     },
     onResumeMatch: () => engine.resumeMatch(),
     onPauseFromUi: () => engine.pauseMatch(),
+    onBackToMenu: () => engine.returnToMainMenu(),
     onSettingsChanged: (settings) => {
       const prevVol = engine.sound.getVolume();
       saveSettings(settings);

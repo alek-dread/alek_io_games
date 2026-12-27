@@ -686,6 +686,7 @@ async function main() {
   };
 
   await processModels(io, mintBySlug, manifest);
+  await import("./build-world-lod.mjs");
   await processPbrTextures(manifest);
   await processHdris(manifest);
 

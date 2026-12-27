@@ -1637,7 +1637,7 @@ export function createTuxSoldierRig(
       0.24,
       [0, 0.34, -0.41],
       [0, Math.PI, 0],
-      castShadow,
+      false,
       shadowMeshes,
       packTint
     );
@@ -1806,7 +1806,7 @@ export function createTuxSoldierRig(
       0.60,
       [0, 0.22, -0.015],
       [0, 0, 0],
-      castShadow,
+      false,
       shadowMeshes,
       classSpec.helmetStyle === 'medic' ? (isBlue ? 0xdceeff : 0xe5737f) : teamHelmetTint
     );
@@ -1821,7 +1821,7 @@ export function createTuxSoldierRig(
         0.65,
         [0, 0.295, 0.06],
         [0, 0, 0],
-        castShadow,
+        false,
         shadowMeshes,
         teamHelmetTint
       );
@@ -1852,7 +1852,7 @@ export function createTuxSoldierRig(
         0.58,
         [0, 0.23, -0.015],
         [0, 0, 0],
-        castShadow,
+        false,
         shadowMeshes,
         isBlue ? 0x507d94 : 0x8f4c52
       );
@@ -1972,6 +1972,32 @@ export function createTuxSoldierRig(
   const rightBaseElbowX = isPistol ? -0.54 : -0.56;
   const rightBaseElbowZ = isPistol ? -0.26 : -0.22;
 
+  // At long range preserve the outline, team colours, animated feet and
+  // muzzle anchor. Batch the face, pack and uniform into a shared silhouette.
+  const detail = bodyPivot.children.filter(child => child !== weaponPivot);
+  detail.push(...weaponPivot.children.filter(child => child !== muzzleFlash));
+  const distant = new THREE.Group();
+  bakeAndAttachCachedGroup(cache, `silhouette:${team}`, distant, castShadow, shadowMeshes, tmp => {
+    const part = (geo: THREE.BufferGeometry, mat: THREE.Material, x: number, y: number, z: number) => {
+      const mesh = mk(geo, mat);
+      mesh.position.set(x, y, z);
+      tmp.add(mesh);
+      return mesh;
+    };
+    part(geos.torsoGeo, mats.featherBlack, 0, 0, 0);
+    part(geos.bellyGeo, mats.bellyWhite, 0, 0, 0);
+    part(geos.headGeo, mats.featherBlack, 0, 1, 0.015);
+    part(geos.helmetDomeGeo, helmetMat, 0, 1.27, 0);
+    part(geos.beakUpperGeo, mats.beakOrange, 0, 1.15, 0.283);
+    part(geos.chestPlateGeo, vestMat, 0, 0.76, 0.327).rotation.x = -0.34;
+    part(geos.chestPlateGeo, vestMat, 0, 0.6, -0.38).scale.set(1.25, 2.5, 2);
+    for (const side of [-1, 1]) {
+      part(geos.upperFlipperGeo, mats.featherBlack, side * 0.35, 0.82, 0.08).rotation.x = -0.8;
+    }
+  });
+  distant.visible = false;
+  bodyPivot.add(distant);
+
   const rig: TuxSoldierRig = {
     root,
     bodyPivot,
@@ -2017,6 +2043,10 @@ export function createTuxSoldierRig(
       return out;
     },
     setPose(dt, moveSpeed, crouching, aimPitch, alive, lodFar, reloading = false) {
+      if (distant.visible !== lodFar) {
+        distant.visible = lodFar;
+        for (const child of detail) child.visible = !lodFar;
+      }
       if (this.muzzleTimer > 0) {
         this.muzzleTimer -= dt;
         if (this.muzzleTimer <= 0) {
@@ -2057,9 +2087,10 @@ export function createTuxSoldierRig(
         flinch = (this.flinchTimer / 0.16) * 0.24;
       }
 
+      const settle = 1 - Math.exp(-dt * 16);
       const crouchY = crouching ? 0.02 : 0.17;
       const targetScaleY = crouching ? 0.78 : 1.0;
-      this.bodyPivot.scale.y += (targetScaleY - this.bodyPivot.scale.y) * Math.min(1, dt * 14);
+      this.bodyPivot.scale.y += (targetScaleY - this.bodyPivot.scale.y) * settle;
 
       let walkSwing = 0;
       if (moveSpeed > 0.35 && !lodFar) {
@@ -2075,7 +2106,7 @@ export function createTuxSoldierRig(
         this.bodyPivot.rotation.z = s * 0.088 + flinch * 0.45 * this.flinchSide;
         this.bodyPivot.rotation.y = c * 0.055;
         this.bodyPivot.position.y = crouchY + Math.abs(s) * 0.048;
-        this.headGroup.rotation.y *= 0.85;
+        this.headGroup.rotation.y *= Math.exp(-dt * 10);
       } else if (moveSpeed > 0.35 && lodFar) {
         // Lightweight distant running stride so far bots on Iron Basin never ice-skate
         this.walkCycle += dt * (4.2 + moveSpeed * 1.05);
@@ -2085,15 +2116,17 @@ export function createTuxSoldierRig(
         this.leftFoot.position.y = 0;
         this.rightFoot.position.y = 0;
         this.bodyPivot.rotation.z = s * 0.05;
+        this.bodyPivot.rotation.y = 0;
         this.bodyPivot.position.y = crouchY;
       } else {
-        this.leftFoot.rotation.x *= 0.82;
-        this.rightFoot.rotation.x *= 0.82;
+        const relax = Math.exp(-dt * 12);
+        this.leftFoot.rotation.x *= relax;
+        this.rightFoot.rotation.x *= relax;
         this.leftFoot.position.y = 0;
         this.rightFoot.position.y = 0;
         const breath = Math.sin(this.idlePhase);
         this.bodyPivot.rotation.z = flinch * 0.45 * this.flinchSide;
-        this.bodyPivot.rotation.y *= 0.85;
+        this.bodyPivot.rotation.y *= Math.exp(-dt * 10);
         this.bodyPivot.position.y = crouchY + breath * 0.012;
         if (!lodFar) {
           this.headGroup.rotation.y = Math.sin(this.idlePhase * 0.45) * 0.17;
@@ -2102,7 +2135,7 @@ export function createTuxSoldierRig(
 
       const sprintLean = moveSpeed > 4.2 ? 0.12 : 0.03;
       const targetBodyLean = (crouching ? 0.18 : sprintLean) - flinch - this.recoilKick * 0.06;
-      this.bodyPivot.rotation.x += (targetBodyLean - this.bodyPivot.rotation.x) * Math.min(1, dt * 14);
+      this.bodyPivot.rotation.x += (targetBodyLean - this.bodyPivot.rotation.x) * settle;
 
       const clampedPitch = Math.max(-0.55, Math.min(0.55, aimPitch));
       this.headGroup.rotation.x = -clampedPitch * 0.65 - flinch * 0.8;
@@ -2206,14 +2239,15 @@ export function raycastTuxHitbox(
   soldierFeetPos: THREE.Vector3,
   crouching: boolean,
   maxDist: number,
-  facingYaw = 0
+  facingYaw = 0,
+  bodyLeanX?: number
 ): SoldierHitResult | null {
-  // Fast bounding-sphere broadphase reject (center ~0.86m up, radius 1.05m)
+  // Fast bounding-sphere broadphase reject (center ~0.88m up, radius ~1.16m)
   const bx = rayOrigin.x - soldierFeetPos.x;
-  const by = rayOrigin.y - (soldierFeetPos.y + 0.86);
+  const by = rayOrigin.y - (soldierFeetPos.y + 0.88);
   const bz = rayOrigin.z - soldierFeetPos.z;
   const proj = bx * rayDir.x + by * rayDir.y + bz * rayDir.z;
-  const cBroad = bx * bx + by * by + bz * bz - 1.15;
+  const cBroad = bx * bx + by * by + bz * bz - 1.35;
   if (cBroad > 0 && proj > 0) return null;
   if (proj * proj - cBroad < 0) return null;
 
@@ -2235,6 +2269,18 @@ export function raycastTuxHitbox(
   const bodyY = crouching ? 0.02 : 0.17;
   const sy = crouching ? 0.78 : 1.0;
 
+  // Transform upper-body ray into bodyPivot-local coordinates so running/crouching forward lean matches visual mesh!
+  const lean = bodyLeanX ?? 0;
+  const cosX = Math.cos(lean);
+  const sinX = Math.sin(lean);
+  const py = loy - bodyY;
+  const pox = lox;
+  const poy = py * cosX + loz * sinX;
+  const poz = -py * sinX + loz * cosX;
+  const pdx = ldx;
+  const pdy = ldy * cosX + ldz * sinX;
+  const pdz = -ldy * sinX + ldz * cosX;
+
   const best: { t: number; zone: TuxHitZone; mult: number; found: boolean } = {
     t: maxDist,
     zone: 'chest',
@@ -2243,6 +2289,12 @@ export function raycastTuxHitbox(
   };
 
   const testZone = (
+    ox: number,
+    oy: number,
+    oz: number,
+    dx: number,
+    dy: number,
+    dz: number,
     cx: number,
     cy: number,
     cz: number,
@@ -2253,7 +2305,7 @@ export function raycastTuxHitbox(
     mult: number,
     headGrace = 0
   ) => {
-    const t = intersectRayEllipsoid(lox, loy, loz, ldx, ldy, ldz, cx, cy, cz, ex, ey, ez);
+    const t = intersectRayEllipsoid(ox, oy, oz, dx, dy, dz, cx, cy, cz, ex, ey, ez);
     if (t >= 0.05 && t < best.t + headGrace) {
       if (t < best.t || (zone === 'head' && t - best.t < headGrace)) {
         best.t = t;
@@ -2264,21 +2316,21 @@ export function raycastTuxHitbox(
     }
   };
 
-  // 1. Head dome & smiling beak (full headshot multiplier!)
-  testZone(0, bodyY + 1.23 * sy, 0.015, 0.255, 0.255 * sy, 0.268, 'head', 1.0, 0.03);
-  testZone(0, bodyY + 1.145 * sy, 0.285, 0.115, 0.075 * sy, 0.115, 'head', 1.0, 0.03);
+  // 1. Head dome, helmet crown & smiling beak (full headshot multiplier!)
+  testZone(pox, poy, poz, pdx, pdy, pdz, 0, 1.25 * sy, 0.015, 0.275, 0.295 * sy, 0.285, 'head', 1.0, 0.03);
+  testZone(pox, poy, poz, pdx, pdy, pdz, 0, 1.145 * sy, 0.285, 0.125, 0.085 * sy, 0.125, 'head', 1.0, 0.03);
 
   // 2. Tapered upper chest / plate carrier (1.0x full body damage — no phantom air beside neck!)
-  testZone(0, bodyY + 0.86 * sy, 0, 0.345, 0.265 * sy, 0.345, 'chest', 1.0);
+  testZone(pox, poy, poz, pdx, pdy, pdz, 0, 0.86 * sy, 0, 0.365, 0.275 * sy, 0.365, 'chest', 1.0);
 
-  // 3. Plump lower Tux teardrop belly (0.92x damage)
-  testZone(0, bodyY + 0.44 * sy, 0, 0.43, 0.34 * sy, 0.43, 'belly', 0.92);
+  // 3. Plump lower Tux teardrop belly (0.92x damage — meets feet cleanly with no hollow waist gap!)
+  testZone(pox, poy, poz, pdx, pdy, pdz, 0, 0.41 * sy, 0, 0.47, 0.39 * sy, 0.46, 'belly', 0.92);
 
-  // 4. Articulated Flippers & Webbed Feet (0.72x limb damage)
-  testZone(-0.34, bodyY + 0.64 * sy, 0.14, 0.11, 0.21 * sy, 0.17, 'limb', 0.72);
-  testZone(0.34, bodyY + 0.64 * sy, 0.14, 0.11, 0.21 * sy, 0.17, 'limb', 0.72);
-  testZone(-0.175, 0.09, 0.08, 0.135, 0.1, 0.18, 'limb', 0.72);
-  testZone(0.175, 0.09, 0.08, 0.135, 0.1, 0.18, 'limb', 0.72);
+  // 4. Articulated Flippers (bodyPivot-local) & Webbed Feet (root-local, 0.72x limb damage)
+  testZone(pox, poy, poz, pdx, pdy, pdz, -0.36, 0.62 * sy, 0.14, 0.13, 0.23 * sy, 0.19, 'limb', 0.72);
+  testZone(pox, poy, poz, pdx, pdy, pdz, 0.36, 0.62 * sy, 0.14, 0.13, 0.23 * sy, 0.19, 'limb', 0.72);
+  testZone(lox, loy, loz, ldx, ldy, ldz, -0.175, 0.09, 0.08, 0.145, 0.11, 0.19, 'limb', 0.72);
+  testZone(lox, loy, loz, ldx, ldy, ldz, 0.175, 0.09, 0.08, 0.145, 0.11, 0.19, 'limb', 0.72);
 
   if (!best.found) return null;
   return {

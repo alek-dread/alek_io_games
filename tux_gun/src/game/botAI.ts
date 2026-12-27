@@ -32,12 +32,16 @@ const BOT_HEIGHT = 1.72;
 
 const DIFFICULTY_TUNING: Record<
   Difficulty,
-  { spreadMult: number; reactionSec: number; sightRange: number; burstCadence: number }
+  { spreadMult: number; reactionSec: number; sightRange: number; burstCadence: number; playerDamageMult: number }
 > = {
-  easy: { spreadMult: 2.05, reactionSec: 0.72, sightRange: 64, burstCadence: 1.45 },
-  normal: { spreadMult: 1.32, reactionSec: 0.42, sightRange: 84, burstCadence: 1.15 },
-  veteran: { spreadMult: 0.85, reactionSec: 0.24, sightRange: 108, burstCadence: 0.96 },
+  easy: { spreadMult: 2.05, reactionSec: 0.72, sightRange: 64, burstCadence: 1.45, playerDamageMult: 0.5 },
+  normal: { spreadMult: 1.32, reactionSec: 0.42, sightRange: 84, burstCadence: 1.15, playerDamageMult: 0.65 },
+  veteran: { spreadMult: 0.85, reactionSec: 0.24, sightRange: 108, burstCadence: 0.96, playerDamageMult: 0.85 },
 };
+
+export function getBotPlayerDamageMult(difficulty: Difficulty): number {
+  return DIFFICULTY_TUNING[difficulty].playerDamageMult;
+}
 
 export interface BotVehicleTuning {
   vehicleSightRange: number;
@@ -156,13 +160,15 @@ export function findNavPath(nodes: NavNode[], startId: number, goalId: number, j
   return [goalId];
 }
 
-export function findNearestNavNode(nodes: NavNode[], x: number, z: number): number {
+export function findNearestNavNode(nodes: NavNode[], x: number, z: number, feetY?: number): number {
   let best = 0;
   let bestDistSq = Infinity;
   for (let i = 0; i < nodes.length; i++) {
     const dx = nodes[i].x - x;
     const dz = nodes[i].z - z;
-    const d2 = dx * dx + dz * dz;
+    // Prefer the correct level where the viaduct crosses the canyon path.
+    const dy = feetY === undefined ? 0 : nodes[i].y - feetY;
+    const d2 = dx * dx + dz * dz + 4 * dy * dy;
     if (d2 < bestDistSq) {
       bestDistSq = d2;
       best = i;
@@ -188,7 +194,10 @@ export class TuxBot {
   alive = true;
   hp = 100;
   maxHp = 100;
+  armor = 0;
+  maxArmor = 0;
   crouching = false;
+  private grounded = false;
   respawnTimer = 0;
   corpseTimer = 0;
 
@@ -204,10 +213,13 @@ export class TuxBot {
   private path: number[] = [];
   private pathTargetFlagId: string | null = null;
   private goalPoint = new THREE.Vector3();
+  private detour = new THREE.Vector3();
+  private detouring = false;
   private repathTimer = 0;
   private scanTimer = 0;
   private targetId: string | null = null;
   private reactionTimer = 0;
+  private alertTimer = 0;
   private fireCooldown = 0;
   private magAmmo = 30;
   private reloadTimer = 0;
@@ -220,6 +232,8 @@ export class TuxBot {
 
   private tmpEye = new THREE.Vector3();
   private tmpDir = new THREE.Vector3();
+  private probePos = new THREE.Vector3();
+  private probeVel = new THREE.Vector3();
 
   constructor(
     id: string,
@@ -238,8 +252,10 @@ export class TuxBot {
     const clsSpec = CLASSES[classId];
     // Vary bot primary weapons across each class's authentic arsenal!
     this.weaponId = clsSpec.allowedWeapons[index % clsSpec.allowedWeapons.length] ?? clsSpec.defaultPrimary;
-    this.maxHp = clsSpec.maxHp + Math.round(clsSpec.startArmor * 0.5);
+    this.maxHp = clsSpec.maxHp;
     this.hp = this.maxHp;
+    this.maxArmor = clsSpec.startArmor;
+    this.armor = this.maxArmor;
     this.magAmmo = WEAPONS[this.weaponId].magSize;
     this.rig = createTuxSoldierRig(cache, team, classId, this.weaponId, castShadow);
     this.scanTimer = Math.random() * 0.35;
@@ -264,12 +280,19 @@ export class TuxBot {
     this.aimPitch = 0;
     this.alive = true;
     this.hp = this.maxHp;
+    this.armor = this.maxArmor;
     this.crouching = false;
+    this.grounded = false;
     this.respawnTimer = 0;
     this.corpseTimer = 0;
     this.path = [];
+    this.pathTargetFlagId = null;
+    this.stuckTimer = 0;
+    this.detouring = false;
     this.targetId = null;
-    this.repathTimer = 0.2;
+    this.alertTimer = 0;
+    this.repathTimer = 0;
+    this.fireCooldown = 0;
     this.magAmmo = WEAPONS[this.weaponId].magSize;
     this.reloadTimer = 0;
     this.spottedTimer = 0;
@@ -284,21 +307,40 @@ export class TuxBot {
   reviveInPlace(): void {
     this.alive = true;
     this.hp = Math.round(this.maxHp * 0.8);
+    this.armor = Math.round(this.maxArmor * 0.5);
     this.respawnTimer = 0;
     this.corpseTimer = 0;
     this.vel.set(0, 0, 0);
     this.crouching = false;
+    this.grounded = false;
     this.rig.deathProgress = 0;
     this.rig.root.visible = true;
     this.rig.root.position.copy(this.pos);
   }
 
-  takeDamage(amount: number): boolean {
+  alertFromGunfire(origin: THREE.Vector3, maxRange = 46): void {
+    if (!this.alive || this.vehicleId !== null) return;
+    if (this.pos.distanceToSquared(origin) > maxRange * maxRange) return;
+    this.alertTimer = Math.max(this.alertTimer, 2.2);
+    this.scanTimer = Math.min(this.scanTimer, 0.14);
+  }
+
+  takeDamage(amount: number, armorPen = 0): boolean {
     if (!this.alive) return false;
-    this.hp -= amount;
+    const pen = Math.max(0, Math.min(0.95, armorPen));
+    const directDmg = Math.round(amount * pen);
+    let armorBlockable = amount - directDmg;
+    if (this.armor > 0 && armorBlockable > 0) {
+      const absorbed = Math.min(this.armor, armorBlockable);
+      this.armor -= absorbed;
+      armorBlockable -= absorbed;
+    }
+    const rem = directDmg + armorBlockable;
+    this.hp -= rem;
     this.rig.triggerFlinch();
     // Alert bot when hit so it reacts rapidly
     this.scanTimer = Math.min(this.scanTimer, 0.08);
+    this.alertTimer = 1.5;
     if (this.hp <= 0) {
       this.hp = 0;
       this.alive = false;
@@ -322,10 +364,11 @@ export class TuxBot {
     cameraPos: THREE.Vector3,
     onShot: (ev: BotShotEvent) => void,
     onGrenade: (ev: BotGrenadeEvent) => void,
-    onRequestRespawn: (bot: TuxBot) => void
+    onRequestRespawn: (bot: TuxBot) => void,
+    detailDistance = 68
   ): void {
     const distToCam = this.pos.distanceTo(cameraPos);
-    const lodFar = distToCam > 68;
+    const lodFar = distToCam > detailDistance;
 
     if (!this.alive) {
       this.vehicleId = null;
@@ -360,6 +403,7 @@ export class TuxBot {
     this.supportCooldown = Math.max(0, this.supportCooldown - dt);
     this.repathTimer -= dt;
     this.scanTimer -= dt;
+    this.alertTimer = Math.max(0, this.alertTimer - dt);
     this.strafeTimer -= dt;
 
     // Medic bots passively self-heal faster (BF2 field medic trait!)
@@ -390,14 +434,23 @@ export class TuxBot {
       this.scanTimer = 0.24 + Math.random() * 0.16;
       let bestTarget: BotCombatTarget | null = null;
       let bestScore = Infinity;
+      const forwardX = Math.sin(this.yaw);
+      const forwardZ = Math.cos(this.yaw);
 
       for (let i = 0; i < targets.length; i++) {
         const t = targets[i];
         if (!t.alive || t.team === this.team) continue;
-        const d = eye.distanceTo(t.eyePos);
-        if (d > tune.sightRange) continue;
-        if (d < bestScore && collision.hasLineOfSight(eye, t.eyePos)) {
-          bestScore = d;
+        const d2 = eye.distanceToSquared(t.eyePos);
+        const tracking = t === activeTarget;
+        const range = tune.sightRange * (tracking ? 1.15 : 1);
+        if (d2 > range * range) continue;
+        // A quiet flank works outside close range until the bot is alerted.
+        const ahead = forwardX * (t.eyePos.x - eye.x) + forwardZ * (t.eyePos.z - eye.z);
+        if (!tracking && this.alertTimer <= 0 && d2 > 12 * 12 && ahead < 0) continue;
+        // Avoid restarting reaction time when two opponents cross paths.
+        const score = d2 * (tracking ? 0.72 : 1);
+        if (score < bestScore && collision.hasLineOfSight(eye, t.eyePos)) {
+          bestScore = score;
           bestTarget = t;
         }
       }
@@ -408,22 +461,31 @@ export class TuxBot {
           this.reactionTimer = tune.reactionSec * (0.75 + Math.random() * 0.5);
         }
         activeTarget = bestTarget;
-      } else if (activeTarget) {
-        // Lose target if out of sight or range
-        if (eye.distanceTo(activeTarget.eyePos) > tune.sightRange * 1.15 || !collision.hasLineOfSight(eye, activeTarget.eyePos)) {
-          this.targetId = null;
-          activeTarget = null;
-        }
+      } else {
+        this.targetId = null;
+        activeTarget = null;
       }
     }
 
-    // 2. Strategic Objective & Navigation Path Planning
-    if (this.repathTimer <= 0 || this.path.length === 0) {
+    // Discard the route when a fight pulls us away from it.
+    if (activeTarget && this.path.length) {
+      this.path.length = 0;
+      this.detouring = false;
+      this.repathTimer = 0;
+    }
+    // 2. Strategic Objective & Navigation Path Planning (repath immediately if waypoint list emptied!)
+    if ((this.repathTimer <= 0 || this.path.length === 0) && !activeTarget) {
       this.repathTimer = 3.2 + Math.random() * 2.5;
-      const startNode = findNearestNavNode(navNodes, this.pos.x, this.pos.z);
-      const goalNode = this.chooseStrategicGoalNode(mode, navNodes, flags);
-      this.path = findNavPath(navNodes, startNode, goalNode, this.seed);
-      if (this.path.length > 0) {
+      const destination = this.path[this.path.length - 1];
+      const goalNode = mode === 'conquest' || destination === undefined
+        ? this.chooseStrategicGoalNode(mode, navNodes, flags)
+        : destination;
+      // Rejoining the closest node halfway through a long edge can reverse a
+      // perfectly valid route. Only rebuild for a new goal or after a blockage.
+      if (destination !== goalNode) {
+        this.detouring = false;
+        const startNode = findNearestNavNode(navNodes, this.pos.x, this.pos.z, this.pos.y);
+        this.path = findNavPath(navNodes, startNode, goalNode, this.seed);
         const first = navNodes[this.path[0]];
         this.goalPoint.set(first.x, first.y, first.z);
       }
@@ -433,6 +495,7 @@ export class TuxBot {
     if (this.path.length > 0) {
       const wp = navNodes[this.path[0]];
       if (Math.hypot(wp.x - this.pos.x, wp.z - this.pos.z) < 3.6) {
+        this.detouring = false;
         this.path.shift();
         if (this.path.length > 0) {
           const next = navNodes[this.path[0]];
@@ -543,7 +606,7 @@ export class TuxBot {
         this.grenadeCooldown <= 0 &&
         horizDist > 12 &&
         horizDist < 32 &&
-        Math.random() < 0.015
+        Math.random() < 1 - Math.pow(0.985, dt * 60)
       ) {
         this.grenadeCooldown = 20 + Math.random() * 14;
         const throwVel = new THREE.Vector3(dx / horizDist, 0.42, dz / horizDist)
@@ -558,10 +621,14 @@ export class TuxBot {
       }
       // Navigate toward objective waypoint
       this.crouching = false;
-      const dx = this.goalPoint.x - this.pos.x;
-      const dz = this.goalPoint.z - this.pos.z;
+      if (this.detouring && Math.hypot(this.detour.x - this.pos.x, this.detour.z - this.pos.z) < 0.4) {
+        this.detouring = false;
+      }
+      const waypoint = this.detouring ? this.detour : this.goalPoint;
+      const dx = waypoint.x - this.pos.x;
+      const dz = waypoint.z - this.pos.z;
       const dist = Math.hypot(dx, dz);
-      if (dist > 1.2) {
+      if (dist > (this.detouring ? 0.3 : 1.2)) {
         wishX = dx / dist;
         wishZ = dz / dist;
         targetYaw = Math.atan2(wishX, wishZ);
@@ -579,17 +646,26 @@ export class TuxBot {
     this.vel.z += (wishZ * spd - this.vel.z) * Math.min(1, dt * 8.5);
     this.vel.y -= 20.5 * dt;
 
-    const moveRes = collision.resolveCharacterMove(this.pos, this.vel, BOT_RADIUS, BOT_HEIGHT, dt);
+    const botH = this.crouching ? 1.24 : BOT_HEIGHT;
+    const moveRes = collision.resolveCharacterMove(this.pos, this.vel, BOT_RADIUS, botH, dt, this.grounded);
+    this.grounded = moveRes.grounded;
+    // Flip combat strafe immediately if bumping into a wall so bots don't grind against cover
+    if (activeTarget && moveRes.hitWall) {
+      this.strafeDir = -this.strafeDir;
+      this.strafeTimer = 0.65 + Math.random() * 0.6;
+    }
 
-    // Anti-stuck nudge: if bot barely moved while navigating, hop/pick new path!
+    // Probe only when movement stalls, keeping obstacle avoidance off the frame hot path.
     if (!activeTarget && wishLen > 0.2) {
       this.stuckTimer += dt;
-      if (this.stuckTimer > 1.35) {
+      if (this.stuckTimer > 0.9) {
         const moved = Math.hypot(this.pos.x - this.lastCheckPos.x, this.pos.z - this.lastCheckPos.z);
         this.lastCheckPos.copy(this.pos);
         this.stuckTimer = 0;
-        if (moved < 0.7) {
+        if (moved < 0.7 && (this.detouring || !this.tryDetour(collision))) {
+          this.detouring = false;
           if (moveRes.grounded) this.vel.y = 6.4;
+          this.path.length = 0;
           this.repathTimer = 0;
         }
       }
@@ -607,6 +683,39 @@ export class TuxBot {
     this.rig.root.rotation.y = this.yaw;
     const horizSpd = Math.hypot(this.vel.x, this.vel.z);
     this.rig.setPose(dt, horizSpd, this.crouching, this.aimPitch, true, lodFar, this.reloadTimer > 0);
+  }
+
+  private tryDetour(collision: CollisionWorld): boolean {
+    // Search for a short two-leg route around walls, rocks and tight corners.
+    const from = this.tmpEye.copy(this.pos);
+    const to = this.tmpDir.copy(this.goalPoint);
+    from.y += 0.85;
+    to.y += 0.85;
+    const yaw = Math.atan2(to.x - from.x, to.z - from.z);
+    for (let radius = 5; radius <= 15; radius += 5) {
+      for (let i = 1; i <= 5; i++) {
+        for (let side = -1; side <= 1; side += 2) {
+          const angle = yaw + side * i * Math.PI / 6;
+          const x = from.x + radius * Math.sin(angle);
+          const z = from.z + radius * Math.cos(angle);
+          const y = collision.sampleFloorHeight(x, this.pos.y, z, BOT_RADIUS).y;
+          this.detour.set(x, y + 0.85, z);
+          if (!collision.hasLineOfSight(from, this.detour)) continue;
+          // For a long wall, follow its perimeter until a new route opens up.
+          const perimeter = radius === 15 && i >= 3;
+          if (!perimeter && !collision.hasLineOfSight(this.detour, to)) continue;
+          // A single ray can pass between a tree and a rock. Check the first metre
+          // with the same collision volume as the moving bot.
+          this.probePos.copy(this.pos);
+          this.probeVel.set(Math.sin(angle), 0, Math.cos(angle));
+          collision.resolveCharacterMove(this.probePos, this.probeVel, BOT_RADIUS, BOT_HEIGHT, 1);
+          if (this.probePos.distanceToSquared(this.pos) < 0.6) continue;
+          this.detouring = true;
+          return true;
+        }
+      }
+    }
+    return false;
   }
 
   private chooseStrategicGoalNode(mode: GameMode, navNodes: NavNode[], flags: CapturePointState[]): number {
@@ -637,7 +746,7 @@ export class TuxBot {
     }
 
     // TDM / FreeRoam: patrol strategic mid-map landmarks (C, A, B, D, E)
-    const landmarkNodes = navNodes.filter((n) => n.tag && n.tag.startsWith('flag_'));
+    const landmarkNodes = navNodes.filter((n) => n.tag && flags.some(f => f.id === n.tag));
     if (landmarkNodes.length > 0) {
       const pick = landmarkNodes[(this.seed + Math.floor(Math.random() * landmarkNodes.length)) % landmarkNodes.length];
       return pick.id;

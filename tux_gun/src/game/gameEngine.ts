@@ -1,3 +1,5 @@
+import { NearbySteps } from '../audio/nearbySteps';
+import { FrameTiming, renderPixelRatio } from '../engine/frameTiming';
 import * as THREE from 'three';
 import type {
   CapturePointState,
@@ -35,6 +37,7 @@ import {
   BOT_VEHICLE_TUNING,
   findNavPath,
   findNearestNavNode,
+  getBotPlayerDamageMult,
   TuxBot,
   type BotCombatTarget,
   type BotGrenadeEvent,
@@ -48,6 +51,7 @@ import {
   type DamageKind,
   type SoldierOccupancy,
 } from './conquestRules';
+import { computeZeroedVelocity, stepBallisticBullet } from './ballistics';
 import { P2PNetworkManager } from '../net/p2pManager';
 import { RemoteSoldier } from '../net/remoteSoldier';
 import type { LobbyPeerInfo, NetEntityState, NetPacket, NetRole, NetVehicleState } from '../net/protocol';
@@ -93,6 +97,7 @@ export interface GameEngineCallbacks {
   onOpenLoadoutInMatch: () => void;
   onMultiplayerLobbyUpdate: (lobby: MultiplayerLobbyState) => void;
   onClientMatchEntered: () => void;
+  onRoomExited: () => void;
   onMapChanged?: (map: BuiltMap) => void;
 }
 
@@ -161,6 +166,11 @@ export class TuxGunEngine {
   private callbacks: GameEngineCallbacks;
 
   bots: TuxBot[] = [];
+  private readonly noBots: readonly TuxBot[] = [];
+  private get activeBots(): readonly TuxBot[] {
+    return this.settings.mode === 'freeroam' && !this.freeRoamBotsEnabled ? this.noBots : this.bots;
+  }
+
   vehicles: MilitaryVehicle[] = [];
   vehicleWrecks: VehicleWreck[] = [];
   playerVehicle: MilitaryVehicle | null = null;
@@ -221,14 +231,14 @@ export class TuxGunEngine {
   // Killstreaks active timers
   uavActiveTime = 0;
   private uavPingAccum = 0;
+  private pendingAssetUpgrade = false;
 
   // Loop & perf telemetry
   private rafId = 0;
   private lastTime = 0;
   private elapsed = 0;
-  private fpsAccum = 0;
-  private fpsFrames = 0;
-  private currentFps = 60;
+  private nearbySteps = new NearbySteps();
+  private timing = new FrameTiming();
   private hudEmitAccum = 0;
   private netSyncAccum = 0;
   private botAbilityAccum = 0;
@@ -256,6 +266,22 @@ export class TuxGunEngine {
   private combatTargets: BotCombatTarget[] = [];
   private combatTargetPool: BotCombatTarget[] = [];
   private occupancies: SoldierOccupancy[] = [];
+  private ballisticBullets: Array<{
+    pos: THREE.Vector3;
+    vel: THREE.Vector3;
+    origin: THREE.Vector3;
+    muzzleOffset: THREE.Vector3;
+    spec: (typeof WEAPONS)[keyof typeof WEAPONS];
+    gravity: number;
+    drag: number;
+    age: number;
+    maxAge: number;
+    traveledDist: number;
+    wakeAccum: number;
+    mesh: THREE.Mesh;
+  }> = [];
+  private ballisticBulletGeo: THREE.CylinderGeometry;
+  private ballisticBulletMat: THREE.MeshBasicMaterial;
 
   constructor(canvas: HTMLCanvasElement, initialSettings: GameSettings, callbacks: GameEngineCallbacks) {
     this.canvas = canvas;
@@ -269,11 +295,12 @@ export class TuxGunEngine {
 
     this.renderer = new THREE.WebGLRenderer({
       canvas,
-      antialias: q.antialias,
+      // The HDR pipeline owns AA. Keep the default framebuffer single-sampled.
+      antialias: false,
       powerPreference: 'high-performance',
       stencil: false,
     });
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, q.dprCap));
+    this.renderer.setPixelRatio(renderPixelRatio(window.devicePixelRatio, q.dprCap, this.settings.renderScale));
     this.renderer.setSize(window.innerWidth, window.innerHeight, false);
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.shadowMap.enabled = q.shadows;
@@ -331,6 +358,15 @@ export class TuxGunEngine {
     this.effects = new EffectsManager(this.textures, q, this.assets);
     this.effects.setDynamicLightsEnabled(dynamicLights);
     this.scene.add(this.effects.root);
+    this.ballisticBulletGeo = new THREE.CylinderGeometry(0.016, 0.04, 1.0, 6);
+    this.ballisticBulletGeo.rotateX(Math.PI / 2);
+    this.ballisticBulletMat = new THREE.MeshBasicMaterial({
+      color: 0xf5e8ff,
+      transparent: true,
+      opacity: 0.95,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+    });
     this.postProcess.configure(this.settings.quality, this.map.mapId, window.innerWidth, window.innerHeight);
     this.applyMapAtmosphere();
     this.spawnMapVehicles();
@@ -379,10 +415,8 @@ export class TuxGunEngine {
           this.clearRemoteSoldiers();
           this.lobbyRoster = [];
           if (this.state === 'playing' || this.state === 'paused') {
-            this.state = 'menu';
-            this.releasePointerLock();
+            this.returnToLobby();
             this.callbacks.onBannerToast(t('toastHostClosed'), 'red');
-            this.callbacks.onPauseRequest();
           }
           this.emitLobbyUpdate();
         }
@@ -437,6 +471,13 @@ export class TuxGunEngine {
   }
 
   private upgradeSceneWithLoadedAssets(): void {
+    // Never wipe an active match mid-gameplay if async preload completes after player deploys;
+    // apply seamlessly on the next menu/restart/map-load transition instead.
+    if (this.state !== 'menu') {
+      this.pendingAssetUpgrade = true;
+      return;
+    }
+    this.pendingAssetUpgrade = false;
     const q = QUALITY_PRESETS[this.settings.quality];
     const currentMapId = this.map.mapId;
     const dynamicLights = this.settings.quality === 'medium' || this.settings.quality === 'high';
@@ -527,7 +568,7 @@ export class TuxGunEngine {
         }
         b.rig.root.position.copy(s.pos);
         b.rig.root.rotation.y = s.yaw;
-        b.rig.root.visible = s.alive && b.vehicleId === null;
+        b.rig.root.visible = s.alive && b.vehicleId === null && (this.settings.mode !== 'freeroam' || this.freeRoamBotsEnabled);
       }
     }
     // Rebind all active RemoteSoldiers to the new TuxAssetCache before disposing oldTuxCache!
@@ -553,6 +594,7 @@ export class TuxGunEngine {
     this.camera.add(this.viewModel.root);
 
     // 5. Rebuild EffectsManager with CC0 med_kit & ammo_box deployables
+    this.clearBallisticBullets();
     this.scene.remove(this.effects.root);
     this.effects.dispose();
     this.effects = new EffectsManager(this.textures, q, this.assets);
@@ -628,13 +670,14 @@ export class TuxGunEngine {
       this.shadowFocus.copy(this.camera.position).addScaledVector(this.shadowCamFwd, lead);
       this.shadowFocus.y = Math.max(0, this.camera.position.y - 2);
 
-      // Snap focus to shadow-map texel grid in sun-light basis to prevent shimmering while walking/turning!
+      // Snap focus to shadow-map texel grid in all 3 sun-light axes (incl. depth!) to eliminate shadow shimmer & slope crawl!
       this.shadowRight.crossVectors(this.sunDir, THREE.Object3D.DEFAULT_UP).normalize();
       this.shadowUp.crossVectors(this.shadowRight, this.sunDir).normalize();
       const texelSize = (span * 2) / Math.max(256, q.shadowMapSize);
+      this.sunLight.shadow.normalBias = Math.max(0.028, Math.min(0.09, texelSize * 0.55));
       const projX = Math.round(this.shadowFocus.dot(this.shadowRight) / texelSize) * texelSize;
       const projY = Math.round(this.shadowFocus.dot(this.shadowUp) / texelSize) * texelSize;
-      const projZ = this.shadowFocus.dot(this.sunDir);
+      const projZ = Math.round(this.shadowFocus.dot(this.sunDir) / texelSize) * texelSize;
       this.shadowFocus
         .set(0, 0, 0)
         .addScaledVector(this.shadowRight, projX)
@@ -693,8 +736,15 @@ export class TuxGunEngine {
   }
 
   loadMap(mapId: MapId): void {
-    if (this.map.mapId === mapId) return;
+    if (this.map.mapId === mapId) {
+      if (this.pendingAssetUpgrade && this.state === 'menu') {
+        this.upgradeSceneWithLoadedAssets();
+      }
+      return;
+    }
     const q = QUALITY_PRESETS[this.settings.quality];
+    this.clearBallisticBullets();
+    this.effects.clearAll();
     this.clearVehicles();
     this.scene.remove(this.map.root);
     this.map.dispose();
@@ -703,14 +753,63 @@ export class TuxGunEngine {
     this.scene.add(this.map.root);
     this.resetFlags();
     this.applyMapAtmosphere();
+    this.postProcess.configure(this.settings.quality, mapId, window.innerWidth, window.innerHeight);
     this.spawnMapVehicles();
     void this.applyMapEnvironment(mapId);
+    if (this.pendingAssetUpgrade && this.state === 'menu') {
+      this.upgradeSceneWithLoadedAssets();
+    }
     this.callbacks.onMapChanged?.(this.map);
+  }
+
+  returnToMainMenu(): void {
+    this.state = 'menu';
+    this.clearHeldInputs();
+    this.releasePointerLock();
+    this.clearBallisticBullets();
+    this.effects.clearAll();
+    for (const b of this.bots) this.scene.remove(b.rig.root);
+    this.bots = [];
+    this.playerVehicle = null;
+    this.spawnMapVehicles();
+    this.resetFlags();
+    this.viewModel.root.visible = false;
+    if (this.pendingAssetUpgrade) {
+      this.upgradeSceneWithLoadedAssets();
+    }
+  }
+
+  private resetMatchTransientState(): void {
+    this.clearHeldInputs();
+    this.clearBallisticBullets();
+    this.effects.clearAll();
+    this.respawnCountdown = 0;
+    this.lastKillerText = '';
+    this.vehicleCameraMode = 'third';
+    this.vehicleCameraFellBackToFirst = false;
+    this.hitstopShake = 0;
+    this.camStrafeRoll = 0;
+    this.breathStamina = 4.5;
+    this.breathExhausted = false;
+    this.holdingBreath = false;
+    this.scopeSwayX = 0;
+    this.scopeSwayY = 0;
+    this.cachedAdsAlpha = 0;
+    this.cachedIsScoped = false;
+    this.uavPingAccum = 0;
+    this.uavActiveTime = 0;
+    this.killFeed = [];
+    for (const b of this.map.barrels) {
+      b.alive = true;
+      b.respawnTimer = 0;
+      b.mesh.visible = true;
+      b.collider.enabled = true;
+    }
   }
 
   getMinimapActors(): MinimapActor[] {
     const out: MinimapActor[] = [];
-    for (const b of this.bots) {
+    for (const b of this.activeBots) {
       out.push(b);
     }
     for (const r of this.remoteSoldiers.values()) {
@@ -723,6 +822,7 @@ export class TuxGunEngine {
   // MULTIPLAYER ROOM MANAGEMENT (WebRTC P2P — Zero Custom Server!)
   // =========================================================================
   hostMultiplayerRoom(settings: GameSettings): void {
+    if (this.state !== 'menu') this.returnToMainMenu();
     this.settings = { ...settings };
     this.player.name = this.sanitizeName(settings.playerName);
     this.player.team = settings.playerTeam;
@@ -734,6 +834,7 @@ export class TuxGunEngine {
   }
 
   joinMultiplayerRoom(code: string, settings: GameSettings): void {
+    if (this.state !== 'menu') this.returnToMainMenu();
     this.settings = { ...settings };
     this.player.name = this.sanitizeName(settings.playerName);
     this.player.team = settings.playerTeam;
@@ -753,11 +854,13 @@ export class TuxGunEngine {
     this.clearRemoteSoldiers();
     this.hostClients.clear();
     this.lobbyRoster = [];
-    if (this.state !== 'menu') {
-      this.state = 'menu';
-      this.releasePointerLock();
-    }
+    if (this.state !== 'menu') this.returnToLobby();
     this.emitLobbyUpdate();
+  }
+
+  private returnToLobby(): void {
+    this.returnToMainMenu();
+    this.callbacks.onRoomExited();
   }
 
   private sanitizeName(raw: string): string {
@@ -849,6 +952,10 @@ export class TuxGunEngine {
     this.player.name = this.sanitizeName(settings.playerName);
     this.player.team = this.net.isHost ? settings.playerTeam : 'blue';
 
+    if (this.pendingAssetUpgrade) {
+      this.state = 'menu';
+      this.upgradeSceneWithLoadedAssets();
+    }
     if (this.map.mapId !== settings.mapId) {
       this.loadMap(settings.mapId);
     }
@@ -856,19 +963,10 @@ export class TuxGunEngine {
     this.sound.unlock();
     this.sound.setVolume(settings.volume);
 
-    this.effects.clearProjectiles();
+    this.resetMatchTransientState();
     this.resetFlags();
     this.spawnMapVehicles();
-    this.killFeed = [];
-    this.uavActiveTime = 0;
     this.freeRoamBotsEnabled = this.net.isHost ? settings.mpBotsEnabled : true;
-
-    for (const b of this.map.barrels) {
-      b.alive = true;
-      b.respawnTimer = 0;
-      b.mesh.visible = true;
-      b.collider.enabled = true;
-    }
 
     this.initMatchScores(settings.mode);
 
@@ -941,6 +1039,10 @@ export class TuxGunEngine {
     this.player.name = this.sanitizeName(this.settings.playerName);
     this.player.team = this.settings.playerTeam;
 
+    if (this.pendingAssetUpgrade) {
+      this.state = 'menu';
+      this.upgradeSceneWithLoadedAssets();
+    }
     if (this.map.mapId !== mapId) {
       this.loadMap(mapId);
     }
@@ -952,11 +1054,9 @@ export class TuxGunEngine {
     for (const b of this.bots) this.scene.remove(b.rig.root);
     this.bots = [];
 
-    this.effects.clearProjectiles();
+    this.resetMatchTransientState();
     this.resetFlags();
     this.spawnMapVehicles();
-    this.killFeed = [];
-    this.uavActiveTime = 0;
     this.initMatchScores(mode);
 
     this.player.kills = 0;
@@ -1030,6 +1130,7 @@ export class TuxGunEngine {
     const prevMode = this.settings.mode;
     const prevMapId = this.settings.mapId;
     const prevLanguage = this.settings.language;
+    const prevScale = this.settings.renderScale;
     const prevQuality = this.settings.quality;
     const prevTeamSize = this.settings.teamSize;
     const prevClass = this.settings.classId;
@@ -1067,6 +1168,8 @@ export class TuxGunEngine {
 
     if (this.settings.quality !== prevQuality) {
       this.applyQualityPreset(this.settings.quality);
+    } else if (this.settings.renderScale !== prevScale) {
+      this.onResize();
     }
 
     if (this.settings.fov !== prevFov && this.state === 'paused') {
@@ -1125,12 +1228,12 @@ export class TuxGunEngine {
 
   applyQualityPreset(preset: GameSettings['quality']): void {
     const q = QUALITY_PRESETS[preset];
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, q.dprCap));
+    this.renderer.setPixelRatio(renderPixelRatio(window.devicePixelRatio, q.dprCap, this.settings.renderScale));
     this.renderer.setSize(window.innerWidth, window.innerHeight, false);
     this.renderer.shadowMap.enabled = q.shadows;
     this.renderer.shadowMap.needsUpdate = true;
     this.sunLight.castShadow = q.shadows;
-    if (q.shadows) {
+    if (!q.shadows || this.sunLight.shadow.mapSize.x !== q.shadowMapSize) {
       this.sunLight.shadow.mapSize.set(q.shadowMapSize, q.shadowMapSize);
       if (this.sunLight.shadow.map) {
         this.sunLight.shadow.map.dispose();
@@ -1140,6 +1243,9 @@ export class TuxGunEngine {
     this.map.setShadowsEnabled(q.shadows);
     for (let i = 0; i < this.vehicles.length; i++) {
       this.vehicles[i].setCastShadow(q.shadows);
+    }
+    for (let i = 0; i < this.vehicleWrecks.length; i++) {
+      this.vehicleWrecks[i].setCastShadow(q.shadows);
     }
     for (let i = 0; i < this.bots.length; i++) {
       this.bots[i].rig.setCastShadow(q.shadows);
@@ -1160,9 +1266,27 @@ export class TuxGunEngine {
   }
 
   toggleFreeRoamBots(): boolean {
-    if (this.net.isClient) return this.freeRoamBotsEnabled;
+    if (this.net.isClient || this.settings.mode !== 'freeroam') return this.freeRoamBotsEnabled;
     this.freeRoamBotsEnabled = !this.freeRoamBotsEnabled;
+    if (this.freeRoamBotsEnabled && this.bots.length === 0) {
+      if (this.net.isHost) this.settings.mpBotsEnabled = true;
+      this.rebuildBots();
+    }
     for (const b of this.bots) {
+      if (!this.freeRoamBotsEnabled && b.vehicleId !== null) {
+        const v = this.vehicles.find(vehicle => vehicle.driverId === b.id);
+        if (v) {
+          b.pos.copy(v.getSafeExitPosition(this.map.collision));
+          b.rig.root.position.copy(b.pos);
+          v.disembark();
+          v.ghostCoastTimer = 0;
+          this.botVehiclePaths.delete(v.id);
+          this.botVehicleAi.delete(v.id);
+          this.botVehicleStuck.delete(v.id);
+        }
+        b.vehicleId = null;
+        b.vehicleExitCooldown = 5;
+      }
       b.rig.root.visible = this.freeRoamBotsEnabled && b.alive;
     }
     this.callbacks.onBannerToast(
@@ -1208,6 +1332,7 @@ export class TuxGunEngine {
       const bot = new TuxBot(`bot_blue_${i}`, i, 'blue', cls, this.tuxCache, shadows);
       this.scene.add(bot.rig.root);
       this.spawnBot(bot);
+      if (this.settings.mode === 'freeroam' && !this.freeRoamBotsEnabled) bot.rig.root.visible = false;
       this.bots.push(bot);
     }
 
@@ -1216,6 +1341,7 @@ export class TuxGunEngine {
       const bot = new TuxBot(`bot_red_${i}`, i, 'red', cls, this.tuxCache, shadows);
       this.scene.add(bot.rig.root);
       this.spawnBot(bot);
+      if (this.settings.mode === 'freeroam' && !this.freeRoamBotsEnabled) bot.rig.root.visible = false;
       this.bots.push(bot);
     }
   }
@@ -1315,7 +1441,7 @@ export class TuxGunEngine {
         alive: this.player.alive,
       },
     ];
-    for (const b of this.bots) {
+    for (const b of this.activeBots) {
       rows.push({
         id: b.id,
         name: b.name,
@@ -1466,29 +1592,36 @@ export class TuxGunEngine {
         if (!shooter) break;
         shooter.firingTimer = 2.4;
         const rShooter = this.remoteSoldiers.get(fromId);
-        if (rShooter) rShooter.triggerFireVisual();
+        if (rShooter && !pkt.silent) rShooter.triggerFireVisual();
 
         const spec = WEAPONS[pkt.weaponId];
         const mPos = new THREE.Vector3(pkt.mx, pkt.my, pkt.mz);
         const ePos = new THREE.Vector3(pkt.ex, pkt.ey, pkt.ez);
-        this.effects.spawnTracer(mPos, ePos, spec.bulletSpeed, pkt.team === 'blue' ? 0x7dd3fc : 0xff8a7a);
-        this.sound.playWeaponFire(spec.id, mPos.distanceTo(this.player.pos));
+        this.effects.spawnTracer(mPos, ePos, spec.bulletSpeed, shooter.team === 'blue' ? 0x7dd3fc : 0xff8a7a);
+        if (!pkt.silent) {
+          this.sound.playWeaponFire(
+            spec.id,
+            mPos.distanceTo(this.player.pos),
+            computeStereoPan(mPos, this.player.pos, this.player.yaw)
+          );
+        }
 
-        // Relay visual tracer to all other clients
-        this.net.broadcast(pkt, fromId);
+        // Relay visual tracer to all other clients with authoritative team/identity
+        this.net.broadcast({ ...pkt, shooterId: fromId, shooterName: shooter.name, team: shooter.team }, fromId);
 
         if (pkt.barrelTag) {
           this.detonateBarrelByTag(pkt.barrelTag, fromId, shooter.name, shooter.team);
         }
 
         if (pkt.hitTargetId && pkt.damage) {
+          const clampedDmg = Math.min(pkt.damage, 280);
           this.applyHostAuthoritativeHit(
             fromId,
             shooter.name,
             shooter.team,
             spec.shortName,
             pkt.hitTargetId,
-            pkt.damage,
+            clampedDmg,
             Boolean(pkt.headshot),
             mPos,
             ePos,
@@ -1500,17 +1633,23 @@ export class TuxGunEngine {
 
       case 'player_died': {
         const victim = this.hostClients.get(fromId);
-        if (victim) {
-          victim.alive = false;
-          victim.hp = 0;
-          victim.deaths++;
+        if (!victim || !victim.alive) break;
+        victim.alive = false;
+        victim.hp = 0;
+        victim.deaths++;
+        // Disembark dead client from any driven vehicle so it never ghost-locks!
+        for (let vi = 0; vi < this.vehicles.length; vi++) {
+          if (this.vehicles[vi].driverId === fromId) {
+            this.vehicles[vi].disembark();
+            this.net.broadcast({ type: 'vehicle_exit', vehicleId: this.vehicles[vi].id, driverId: fromId });
+          }
         }
         this.awardAuthoritativeKill(
           pkt.attackerId,
           pkt.attackerName,
           pkt.attackerTeam,
-          victim ? victim.name : t('playerFallback'),
-          victim ? victim.team : pkt.attackerTeam === 'blue' ? 'red' : 'blue',
+          victim.name,
+          victim.team,
           pkt.weaponName,
           pkt.headshot
         );
@@ -1518,26 +1657,30 @@ export class TuxGunEngine {
       }
 
       case 'grenade': {
+        const owner = this.hostClients.get(fromId);
+        if (!owner) break;
         this.effects.throwGrenade(
           new THREE.Vector3(pkt.ox, pkt.oy, pkt.oz),
           new THREE.Vector3(pkt.vx, pkt.vy, pkt.vz),
           fromId,
-          pkt.ownerName,
-          pkt.team,
+          owner.name,
+          owner.team,
           pkt.isAirstrike ? 4.5 : pkt.kind === 'rpg' ? 4.2 : pkt.impactDetonate ? 3.2 : 2.15,
           pkt.isAirstrike,
           Boolean(pkt.impactDetonate),
           pkt.kind
         );
-        this.net.broadcast(pkt, fromId);
+        this.net.broadcast({ ...pkt, ownerId: fromId, ownerName: owner.name, team: owner.team }, fromId);
         break;
       }
 
       case 'c4_detonate': {
+        const owner = this.hostClients.get(fromId);
+        if (!owner) break;
         this.effects.syncAttachedDeployables(this.vehicles);
-        const blasts = this.effects.detonateOwnerC4Detailed(pkt.ownerId);
-        this.applyC4Blasts(blasts, pkt.ownerId, pkt.ownerName, pkt.team);
-        this.net.broadcast(pkt, fromId);
+        const blasts = this.effects.detonateOwnerC4Detailed(fromId);
+        this.applyC4Blasts(blasts, fromId, owner.name, owner.team);
+        this.net.broadcast({ type: 'c4_detonate', ownerId: fromId, ownerName: owner.name, team: owner.team }, fromId);
         break;
       }
 
@@ -1565,9 +1708,10 @@ export class TuxGunEngine {
       }
 
       case 'vehicle_enter': {
+        const driver = this.hostClients.get(fromId);
         const v = this.vehicles.find((veh) => veh.id === pkt.vehicleId);
-        if (v && v.alive && !v.driverId) {
-          v.board(fromId, pkt.driverName, pkt.team, false);
+        if (driver && v && v.alive && !v.driverId) {
+          v.board(fromId, driver.name, driver.team, false);
         }
         break;
       }
@@ -1583,31 +1727,36 @@ export class TuxGunEngine {
       case 'vehicle_pose': {
         const v = this.vehicles.find((veh) => veh.id === pkt.vehicleId);
         if (v && v.alive && v.driverId === fromId) {
+          const dx = pkt.x - v.pos.x;
+          const dz = pkt.z - v.pos.z;
           v.pos.set(pkt.x, pkt.y, pkt.z);
           v.yaw = pkt.yaw;
           v.hullPitch = pkt.hullPitch;
           v.hullRoll = pkt.hullRoll;
           v.turretYaw = pkt.turretYaw;
           v.turretPitch = pkt.turretPitch;
+          v.speed = pkt.speed !== undefined ? Math.max(-25, Math.min(40, pkt.speed)) : Math.hypot(dx, dz) * 20;
           v.syncTransforms();
         }
         break;
       }
 
       case 'vehicle_hit': {
+        const shooter = this.hostClients.get(fromId);
         const v = this.vehicles.find((veh) => veh.id === pkt.vehicleId);
-        if (v && v.alive) {
+        if (shooter && v && v.alive) {
+          const clampedAmt = Math.min(pkt.amount, 600);
           this.applyDamageToVehicle(
             v,
-            pkt.amount,
+            clampedAmt,
             pkt.isSmallArms,
             pkt.isHeavyAp,
             pkt.isExplosive,
             pkt.rearHit,
             v.pos,
-            pkt.attackerId,
-            pkt.attackerName,
-            pkt.attackerTeam,
+            fromId,
+            shooter.name,
+            shooter.team,
             pkt.weaponName
           );
         }
@@ -1686,7 +1835,18 @@ export class TuxGunEngine {
         const seenIds = new Set<string>();
         for (const ent of pkt.entities) {
           if (ent.id === this.net.localPeerId) {
-            // Pull authoritative kills/score from Host
+            // Trigger client killstreak progression on authoritative Host kill deltas!
+            const killDelta = Math.max(0, ent.kills - this.player.kills);
+            for (let k = 0; k < killDelta; k++) {
+              const { unlockedStreak } = this.player.registerKill();
+              if (unlockedStreak === 'uav') {
+                this.callbacks.onBannerToast(t('toastStreakUav'), 'gold');
+              } else if (unlockedStreak === 'airstrike') {
+                this.callbacks.onBannerToast(t('toastStreakAir'), 'gold');
+              } else if (unlockedStreak === 'armor') {
+                this.callbacks.onBannerToast(t('toastStreakArmor'), 'gold');
+              }
+            }
             this.player.kills = ent.kills;
             this.player.score = ent.score;
             continue;
@@ -1701,8 +1861,14 @@ export class TuxGunEngine {
           }
         }
 
-        // Sync military vehicles from Host
+        // Sync military vehicles from Host (with smooth interpolation & enter-race rejection!)
         if (pkt.vehicles) {
+          const lerpAng = (cur: number, tgt: number, a: number) => {
+            let d = (tgt - cur) % (Math.PI * 2);
+            if (d > Math.PI) d -= Math.PI * 2;
+            if (d < -Math.PI) d += Math.PI * 2;
+            return cur + d * a;
+          };
           for (const nv of pkt.vehicles) {
             const v = this.vehicles.find((veh) => veh.id === nv.id);
             if (!v) continue;
@@ -1712,22 +1878,35 @@ export class TuxGunEngine {
             v.root.visible = nv.alive;
             v.setVisualTeam(nv.team);
             v.driverId = nv.driverId;
+            if (nv.spotted) v.spottedTimer = Math.max(v.spottedTimer, 1.2);
             if (wasAlive && !nv.alive) {
               this.spawnVehicleWreck(v);
               this.effects.spawnExplosion(v.pos, 2.0);
-              this.sound.playExplosion(v.pos.distanceTo(this.player.pos));
+              this.sound.playExplosion(
+                v.pos.distanceTo(this.player.pos),
+                computeStereoPan(v.pos, this.player.pos, this.player.yaw)
+              );
               if (this.playerVehicle === v) {
                 this.playerVehicle = null;
               }
             }
-            // Don't overwrite local client's own actively driven vehicle transform
+            // Reject optimistic local boarding if Host already assigned another driver!
+            if (this.playerVehicle === v && nv.driverId !== null && nv.driverId !== this.net.localPeerId) {
+              this.playerVehicle = null;
+              this.player.pos.copy(v.getSafeExitPosition(this.map.collision, this.tmpVecA, this.vehicles, this.vehicleWrecks));
+            }
+            // Smoothly interpolate remote vehicle transforms to eliminate 20Hz visual jitter
             if (this.playerVehicle !== v && nv.alive) {
-              v.pos.set(nv.x, nv.y, nv.z);
-              v.yaw = nv.yaw;
-              v.hullPitch = nv.hullPitch;
-              v.hullRoll = nv.hullRoll;
-              v.turretYaw = nv.turretYaw;
-              v.turretPitch = nv.turretPitch;
+              const snapDistSq = (nv.x - v.pos.x) ** 2 + (nv.y - v.pos.y) ** 2 + (nv.z - v.pos.z) ** 2;
+              const a = snapDistSq > 144 ? 1.0 : 0.42;
+              v.pos.x += (nv.x - v.pos.x) * a;
+              v.pos.y += (nv.y - v.pos.y) * a;
+              v.pos.z += (nv.z - v.pos.z) * a;
+              v.yaw = lerpAng(v.yaw, nv.yaw, a);
+              v.hullPitch += (nv.hullPitch - v.hullPitch) * a;
+              v.hullRoll += (nv.hullRoll - v.hullRoll) * a;
+              v.turretYaw = lerpAng(v.turretYaw, nv.turretYaw, a);
+              v.turretPitch += (nv.turretPitch - v.turretPitch) * a;
               v.syncTransforms();
             }
           }
@@ -1740,9 +1919,15 @@ export class TuxGunEngine {
         const mPos = new THREE.Vector3(pkt.mx, pkt.my, pkt.mz);
         const ePos = new THREE.Vector3(pkt.ex, pkt.ey, pkt.ez);
         this.effects.spawnTracer(mPos, ePos, spec.bulletSpeed, pkt.team === 'blue' ? 0x7dd3fc : 0xff8a7a);
-        this.sound.playWeaponFire(spec.id, mPos.distanceTo(this.player.pos));
-        const shooter = this.remoteSoldiers.get(pkt.shooterId);
-        if (shooter) shooter.triggerFireVisual();
+        if (!pkt.silent) {
+          this.sound.playWeaponFire(
+            spec.id,
+            mPos.distanceTo(this.player.pos),
+            computeStereoPan(mPos, this.player.pos, this.player.yaw)
+          );
+          const shooter = this.remoteSoldiers.get(pkt.shooterId);
+          if (shooter) shooter.triggerFireVisual();
+        }
         break;
       }
 
@@ -1780,7 +1965,10 @@ export class TuxGunEngine {
       case 'c4_detonate': {
         const blasts = this.effects.detonateOwnerC4(pkt.ownerId);
         for (const pos of blasts) {
-          this.sound.playExplosion(pos.distanceTo(this.player.pos));
+          this.sound.playExplosion(
+            pos.distanceTo(this.player.pos),
+            computeStereoPan(pos, this.player.pos, this.player.yaw)
+          );
         }
         break;
       }
@@ -1804,7 +1992,10 @@ export class TuxGunEngine {
           barrel.mesh.visible = false;
           barrel.collider.enabled = false;
           this.effects.spawnExplosion(barrel.position, 1.35);
-          this.sound.playExplosion(barrel.position.distanceTo(this.player.pos));
+          this.sound.playExplosion(
+            barrel.position.distanceTo(this.player.pos),
+            computeStereoPan(barrel.position, this.player.pos, this.player.yaw)
+          );
         }
         break;
       }
@@ -1831,6 +2022,8 @@ export class TuxGunEngine {
       }
 
       case 'match_end': {
+        this.blueScore = pkt.blueScore;
+        this.redScore = pkt.redScore;
         this.finishMatch(pkt.winner);
         break;
       }
@@ -1912,11 +2105,11 @@ export class TuxGunEngine {
     }
 
     // 2. Target is a Host AI bot
-    const bot = this.bots.find((b) => b.id === targetId);
+    const bot = this.activeBots.find((b) => b.id === targetId);
     if (bot) {
       if (!bot.alive || bot.team === attackerTeam) return;
       this.effects.spawnTuxHitFeathers(hitPoint, headshot);
-      const died = bot.takeDamage(damage);
+      const died = bot.takeDamage(damage, armorPen);
       if (died) {
         this.awardAuthoritativeKill(attackerId, attackerName, attackerTeam, bot.name, bot.team, weaponShort, headshot);
       }
@@ -1952,6 +2145,25 @@ export class TuxGunEngine {
     weaponName: string,
     headshot: boolean
   ): void {
+    const isTeamKillOrSuicide = attackerTeam === victimTeam;
+    if (isTeamKillOrSuicide) {
+      this.pushKillFeed(attackerName, attackerTeam, victimName, victimTeam, weaponName, headshot);
+      if (this.net.isHost) {
+        this.net.broadcast({
+          type: 'killfeed',
+          killerName: attackerName,
+          killerTeam: attackerTeam,
+          victimName,
+          victimTeam,
+          weaponName,
+          headshot,
+        });
+      }
+      if (this.settings.mode === 'conquest') {
+        this.applyKillScore(victimTeam === 'blue' ? 'red' : 'blue');
+      }
+      return;
+    }
     const pts = headshot ? 150 : 100;
     if (attackerId === this.net.localPeerId) {
       this.onLocalPlayerKillReward(victimName, victimTeam, weaponName, headshot);
@@ -1984,7 +2196,7 @@ export class TuxGunEngine {
   }
 
   private broadcastWorldState(): void {
-    if (!this.net.isHost) return;
+    if (!this.net.isHost || this.hostClients.size === 0) return;
     const entities: NetEntityState[] = [];
 
     // Local Host player (Tux rig faces +Z, camera faces -Z -> yaw + Math.PI!)
@@ -2066,10 +2278,12 @@ export class TuxGunEngine {
       alive: v.alive,
       team: v.team,
       driverId: v.driverId,
+      spotted: v.spottedTimer > 0,
     }));
 
     this.net.broadcast({
       type: 'world_state',
+      final: this.state === 'gameover',
       blueScore: this.blueScore,
       redScore: this.redScore,
       maxScore: this.maxScore,
@@ -2090,7 +2304,7 @@ export class TuxGunEngine {
   // =========================================================================
   // COMBAT: PLAYER SHOOTING, GRENADES, SPOT, KILLSTREAKS, EXPLOSIONS
   // =========================================================================
-  private firePlayerWeapon(adsAlpha: number): void {
+  private firePlayerWeapon(adsAlpha: number, isScoped = this.cachedIsScoped): void {
     const ammo = this.player.currentAmmo;
     const spec = this.player.currentWeapon;
     if (ammo.mag <= 0) {
@@ -2099,6 +2313,18 @@ export class TuxGunEngine {
       }
       return;
     }
+
+    const eye = this.player.getEyePosition(this.tmpVecB);
+    const muzzle = this.viewModel.getWorldMuzzlePos(this.tmpVecC);
+    // Compute true pre-kick ballistic aim vector & spread BEFORE consumeShot() adds this shot's recoil!
+    const aimYaw = this.player.yaw + this.player.recoilYawOffset + (isScoped ? this.scopeSwayX * 0.0022 : 0);
+    const aimPitch = Math.max(
+      -1.5,
+      Math.min(1.5, this.player.pitch + this.player.recoilPitchOffset + (isScoped ? this.scopeSwayY * 0.0022 : 0))
+    );
+    const cp = Math.cos(aimPitch);
+    const baseDir = this.tmpBaseDir.set(-Math.sin(aimYaw) * cp, Math.sin(aimPitch), -Math.cos(aimYaw) * cp).normalize();
+    const spread = this.player.getCurrentSpread(adsAlpha);
 
     this.player.consumeShot();
     // Suppressed weapons (MPX / VSS) keep your minimap signature brief & stealthy!
@@ -2119,13 +2345,17 @@ export class TuxGunEngine {
     }
     this.effects.spawnShell(ejectPos, this.tmpCamRight, this.tmpCamUp);
 
-    const eye = this.player.getEyePosition(this.tmpVecB);
-    const muzzle = this.viewModel.getWorldMuzzlePos(this.tmpVecC);
-    const baseDir = this.camera.getWorldDirection(this.tmpBaseDir);
-    // Recompute true camera right/up for isotropic 360-degree cone spread
-    this.tmpCamRight.set(1, 0, 0).applyQuaternion(this.camera.quaternion);
-    this.tmpCamUp.set(0, 1, 0).applyQuaternion(this.camera.quaternion);
-    const spread = this.player.getCurrentSpread(adsAlpha);
+    // Derive exact right/up basis orthogonal to pre-kick baseDir for isotropic cone spread
+    this.tmpCamRight.set(Math.cos(aimYaw), 0, -Math.sin(aimYaw)).normalize();
+    this.tmpCamUp.crossVectors(this.tmpCamRight, baseDir).normalize();
+
+    // Alert nearby enemy AI bots to unsuppressed gunfire (making suppressed guns genuinely stealthy!)
+    if (!spec.suppressed && !this.net.isClient) {
+      for (let bi = 0; bi < this.activeBots.length; bi++) {
+        const bot = this.activeBots[bi];
+        if (bot.team !== this.player.team) bot.alertFromGunfire(eye);
+      }
+    }
 
     let anyHit = false;
     let anyHeadshot = false;
@@ -2162,8 +2392,14 @@ export class TuxGunEngine {
           .normalize();
       }
 
-      const worldHit = this.map.collision.raycast(eye, dir, spec.range);
-      const maxHitDist = worldHit ? worldHit.distance : spec.range;
+      if (spec.ballistic) {
+        this.spawnBallisticBullet(eye, muzzle, dir, spec, isScoped);
+        continue;
+      }
+
+      const rayRange = Number.isFinite(spec.range) ? spec.range : 1500;
+      const worldHit = this.map.collision.raycast(eye, dir, rayRange);
+      const maxHitDist = worldHit ? worldHit.distance : rayRange;
 
       let hitBot: TuxBot | null = null;
       let hitRemote: RemoteSoldier | null = null;
@@ -2173,7 +2409,7 @@ export class TuxGunEngine {
       let bestDist = maxHitDist;
       let hitHead = false;
       let hitZoneMult = 1.0;
-      let hitPoint = worldHit ? worldHit.point : this.tmpVecD.copy(eye).addScaledVector(dir, spec.range);
+      let hitPoint = worldHit ? worldHit.point : this.tmpVecD.copy(eye).addScaledVector(dir, rayRange);
 
       // 0. Check enemy military vehicles & scorched wreck tactical cover
       let hitWreckNormal: THREE.Vector3 | null = null;
@@ -2188,7 +2424,6 @@ export class TuxGunEngine {
       for (let vi = 0; vi < this.vehicles.length; vi++) {
         const veh = this.vehicles[vi];
         if (!veh.alive || veh === this.playerVehicle) continue;
-        if (veh.team === this.player.team) continue;
         const vHit = veh.raycastHitbox(eye, dir, bestDist);
         if (vHit && vHit.distance < bestDist) {
           bestDist = vHit.distance;
@@ -2205,7 +2440,7 @@ export class TuxGunEngine {
         for (let i = 0; i < this.bots.length; i++) {
           const bot = this.bots[i];
           if (!bot.alive || bot.team === this.player.team || bot.vehicleId !== null) continue;
-          const res = raycastTuxHitbox(eye, dir, bot.pos, bot.crouching, bestDist, bot.yaw);
+          const res = raycastTuxHitbox(eye, dir, bot.pos, bot.crouching, bestDist, bot.yaw, bot.rig.bodyPivot.rotation.x);
           if (res && res.distance < bestDist) {
             bestDist = res.distance;
             hitBot = bot;
@@ -2220,8 +2455,8 @@ export class TuxGunEngine {
 
       // 2. Check remote friends / host-synced enemies
       for (const remote of this.remoteSoldiers.values()) {
-        if (!remote.alive || remote.team === this.player.team) continue;
-        const res = raycastTuxHitbox(eye, dir, remote.pos, remote.crouching, bestDist, remote.rig.root.rotation.y);
+        if (!remote.alive || remote.vehicleId || remote.team === this.player.team) continue;
+        const res = raycastTuxHitbox(eye, dir, remote.pos, remote.crouching, bestDist, remote.rig.root.rotation.y, remote.rig.bodyPivot.rotation.x);
         if (res && res.distance < bestDist) {
           bestDist = res.distance;
           hitRemote = remote;
@@ -2240,42 +2475,44 @@ export class TuxGunEngine {
       let sentBarrelTag: string | undefined;
 
       if (hitVehicle) {
-        const dmg = computeBallisticDamage(spec, bestDist, false, 1.0);
-        // Only true anti-materiel sniper caliber (.338 Lapua) counts as Heavy AP among infantry guns
-        const isHeavyAp = spec.armorPen >= 0.8;
         this.effects.spawnImpact(hitPoint, hitVehicleNormal ?? this.tmpVecA.set(0, 1, 0), 'metal');
-        if (this.net.isClient) {
-          this.net.sendToHost({
-            type: 'vehicle_hit',
-            vehicleId: hitVehicle.id,
-            amount: dmg,
-            isSmallArms: !isHeavyAp,
-            isHeavyAp,
-            isExplosive: false,
-            rearHit: hitVehicleRear,
-            attackerId: this.net.localPeerId,
-            attackerName: this.player.name,
-            attackerTeam: this.player.team,
-            weaponName: spec.shortName,
-          });
-          anyHit = true;
-        } else {
-          const res = this.applyDamageToVehicle(
-            hitVehicle,
-            dmg,
-            !isHeavyAp,
-            isHeavyAp,
-            false,
-            hitVehicleRear,
-            hitPoint,
-            this.net.localPeerId,
-            this.player.name,
-            this.player.team,
-            spec.shortName
-          );
-          if (!res.ricochet) {
+        if (hitVehicle.team !== this.player.team) {
+          const dmg = computeBallisticDamage(spec, bestDist, false, 1.0);
+          // Only true anti-materiel sniper caliber (.338 Lapua) counts as Heavy AP among infantry guns
+          const isHeavyAp = spec.armorPen >= 0.8;
+          if (this.net.isClient) {
+            this.net.sendToHost({
+              type: 'vehicle_hit',
+              vehicleId: hitVehicle.id,
+              amount: dmg,
+              isSmallArms: !isHeavyAp,
+              isHeavyAp,
+              isExplosive: false,
+              rearHit: hitVehicleRear,
+              attackerId: this.net.localPeerId,
+              attackerName: this.player.name,
+              attackerTeam: this.player.team,
+              weaponName: spec.shortName,
+            });
             anyHit = true;
-            if (res.destroyed) anyKill = true;
+          } else {
+            const res = this.applyDamageToVehicle(
+              hitVehicle,
+              dmg,
+              !isHeavyAp,
+              isHeavyAp,
+              false,
+              hitVehicleRear,
+              hitPoint,
+              this.net.localPeerId,
+              this.player.name,
+              this.player.team,
+              spec.shortName
+            );
+            if (!res.ricochet) {
+              anyHit = true;
+              if (res.destroyed) anyKill = true;
+            }
           }
         }
       } else if (hitBot) {
@@ -2283,7 +2520,7 @@ export class TuxGunEngine {
         if (hitHead) anyHeadshot = true;
         const dmg = computeBallisticDamage(spec, bestDist, hitHead, hitZoneMult);
         this.effects.spawnTuxHitFeathers(hitPoint, hitHead);
-        const died = hitBot.takeDamage(dmg);
+        const died = hitBot.takeDamage(dmg, spec.armorPen);
         if (died) {
           anyKill = true;
           this.onLocalPlayerKillReward(hitBot.name, hitBot.team, spec.shortName, hitHead);
@@ -2346,6 +2583,7 @@ export class TuxGunEngine {
           headshot: hitHead,
           damage: sentDamage,
           barrelTag: sentBarrelTag,
+          silent: p > 0 ? true : undefined,
         };
         if (this.net.isClient) this.net.sendToHost(pkt);
         else this.net.broadcast(pkt);
@@ -2360,6 +2598,312 @@ export class TuxGunEngine {
     if (ammo.mag <= 0 && ammo.reserve > 0) {
       if (this.player.startReload()) {
         this.sound.playReloadClick('start');
+      }
+    }
+  }
+
+  private spawnBallisticBullet(
+    eye: THREE.Vector3,
+    muzzle: THREE.Vector3,
+    aimDir: THREE.Vector3,
+    spec: (typeof WEAPONS)[keyof typeof WEAPONS],
+    isScoped: boolean
+  ): void {
+    const bSpec = spec.ballistic!;
+    const vel = computeZeroedVelocity(aimDir, spec.bulletSpeed, bSpec, new THREE.Vector3());
+    const mesh = new THREE.Mesh(this.ballisticBulletGeo, this.ballisticBulletMat);
+    mesh.frustumCulled = false;
+
+    // Smooth visual offset so tracer exits cleanly from barrel (hipfire) or slightly below lens (scoped)
+    const muzzleOffset = isScoped
+      ? new THREE.Vector3().copy(this.tmpCamUp).multiplyScalar(-0.06)
+      : muzzle.clone().sub(eye);
+    mesh.position.copy(eye).add(muzzleOffset);
+    this.tmpVecD.copy(mesh.position).add(vel);
+    mesh.lookAt(this.tmpVecD);
+    this.scene.add(mesh);
+
+    this.ballisticBullets.push({
+      pos: eye.clone(),
+      vel,
+      origin: eye.clone(),
+      muzzleOffset,
+      spec,
+      gravity: bSpec.gravity,
+      drag: bSpec.drag,
+      age: 0,
+      maxAge: bSpec.maxFlightSec,
+      traveledDist: 0,
+      wakeAccum: 0,
+      mesh,
+    });
+  }
+
+  private clearBallisticBullets(): void {
+    for (let i = 0; i < this.ballisticBullets.length; i++) {
+      this.scene.remove(this.ballisticBullets[i].mesh);
+    }
+    this.ballisticBullets.length = 0;
+  }
+
+  private updateBallisticBullets(dt: number): void {
+    if (this.ballisticBullets.length === 0) return;
+
+    const nextPos = this.tmpVecA;
+    const segDir = this.tmpVecB;
+    const lookTarget = this.tmpVecC;
+
+    for (let bi = this.ballisticBullets.length - 1; bi >= 0; bi--) {
+      const b = this.ballisticBullets[bi];
+      const segLen = stepBallisticBullet(b.pos, b.vel, dt, b.gravity, b.drag, nextPos);
+      b.age += dt;
+
+      if (segLen < 1e-5) {
+        this.scene.remove(b.mesh);
+        this.ballisticBullets.splice(bi, 1);
+        continue;
+      }
+
+      segDir.subVectors(nextPos, b.pos).divideScalar(segLen);
+      const worldHit = this.map.collision.raycast(b.pos, segDir, segLen);
+      let bestDist = worldHit ? worldHit.distance : segLen;
+      let hitBot: TuxBot | null = null;
+      let hitRemote: RemoteSoldier | null = null;
+      let hitVehicle: MilitaryVehicle | null = null;
+      let hitVehicleRear = false;
+      let hitVehicleNormal: THREE.Vector3 | null = null;
+      let hitWreckNormal: THREE.Vector3 | null = null;
+      let hitHead = false;
+      let hitZoneMult = 1.0;
+      let hitPoint = worldHit ? worldHit.point : nextPos;
+
+      for (let wi = 0; wi < this.vehicleWrecks.length; wi++) {
+        const wHit = this.vehicleWrecks[wi].raycastHitbox(b.pos, segDir, bestDist);
+        if (wHit && wHit.distance < bestDist) {
+          bestDist = wHit.distance;
+          hitPoint = wHit.point;
+          hitWreckNormal = wHit.normal;
+        }
+      }
+      for (let vi = 0; vi < this.vehicles.length; vi++) {
+        const veh = this.vehicles[vi];
+        if (!veh.alive || veh === this.playerVehicle) continue;
+        const vHit = veh.raycastHitbox(b.pos, segDir, bestDist);
+        if (vHit && vHit.distance < bestDist) {
+          bestDist = vHit.distance;
+          hitVehicle = veh;
+          hitVehicleRear = vHit.rearHit;
+          hitVehicleNormal = vHit.normal;
+          hitWreckNormal = null;
+          hitPoint = vHit.point;
+        }
+      }
+
+      if (!this.net.isClient && (this.freeRoamBotsEnabled || this.settings.mode !== 'freeroam')) {
+        for (let i = 0; i < this.bots.length; i++) {
+          const bot = this.bots[i];
+          if (!bot.alive || bot.team === this.player.team || bot.vehicleId !== null) continue;
+          const res = raycastTuxHitbox(
+            b.pos,
+            segDir,
+            bot.pos,
+            bot.crouching,
+            bestDist,
+            bot.yaw,
+            bot.rig.bodyPivot.rotation.x
+          );
+          if (res && res.distance < bestDist) {
+            bestDist = res.distance;
+            hitBot = bot;
+            hitRemote = null;
+            hitVehicle = null;
+            hitWreckNormal = null;
+            hitHead = res.headshot;
+            hitZoneMult = res.damageMult;
+            hitPoint = res.point;
+          }
+        }
+      }
+
+      for (const remote of this.remoteSoldiers.values()) {
+        if (!remote.alive || remote.vehicleId || remote.team === this.player.team) continue;
+        const res = raycastTuxHitbox(
+          b.pos,
+          segDir,
+          remote.pos,
+          remote.crouching,
+          bestDist,
+          remote.rig.root.rotation.y,
+          remote.rig.bodyPivot.rotation.x
+        );
+        if (res && res.distance < bestDist) {
+          bestDist = res.distance;
+          hitRemote = remote;
+          hitBot = null;
+          hitVehicle = null;
+          hitWreckNormal = null;
+          hitHead = res.headshot;
+          hitZoneMult = res.damageMult;
+          hitPoint = res.point;
+        }
+      }
+
+      const impacted = Boolean(hitVehicle || hitBot || hitRemote || hitWreckNormal || worldHit);
+      if (impacted) {
+        const totalDist = b.traveledDist + bestDist;
+        const spec = b.spec;
+        let anyHit = false;
+        let anyHeadshot = false;
+        let anyKill = false;
+        let sentDamage: number | undefined;
+        let sentTargetId: string | undefined;
+        let sentBarrelTag: string | undefined;
+
+        if (hitVehicle) {
+          this.effects.spawnImpact(hitPoint, hitVehicleNormal ?? this.tmpVecD.set(0, 1, 0), 'metal');
+          if (hitVehicle.team !== this.player.team) {
+            const dmg = computeBallisticDamage(spec, totalDist, false, 1.0);
+            const isHeavyAp = spec.armorPen >= 0.8;
+            if (this.net.isClient) {
+              this.net.sendToHost({
+                type: 'vehicle_hit',
+                vehicleId: hitVehicle.id,
+                amount: dmg,
+                isSmallArms: !isHeavyAp,
+                isHeavyAp,
+                isExplosive: false,
+                rearHit: hitVehicleRear,
+                attackerId: this.net.localPeerId,
+                attackerName: this.player.name,
+                attackerTeam: this.player.team,
+                weaponName: spec.shortName,
+              });
+              anyHit = true;
+            } else {
+              const res = this.applyDamageToVehicle(
+                hitVehicle,
+                dmg,
+                !isHeavyAp,
+                isHeavyAp,
+                false,
+                hitVehicleRear,
+                hitPoint,
+                this.net.localPeerId,
+                this.player.name,
+                this.player.team,
+                spec.shortName
+              );
+              if (!res.ricochet) {
+                anyHit = true;
+                if (res.destroyed) anyKill = true;
+              }
+            }
+          }
+        } else if (hitBot) {
+          anyHit = true;
+          if (hitHead) anyHeadshot = true;
+          const dmg = computeBallisticDamage(spec, totalDist, hitHead, hitZoneMult);
+          this.effects.spawnTuxHitFeathers(hitPoint, hitHead);
+          const died = hitBot.takeDamage(dmg, spec.armorPen);
+          if (died) {
+            anyKill = true;
+            this.onLocalPlayerKillReward(hitBot.name, hitBot.team, spec.shortName, hitHead);
+          }
+        } else if (hitRemote) {
+          anyHit = true;
+          if (hitHead) anyHeadshot = true;
+          const dmg = computeBallisticDamage(spec, totalDist, hitHead, hitZoneMult);
+          this.effects.spawnTuxHitFeathers(hitPoint, hitHead);
+          sentDamage = dmg;
+          sentTargetId = hitRemote.id;
+
+          if (this.net.isHost) {
+            this.applyHostAuthoritativeHit(
+              this.net.localPeerId,
+              this.player.name,
+              this.player.team,
+              spec.shortName,
+              hitRemote.id,
+              dmg,
+              hitHead,
+              b.origin,
+              hitPoint,
+              spec.armorPen
+            );
+          } else if (hitRemote.hp - dmg <= 0) {
+            anyKill = true;
+          }
+        } else if (hitWreckNormal) {
+          this.effects.spawnImpact(hitPoint, hitWreckNormal, 'metal');
+        } else if (worldHit) {
+          this.effects.spawnImpact(worldHit.point, worldHit.normal, worldHit.surface);
+          if (worldHit.tag && worldHit.tag.startsWith('barrel:')) {
+            sentBarrelTag = worldHit.tag;
+            if (!this.net.isClient) {
+              this.detonateBarrelByTag(worldHit.tag, this.net.localPeerId, this.player.name, this.player.team);
+            }
+          }
+        }
+
+        if (this.net.isOnline) {
+          const pkt: NetPacket = {
+            type: 'shot',
+            shooterId: this.net.localPeerId,
+            shooterName: this.player.name,
+            team: this.player.team,
+            weaponId: spec.id,
+            mx: b.origin.x,
+            my: b.origin.y,
+            mz: b.origin.z,
+            ex: hitPoint.x,
+            ey: hitPoint.y,
+            ez: hitPoint.z,
+            hitTargetId: sentTargetId,
+            headshot: hitHead,
+            damage: sentDamage,
+            barrelTag: sentBarrelTag,
+          };
+          if (this.net.isClient) this.net.sendToHost(pkt);
+          else this.net.broadcast(pkt);
+        }
+
+        if (anyHit) {
+          this.sound.playHitmarker(anyHeadshot, anyKill);
+          this.callbacks.onHitmarker(anyHeadshot, anyKill);
+        }
+
+        this.scene.remove(b.mesh);
+        this.ballisticBullets.splice(bi, 1);
+        continue;
+      }
+
+      // Advance bullet along parabolic trajectory
+      b.pos.copy(nextPos);
+      b.traveledDist += segLen;
+
+      if (b.age >= b.maxAge || b.pos.y < -120) {
+        this.scene.remove(b.mesh);
+        this.ballisticBullets.splice(bi, 1);
+        continue;
+      }
+
+      // Blend out initial visual muzzle offset smoothly over the first 40ms
+      const offsetBlend = Math.max(0, 1 - b.age / 0.04);
+      b.mesh.position.copy(b.pos).addScaledVector(b.muzzleOffset, offsetBlend);
+      lookTarget.copy(b.mesh.position).add(b.vel);
+      b.mesh.lookAt(lookTarget);
+
+      // Scale luminous streak so it stays clearly readable even at 300-500m through the 4.5x scope
+      const distFromCam = b.mesh.position.distanceTo(this.camera.position);
+      const widthScale = 1 + Math.min(2.8, distFromCam * 0.0085);
+      const lengthScale = Math.min(5.2, Math.max(1.4, b.vel.length() * 0.011));
+      b.mesh.scale.set(widthScale, widthScale, lengthScale);
+
+      // Subtle supersonic air-wake vapor trail to trace parabolic drop visually
+      b.wakeAccum += dt;
+      if (b.wakeAccum >= 0.024 && b.traveledDist > 8) {
+        b.wakeAccum = 0;
+        this.effects.spawnBulletWake(b.mesh.position, b.spec.colorAccent);
       }
     }
   }
@@ -2405,6 +2949,13 @@ export class TuxGunEngine {
     const pelletCount = Math.max(1, spec.pellets);
     const muzzle = ev.bot.rig.getWorldMuzzlePos(this.tmpVecA).clone();
     const baseDir = ev.dir.clone();
+    const playerDmgMult = getBotPlayerDamageMult(this.settings.difficulty);
+
+    // Aggregate multi-pellet hits per victim so shotguns don't stack N× sounds/shake/min-clamps!
+    let totalPlayerRaw = 0;
+    let playerAnyHead = false;
+    const clientHits = pelletCount > 1 ? new Map<HostClientTrack, { raw: number; head: boolean }>() : null;
+    const botHits = pelletCount > 1 ? new Map<TuxBot, { raw: number; head: boolean }>() : null;
 
     for (let pelletIdx = 0; pelletIdx < pelletCount; pelletIdx++) {
       const shotDir = this.tmpPelletDir.copy(baseDir);
@@ -2416,9 +2967,10 @@ export class TuxGunEngine {
         shotDir.normalize();
       }
 
-      const worldHit = this.map.collision.raycast(ev.origin, shotDir, spec.range);
-      let maxDist = worldHit ? worldHit.distance : spec.range;
-      let endPt = worldHit ? worldHit.point : ev.origin.clone().addScaledVector(shotDir, spec.range);
+      const botRayRange = Number.isFinite(spec.range) ? spec.range : 1200;
+      const worldHit = this.map.collision.raycast(ev.origin, shotDir, botRayRange);
+      let maxDist = worldHit ? worldHit.distance : botRayRange;
+      let endPt = worldHit ? worldHit.point : ev.origin.clone().addScaledVector(shotDir, botRayRange);
 
       let hitPlayer = false;
       let hitBot: TuxBot | null = null;
@@ -2428,7 +2980,7 @@ export class TuxGunEngine {
       let hitHead = false;
       let hitZoneMult = 1.0;
 
-      // 0. Check enemy military vehicles & persistent scorched wreck cover
+      // 0. Check ALL alive vehicles (including friendly/neutral for occlusion!) & scorched wrecks
       for (let wi = 0; wi < this.vehicleWrecks.length; wi++) {
         const wHit = this.vehicleWrecks[wi].raycastHitbox(ev.origin, shotDir, maxDist);
         if (wHit && wHit.distance < maxDist) {
@@ -2438,7 +2990,7 @@ export class TuxGunEngine {
       }
       for (let vi = 0; vi < this.vehicles.length; vi++) {
         const veh = this.vehicles[vi];
-        if (!veh.alive || !veh.team || veh.team === ev.bot.team) continue;
+        if (!veh.alive) continue;
         const vh = veh.raycastHitbox(ev.origin, shotDir, maxDist);
         if (vh && vh.distance < maxDist) {
           maxDist = vh.distance;
@@ -2454,7 +3006,7 @@ export class TuxGunEngine {
           ev.origin,
           shotDir,
           this.player.pos,
-          this.player.crouching,
+          this.player.crouching || this.player.sliding,
           maxDist,
           this.player.yaw + Math.PI
         );
@@ -2466,7 +3018,6 @@ export class TuxGunEngine {
           hitHead = pRes.headshot;
           hitZoneMult = pRes.damageMult;
         } else if (pelletIdx === 0) {
-          // Supersonic bullet near-miss crack when an enemy round zips close past the player's head!
           const pEye = this.player.getEyePosition(this.tmpVecA);
           const toEyeX = pEye.x - ev.origin.x;
           const toEyeY = pEye.y - ev.origin.y;
@@ -2486,7 +3037,7 @@ export class TuxGunEngine {
 
       // 2. Check remote human clients on Host
       for (const c of this.hostClients.values()) {
-        if (!c.alive || c.team === ev.bot.team) continue;
+        if (!c.alive || this.remoteSoldiers.get(c.id)?.vehicleId || c.team === ev.bot.team) continue;
         const rPos = this.tmpVecC.set(c.x, c.y, c.z);
         const cRes = raycastTuxHitbox(ev.origin, shotDir, rPos, c.crouching, maxDist, c.yaw);
         if (cRes && cRes.distance < maxDist) {
@@ -2504,7 +3055,15 @@ export class TuxGunEngine {
       for (let i = 0; i < this.bots.length; i++) {
         const other = this.bots[i];
         if (!other.alive || other.team === ev.bot.team || other.vehicleId !== null) continue;
-        const bRes = raycastTuxHitbox(ev.origin, shotDir, other.pos, other.crouching, maxDist, other.yaw);
+        const bRes = raycastTuxHitbox(
+          ev.origin,
+          shotDir,
+          other.pos,
+          other.crouching,
+          maxDist,
+          other.yaw,
+          other.rig.bodyPivot.rotation.x
+        );
         if (bRes && bRes.distance < maxDist) {
           maxDist = bRes.distance;
           endPt = bRes.point;
@@ -2538,42 +3097,101 @@ export class TuxGunEngine {
       }
 
       if (hitVehicle) {
-        const raw = computeBallisticDamage(spec, maxDist, false, 1.0);
-        const isHeavyAp = spec.armorPen >= 0.8;
-        this.applyDamageToVehicle(
-          hitVehicle,
-          raw,
-          !isHeavyAp,
-          isHeavyAp,
-          false,
-          hitVehicleRear,
-          endPt,
-          ev.bot.id,
-          ev.bot.name,
-          ev.bot.team,
-          spec.shortName
-        );
+        if (hitVehicle.team && hitVehicle.team !== ev.bot.team) {
+          const raw = computeBallisticDamage(spec, maxDist, false, 1.0);
+          const isHeavyAp = spec.armorPen >= 0.8;
+          this.applyDamageToVehicle(
+            hitVehicle,
+            raw,
+            !isHeavyAp,
+            isHeavyAp,
+            false,
+            hitVehicleRear,
+            endPt,
+            ev.bot.id,
+            ev.bot.name,
+            ev.bot.team,
+            spec.shortName
+          );
+        }
       } else if (hitPlayer) {
         const raw = computeBallisticDamage(spec, maxDist, hitHead, hitZoneMult);
-        const fairDmg = Math.max(pelletCount > 1 ? 3 : 6, Math.round(raw * 0.62));
-        this.applyDamageToPlayer(
-          fairDmg,
-          ev.bot.pos,
-          ev.bot.name,
-          spec.shortName,
-          ev.bot,
-          ev.bot.id,
-          ev.bot.team,
-          hitHead,
-          spec.armorPen,
-          'ballistic'
-        );
+        totalPlayerRaw += raw;
+        if (hitHead) playerAnyHead = true;
       } else if (hitClient) {
         const raw = computeBallisticDamage(spec, maxDist, hitHead, hitZoneMult);
-        const fairDmg = Math.max(pelletCount > 1 ? 3 : 6, Math.round(raw * 0.62));
-        this.net.sendToPeer(hitClient.id, {
+        if (clientHits) {
+          const prev = clientHits.get(hitClient);
+          if (prev) {
+            prev.raw += raw;
+            if (hitHead) prev.head = true;
+          } else {
+            clientHits.set(hitClient, { raw, head: hitHead });
+          }
+        } else {
+          const fairDmg = Math.max(4, Math.round(raw * playerDmgMult));
+          this.net.sendToPeer(hitClient.id, {
+            type: 'damage',
+            targetId: hitClient.id,
+            amount: fairDmg,
+            armorPen: spec.armorPen,
+            fromX: ev.bot.pos.x,
+            fromZ: ev.bot.pos.z,
+            attackerId: ev.bot.id,
+            attackerName: ev.bot.name,
+            attackerTeam: ev.bot.team,
+            weaponName: spec.shortName,
+            headshot: hitHead,
+          });
+        }
+      } else if (hitBot) {
+        const dmg = computeBallisticDamage(spec, maxDist, hitHead, hitZoneMult);
+        if (distToPlayer < 75 && pelletIdx < 2) this.effects.spawnTuxHitFeathers(endPt, hitHead);
+        if (botHits) {
+          const prev = botHits.get(hitBot);
+          if (prev) {
+            prev.raw += dmg;
+            if (hitHead) prev.head = true;
+          } else {
+            botHits.set(hitBot, { raw: dmg, head: hitHead });
+          }
+        } else {
+          const died = hitBot.takeDamage(dmg, spec.armorPen);
+          if (died) {
+            this.awardAuthoritativeKill(ev.bot.id, ev.bot.name, ev.bot.team, hitBot.name, hitBot.team, spec.shortName, hitHead);
+          }
+        }
+      } else if (worldHit) {
+        if (distToPlayer < 65 && pelletIdx < 2) {
+          this.effects.spawnImpact(worldHit.point, worldHit.normal, worldHit.surface);
+        }
+        if (worldHit.tag && worldHit.tag.startsWith('barrel:')) {
+          this.detonateBarrelByTag(worldHit.tag, ev.bot.id, ev.bot.name, ev.bot.team);
+        }
+      }
+    }
+
+    if (totalPlayerRaw > 0) {
+      const fairDmg = Math.max(4, Math.round(totalPlayerRaw * playerDmgMult));
+      this.applyDamageToPlayer(
+        fairDmg,
+        ev.bot.pos,
+        ev.bot.name,
+        spec.shortName,
+        ev.bot,
+        ev.bot.id,
+        ev.bot.team,
+        playerAnyHead,
+        spec.armorPen,
+        'ballistic'
+      );
+    }
+    if (clientHits) {
+      for (const [c, agg] of clientHits.entries()) {
+        const fairDmg = Math.max(4, Math.round(agg.raw * playerDmgMult));
+        this.net.sendToPeer(c.id, {
           type: 'damage',
-          targetId: hitClient.id,
+          targetId: c.id,
           amount: fairDmg,
           armorPen: spec.armorPen,
           fromX: ev.bot.pos.x,
@@ -2582,21 +3200,15 @@ export class TuxGunEngine {
           attackerName: ev.bot.name,
           attackerTeam: ev.bot.team,
           weaponName: spec.shortName,
-          headshot: hitHead,
+          headshot: agg.head,
         });
-      } else if (hitBot) {
-        const dmg = computeBallisticDamage(spec, maxDist, hitHead, hitZoneMult);
-        if (distToPlayer < 75 && pelletIdx < 2) this.effects.spawnTuxHitFeathers(endPt, hitHead);
-        const died = hitBot.takeDamage(dmg);
+      }
+    }
+    if (botHits) {
+      for (const [b, agg] of botHits.entries()) {
+        const died = b.takeDamage(agg.raw, spec.armorPen);
         if (died) {
-          this.awardAuthoritativeKill(ev.bot.id, ev.bot.name, ev.bot.team, hitBot.name, hitBot.team, spec.shortName, hitHead);
-        }
-      } else if (worldHit) {
-        if (distToPlayer < 65 && pelletIdx < 2) {
-          this.effects.spawnImpact(worldHit.point, worldHit.normal, worldHit.surface);
-        }
-        if (worldHit.tag && worldHit.tag.startsWith('barrel:')) {
-          this.detonateBarrelByTag(worldHit.tag, ev.bot.id, ev.bot.name, ev.bot.team);
+          this.awardAuthoritativeKill(ev.bot.id, ev.bot.name, ev.bot.team, b.name, b.team, spec.shortName, agg.head);
         }
       }
     }
@@ -2650,13 +3262,20 @@ export class TuxGunEngine {
     const died = this.player.takeDamage(finalDmg, this.elapsed, armorPen);
     if (died) {
       if (this.playerVehicle) {
+        const diedVehId = this.playerVehicle.id;
         this.playerVehicle.disembark();
         this.playerVehicle = null;
+        if (this.net.isClient) {
+          this.net.sendToHost({ type: 'vehicle_exit', vehicleId: diedVehId, driverId: this.net.localPeerId });
+        } else if (this.net.isHost) {
+          this.net.broadcast({ type: 'vehicle_exit', vehicleId: diedVehId, driverId: this.net.localPeerId });
+        }
       }
       this.clearHeldInputs();
       this.respawnCountdown = this.settings.mode === 'freeroam' ? 1.5 : 3.5;
       this.lastKillerText = `${attackerName} • ${weaponName}`;
       const killerTeam: Team = attackerTeam ?? (this.player.team === 'blue' ? 'red' : 'blue');
+      const isSelfOrTeamKill = killerTeam === this.player.team || attackerId === this.net.localPeerId;
 
       if (this.net.isClient) {
         this.net.sendToHost({
@@ -2669,15 +3288,17 @@ export class TuxGunEngine {
           headshot,
         });
       } else {
-        const botKiller = attackerBot ?? this.bots.find((b) => b.id === attackerId);
-        if (botKiller) {
-          botKiller.kills++;
-          botKiller.score += 100;
-        } else {
-          const clientKiller = this.hostClients.get(attackerId);
-          if (clientKiller) {
-            clientKiller.kills++;
-            clientKiller.score += headshot ? 150 : 100;
+        if (!isSelfOrTeamKill) {
+          const botKiller = attackerBot ?? this.bots.find((b) => b.id === attackerId);
+          if (botKiller) {
+            botKiller.kills++;
+            botKiller.score += 100;
+          } else {
+            const clientKiller = this.hostClients.get(attackerId);
+            if (clientKiller) {
+              clientKiller.kills++;
+              clientKiller.score += headshot ? 150 : 100;
+            }
           }
         }
         this.pushKillFeed(attackerName, killerTeam, this.player.name, this.player.team, weaponName, headshot);
@@ -2692,7 +3313,11 @@ export class TuxGunEngine {
             headshot,
           });
         }
-        this.applyKillScore(killerTeam);
+        if (!isSelfOrTeamKill) {
+          this.applyKillScore(killerTeam);
+        } else if (this.settings.mode === 'conquest') {
+          this.applyKillScore(this.player.team === 'blue' ? 'red' : 'blue');
+        }
       }
       this.releasePointerLock();
     }
@@ -2716,7 +3341,8 @@ export class TuxGunEngine {
     // On clients, Host is authoritative for explosion damage; clients only render VFX & audio!
     if (this.net.isClient) {
       const distPlayer = g.pos.distanceTo(this.player.pos);
-      this.sound.playExplosion(distPlayer);
+      const pan = computeStereoPan(g.pos, this.player.pos, this.player.yaw);
+      this.sound.playExplosion(distPlayer, pan);
       if (distPlayer < 26) {
         this.hitstopShake = Math.min(0.28, this.hitstopShake + (1 - distPlayer / 26) * 0.24);
       }
@@ -2760,13 +3386,24 @@ export class TuxGunEngine {
     let hitVehicleRear = false;
     let hitVehiclePart: 'hull' | 'turret' = 'hull';
     let hitVehicleNormal: THREE.Vector3 | null = null;
+    let hitWreckNormal: THREE.Vector3 | null = null;
     let bestDist = segLen + 0.35;
     let hitPoint = nextPos;
     let hitHeadshot = false;
 
     const allowAnyTeamVehicle = g.kind === 'c4_flight' || g.kind === 'frag' || g.kind === 'knife';
 
-    // 0. Direct hit check against live vehicles (Sticky C4, Frag bounce, Knife sparks, UBGL, RPG, ATGM, Tank/IFV shells!)
+    // 0a. Solid burned-out vehicle wrecks block rockets, shells, grenades, C4 & knives!
+    for (let wi = 0; wi < this.vehicleWrecks.length; wi++) {
+      const wHit = this.vehicleWrecks[wi].raycastHitbox(g.pos, dir, bestDist);
+      if (wHit && wHit.distance < bestDist) {
+        bestDist = wHit.distance;
+        hitPoint = wHit.point;
+        hitWreckNormal = wHit.normal;
+      }
+    }
+
+    // 0b. Direct hit check against live vehicles (Sticky C4, Frag bounce, Knife sparks, UBGL, RPG, ATGM, Tank/IFV shells!)
     for (let vi = 0; vi < this.vehicles.length; vi++) {
       const veh = this.vehicles[vi];
       if (!veh.alive) continue;
@@ -2779,6 +3416,7 @@ export class TuxGunEngine {
         hitVehicleRear = vHit.rearHit;
         hitVehiclePart = vHit.part;
         hitVehicleNormal = vHit.normal;
+        hitWreckNormal = null;
         hitPoint = vHit.point;
       }
     }
@@ -2822,7 +3460,7 @@ export class TuxGunEngine {
         }
       }
       for (const remote of this.remoteSoldiers.values()) {
-        if (!remote.alive || remote.team === g.team) continue;
+        if (!remote.alive || remote.vehicleId || remote.team === g.team) continue;
         const res = raycastTuxHitbox(g.pos, dir, remote.pos, remote.crouching, bestDist, remote.rig.root.rotation.y);
         if (res && res.distance < bestDist) {
           bestDist = res.distance;
@@ -2836,7 +3474,39 @@ export class TuxGunEngine {
       }
     }
 
-    if (!hitPlayer && !hitBot && !hitRemote && !hitVehicle) return false;
+    if (!hitPlayer && !hitBot && !hitRemote && !hitVehicle && !hitWreckNormal) return false;
+
+    // Burned-out vehicle wreck collision (C4 stick, knife stick, frag bounce, ordnance detonate)
+    if (hitWreckNormal && !hitVehicle && !hitPlayer && !hitBot && !hitRemote) {
+      if (g.kind === 'c4_flight') {
+        const stickPos = hitPoint.clone().addScaledVector(hitWreckNormal, 0.025);
+        this.effects.deployGadget('c4', stickPos, g.ownerId, g.ownerName, g.team, hitWreckNormal);
+        this.sound.playC4Stick(stickPos.distanceTo(this.player.pos), computeStereoPan(stickPos, this.player.pos, this.player.yaw));
+        return true;
+      }
+      if (g.kind === 'knife') {
+        this.effects.spawnImpact(hitPoint, hitWreckNormal, 'metal');
+        this.effects.spawnStuckKnife(hitPoint, dir);
+        this.sound.playKnifeImpact('metal', hitPoint.distanceTo(this.player.pos), computeStereoPan(hitPoint, this.player.pos, this.player.yaw));
+        return true;
+      }
+      if (g.kind === 'frag') {
+        g.pos.copy(hitPoint).addScaledVector(hitWreckNormal, 0.16);
+        const vn = g.vel.dot(hitWreckNormal);
+        if (vn < 0) {
+          g.vel.addScaledVector(hitWreckNormal, -1.55 * vn);
+          g.vel.multiplyScalar(0.58);
+        }
+        this.effects.spawnImpact(hitPoint, hitWreckNormal, 'metal');
+        return false;
+      }
+      g.pos.copy(hitPoint);
+      this.effects.spawnImpact(hitPoint, hitWreckNormal, 'metal');
+      const blastScale = g.kind === 'tank_shell' ? 1.6 : g.kind === 'ifv_shell' ? 0.65 : g.kind === 'rpg' || g.kind === 'atgm' ? 1.35 : 1.0;
+      this.effects.spawnExplosion(hitPoint, blastScale);
+      this.handleGrenadeDetonate(g);
+      return true;
+    }
 
     // Sticky C4 attaches directly to the vehicle's hull or rotating turret and rides along with it!
     if (hitVehicle && g.kind === 'c4_flight') {
@@ -2973,7 +3643,7 @@ export class TuxGunEngine {
       let killed = false;
       const victimName = hitBot ? hitBot.name : hitRemote!.name;
       if (hitBot) {
-        killed = hitBot.takeDamage(dmg);
+        killed = hitBot.takeDamage(dmg, 0.75);
         if (killed) {
           if (g.ownerId === this.net.localPeerId) {
             this.onLocalPlayerKillReward(hitBot.name, hitBot.team, wepLabel, hitHeadshot);
@@ -3058,7 +3728,7 @@ export class TuxGunEngine {
           }
         }
       }
-      this.applyExplosionDamage(blast.pos, 12.5, 260, ownerId, ownerName, team, t('wepC4'), false, skipVehId);
+      this.applyExplosionDamage(blast.pos, 12.5, 260, ownerId, ownerName, team, t('wepC4'), false, skipVehId, true);
     }
   }
 
@@ -3071,9 +3741,9 @@ export class TuxGunEngine {
     team: Team,
     weaponLabel: string,
     hitsAllTeams = false,
-    skipVehicleId?: string
+    skipVehicleId?: string,
+    isC4Blast = false
   ): void {
-    const isC4Blast = weaponLabel === t('wepC4');
     const distPlayer = center.distanceTo(this.player.pos);
     const pan = computeStereoPan(center, this.player.pos, this.player.yaw);
     this.sound.playExplosion(distPlayer, pan);
@@ -3088,7 +3758,19 @@ export class TuxGunEngine {
     const hasBlastCover = (tx: number, ty: number, tz: number, dist: number): boolean => {
       if (dist < 1.6) return false;
       this.tmpVecB.set(tx, ty + 0.95, tz);
-      return !this.map.collision.hasLineOfSight(blastOrigin, this.tmpVecB);
+      if (!this.map.collision.hasLineOfSight(blastOrigin, this.tmpVecB)) return true;
+      if (this.vehicleWrecks.length > 0) {
+        const segDir = this.tmpVecC.subVectors(this.tmpVecB, blastOrigin);
+        const segLen = segDir.length();
+        if (segLen > 0.5) {
+          segDir.divideScalar(segLen);
+          for (let wi = 0; wi < this.vehicleWrecks.length; wi++) {
+            const wh = this.vehicleWrecks[wi].raycastHitbox(blastOrigin, segDir, segLen - 0.3);
+            if (wh) return true;
+          }
+        }
+      }
+      return false;
     };
 
     if (this.player.alive && !this.playerVehicle && distPlayer < radius) {
@@ -3107,7 +3789,7 @@ export class TuxGunEngine {
     // Damage remote clients on Host
     if (this.net.isHost) {
       for (const c of this.hostClients.values()) {
-        if (!c.alive) continue;
+        if (!c.alive || this.remoteSoldiers.get(c.id)?.vehicleId) continue;
         if (c.team === team && !hitsAllTeams && c.id !== ownerId) continue;
         const d = Math.hypot(center.x - c.x, center.y - c.y, center.z - c.z);
         if (d < radius && !hasBlastCover(c.x, c.y, c.z, d)) {
@@ -3133,8 +3815,8 @@ export class TuxGunEngine {
     // Damage AI bots
     let localHitAny = false;
     let localKilledAny = false;
-    for (let i = 0; i < this.bots.length; i++) {
-      const bot = this.bots[i];
+    for (let i = 0; i < this.activeBots.length; i++) {
+      const bot = this.activeBots[i];
       if (!bot.alive || bot.vehicleId !== null) continue;
       if (bot.team === team && !hitsAllTeams) continue;
       const d = center.distanceTo(bot.pos);
@@ -3202,8 +3884,8 @@ export class TuxGunEngine {
     if (!this.player.alive || this.player.classId !== 'medic') return null;
     let best: TuxBot | null = null;
     let bestDist = 6.2;
-    for (let i = 0; i < this.bots.length; i++) {
-      const b = this.bots[i];
+    for (let i = 0; i < this.activeBots.length; i++) {
+      const b = this.activeBots[i];
       if (b.alive || b.corpseTimer <= 0 || b.team !== this.player.team) continue;
       const d = b.pos.distanceTo(this.player.pos);
       if (d < bestDist) {
@@ -3292,7 +3974,7 @@ export class TuxGunEngine {
       }
     }
     for (const remote of this.remoteSoldiers.values()) {
-      if (!remote.alive || remote.team === this.player.team) continue;
+      if (!remote.alive || remote.vehicleId || remote.team === this.player.team) continue;
       const res = raycastTuxHitbox(eye, dir, remote.pos, remote.crouching, bestDist, remote.rig.root.rotation.y);
       if (res && res.distance < bestDist) {
         bestDist = res.distance;
@@ -3327,7 +4009,7 @@ export class TuxGunEngine {
       // Tactical knockback shove on heavy melee impacts
       hitBot.vel.x += dir.x * (allowBackstab ? 4.0 : 8.5);
       hitBot.vel.z += dir.z * (allowBackstab ? 4.0 : 8.5);
-      killed = hitBot.takeDamage(finalDmg);
+      killed = hitBot.takeDamage(finalDmg, 0.9);
       if (killed) {
         this.onLocalPlayerKillReward(hitBot.name, hitBot.team, weaponLabel, backstab);
         if (onKillPopup) onKillPopup(hitBot.name, backstab);
@@ -3512,8 +4194,8 @@ export class TuxGunEngine {
       const eye = this.player.getEyePosition(this.tmpVecA);
       const dir = this.camera.getWorldDirection(this.tmpVecB);
       let lungeTarget = false;
-      for (let i = 0; i < this.bots.length; i++) {
-        const b = this.bots[i];
+      for (let i = 0; i < this.activeBots.length; i++) {
+        const b = this.activeBots[i];
         if (!b.alive || b.team === this.player.team) continue;
         const d = b.pos.distanceTo(this.player.pos);
         if (d < 3.6 && d > 1.2) {
@@ -3540,7 +4222,7 @@ export class TuxGunEngine {
       const dir = this.camera.getWorldDirection(this.tmpVecB);
       let bestAlly: TuxBot | null = null;
       let bestAngle = 0.14;
-      for (const b of this.bots) {
+      for (const b of this.activeBots) {
         if (!b.alive || b.team !== this.player.team || b.hp >= b.maxHp) continue;
         const toB = this.tmpVecC.set(b.pos.x, b.pos.y + 1.0, b.pos.z).sub(eye);
         const dist = toB.length();
@@ -3579,6 +4261,15 @@ export class TuxGunEngine {
       const blasts = this.effects.detonateOwnerC4Detailed(this.net.localPeerId);
       if (!this.net.isClient) {
         this.applyC4Blasts(blasts, this.net.localPeerId, this.player.name, this.player.team);
+      } else {
+        // Play immediate local explosion feedback on client (Host relays damage authoritatively)
+        for (const blast of blasts) {
+          const distP = blast.pos.distanceTo(this.player.pos);
+          this.sound.playExplosion(distP, computeStereoPan(blast.pos, this.player.pos, this.player.yaw));
+          if (distP < 36) {
+            this.hitstopShake = Math.min(0.36, this.hitstopShake + (1 - distP / 36) * 0.34);
+          }
+        }
       }
       this.callbacks.onScorePopup(t('popupC4Detonated', { count: blasts.length }), true);
       if (this.net.isOnline) {
@@ -3746,8 +4437,8 @@ export class TuxGunEngine {
           }
         }
         if (!triggered) {
-          for (let b = 0; b < this.bots.length; b++) {
-            const bot = this.bots[b];
+          for (let b = 0; b < this.activeBots.length; b++) {
+            const bot = this.activeBots[b];
             if (bot.alive && bot.team !== d.team && bot.pos.distanceTo(d.pos) < 3.6) {
               triggered = true;
               break;
@@ -3809,8 +4500,8 @@ export class TuxGunEngine {
         }
         // Heal friendly bots within 5.5m
         let healedAlly = false;
-        for (let b = 0; b < this.bots.length; b++) {
-          const bot = this.bots[b];
+        for (let b = 0; b < this.activeBots.length; b++) {
+          const bot = this.activeBots[b];
           if (bot.alive && bot.team === d.team && bot.hp < bot.maxHp && bot.pos.distanceTo(d.pos) < 5.5) {
             bot.hp = Math.min(bot.maxHp, bot.hp + 8);
             healedAlly = true;
@@ -3829,8 +4520,8 @@ export class TuxGunEngine {
           }
         }
         let suppliedAlly = false;
-        for (let b = 0; b < this.bots.length; b++) {
-          const bot = this.bots[b];
+        for (let b = 0; b < this.activeBots.length; b++) {
+          const bot = this.activeBots[b];
           if (bot.alive && bot.team === d.team && bot.pos.distanceTo(d.pos) < 5.5) {
             suppliedAlly = true;
             break;
@@ -3843,8 +4534,8 @@ export class TuxGunEngine {
       } else if (d.kind === 'sensor' && d.tickAccum >= 0.8) {
         d.tickAccum = 0;
         let newlySpotted = 0;
-        for (let b = 0; b < this.bots.length; b++) {
-          const bot = this.bots[b];
+        for (let b = 0; b < this.activeBots.length; b++) {
+          const bot = this.activeBots[b];
           if (bot.alive && bot.team !== d.team && bot.pos.distanceTo(d.pos) < 26) {
             if (bot.spottedTimer <= 0.2) newlySpotted++;
             bot.spottedTimer = Math.max(bot.spottedTimer, 4.0);
@@ -3854,6 +4545,13 @@ export class TuxGunEngine {
           if (r.alive && r.team !== d.team && r.pos.distanceTo(d.pos) < 26) {
             if (r.spottedTimer <= 0.2) newlySpotted++;
             r.spottedTimer = Math.max(r.spottedTimer, 4.0);
+          }
+        }
+        for (let vi = 0; vi < this.vehicles.length; vi++) {
+          const v = this.vehicles[vi];
+          if (v.alive && v.team && v.team !== d.team && v.pos.distanceTo(d.pos) < 30) {
+            if (v.spottedTimer <= 0.2) newlySpotted++;
+            v.spottedTimer = Math.max(v.spottedTimer, 5.0);
           }
         }
         if (newlySpotted > 0 && d.ownerId === this.net.localPeerId) {
@@ -3928,15 +4626,19 @@ export class TuxGunEngine {
 
   private spotEnemyUnderCrosshair(): void {
     if (!this.player.alive) return;
-    const eye = this.player.getEyePosition(this.tmpVecA);
+    // Use active camera position when inside a vehicle (otherwise player eye position)
+    const eye = this.playerVehicle
+      ? this.tmpVecA.copy(this.camera.position)
+      : this.player.getEyePosition(this.tmpVecA);
     const dir = this.camera.getWorldDirection(this.tmpVecB);
     let bestName: string | null = null;
     let bestAngle = 0.085;
     let bestBot: TuxBot | null = null;
     let bestRemote: RemoteSoldier | null = null;
+    let bestVehicle: MilitaryVehicle | null = null;
 
-    for (const b of this.bots) {
-      if (!b.alive || b.team === this.player.team) continue;
+    for (const b of this.activeBots) {
+      if (!b.alive || b.vehicleId !== null || b.team === this.player.team) continue;
       const toBot = this.tmpVecC.set(b.pos.x, b.pos.y + 1.1, b.pos.z).sub(eye);
       const dist = toBot.length();
       if (dist > 140) continue;
@@ -3946,12 +4648,13 @@ export class TuxGunEngine {
         bestAngle = angle;
         bestBot = b;
         bestRemote = null;
+        bestVehicle = null;
         bestName = b.name;
       }
     }
 
     for (const r of this.remoteSoldiers.values()) {
-      if (!r.alive || r.team === this.player.team) continue;
+      if (!r.alive || r.vehicleId || r.team === this.player.team) continue;
       const toR = this.tmpVecC.set(r.pos.x, r.pos.y + 1.1, r.pos.z).sub(eye);
       const dist = toR.length();
       if (dist > 140) continue;
@@ -3961,13 +4664,33 @@ export class TuxGunEngine {
         bestAngle = angle;
         bestRemote = r;
         bestBot = null;
+        bestVehicle = null;
         bestName = r.name;
       }
     }
 
-    if (bestBot) bestBot.spottedTimer = 9.0;
-    if (bestRemote) bestRemote.spottedTimer = 9.0;
-    if (bestName) {
+    const vehicles = this.vehicles ?? [];
+    for (let vi = 0; vi < vehicles.length; vi++) {
+      const v = vehicles[vi];
+      if (!v.alive || !v.team || v.team === this.player.team || v === this.playerVehicle) continue;
+      const vTarget = new THREE.Vector3(v.pos.x, v.pos.y + v.spec.height * 0.55, v.pos.z);
+      const toV = this.tmpVecC.subVectors(vTarget, eye);
+      const dist = toV.length();
+      if (dist > 220) continue;
+      toV.divideScalar(dist);
+      const angle = Math.acos(Math.max(-1, Math.min(1, dir.dot(toV))));
+      if (angle < bestAngle * 1.35 && this.map.collision.hasLineOfSight(eye, vTarget)) {
+        bestAngle = angle;
+        bestVehicle = v;
+        bestBot = null;
+        bestRemote = null;
+        bestName = getVehicleText(v.type).shortName;
+      }
+    }
+
+    const spotted = bestVehicle ?? bestBot ?? bestRemote;
+    if (bestName && spotted && spotted.spottedTimer <= 0) {
+      spotted.spottedTimer = 9;
       this.player.score += 25;
       this.sound.playSpotPing();
       this.callbacks.onScorePopup(t('popupSpotEnemy', { name: bestName }), false);
@@ -3987,10 +4710,25 @@ export class TuxGunEngine {
         else this.net.broadcast(pkt);
       }
     } else if (type === 'airstrike' && this.player.airstrikeReady) {
-      const eye = this.player.getEyePosition(this.tmpVecA);
+      const eye = this.tmpVecA.copy(this.camera.position);
       const dir = this.camera.getWorldDirection(this.tmpVecB);
-      const hit = this.map.collision.raycast(eye, dir, 175);
-      if (!hit) {
+      let targetPoint: THREE.Vector3 | null = null;
+      let bestDist = 195;
+      const hit = this.map.collision.raycast(eye, dir, bestDist);
+      if (hit) {
+        bestDist = hit.distance;
+        targetPoint = hit.point;
+      }
+      for (let vi = 0; vi < this.vehicles.length; vi++) {
+        const v = this.vehicles[vi];
+        if (!v.alive || v === this.playerVehicle) continue;
+        const vh = v.raycastHitbox(eye, dir, bestDist);
+        if (vh && vh.distance < bestDist) {
+          bestDist = vh.distance;
+          targetPoint = vh.point;
+        }
+      }
+      if (!targetPoint) {
         this.callbacks.onBannerToast(t('toastAirstrikeAim'), 'red');
         return;
       }
@@ -4000,7 +4738,7 @@ export class TuxGunEngine {
       for (let i = 0; i < 5; i++) {
         const offsetX = (Math.random() - 0.5) * 14;
         const offsetZ = (Math.random() - 0.5) * 14;
-        const spawn = new THREE.Vector3(hit.point.x + offsetX, hit.point.y + 52 + i * 11, hit.point.z + offsetZ);
+        const spawn = new THREE.Vector3(targetPoint.x + offsetX, targetPoint.y + 52 + i * 11, targetPoint.z + offsetZ);
         const vel = new THREE.Vector3(0, -34, 0);
         this.effects.throwGrenade(spawn, vel, this.net.localPeerId, this.player.name, this.player.team, 4.5, true);
         if (this.net.isOnline) {
@@ -4067,23 +4805,18 @@ export class TuxGunEngine {
   // =========================================================================
   private loop = (now: number): void => {
     this.rafId = requestAnimationFrame(this.loop);
-    const dt = Math.min(0.05, Math.max(0.001, (now - this.lastTime) / 1000));
+    const seconds = (now - this.lastTime) / 1000;
+    const dt = Math.min(0.05, Math.max(0.001, seconds));
     this.lastTime = now;
     this.elapsed += dt;
-
-    this.fpsAccum += dt;
-    this.fpsFrames++;
-    if (this.fpsAccum >= 0.45) {
-      this.currentFps = Math.round(this.fpsFrames / this.fpsAccum);
-      this.fpsAccum = 0;
-      this.fpsFrames = 0;
-    }
+    this.timing.record(seconds);
 
     const tFrameStart = performance.now();
     this.assets.windUniforms.uWindTime.value = this.elapsed;
     this.map.update(dt, this.elapsed);
 
     if (this.state === 'menu') {
+      this.sound.updateVehicleEngine(false, false, 0);
       this.viewModel.root.visible = false;
       this.menuOrbitAngle += dt * 0.12;
       const r = this.map.atmosphere.menuOrbitRadius;
@@ -4094,25 +4827,15 @@ export class TuxGunEngine {
         Math.sin(this.menuOrbitAngle) * r
       );
       this.camera.lookAt(0, 4, 0);
-      this.updateSunShadowFrustum();
-      const tRenderStart = performance.now();
-      this.postProcess.render();
-      const tRenderEnd = performance.now();
-      this.lastSceneCalls = this.postProcess.lastSceneCalls;
-      this.lastSceneTriangles = this.postProcess.lastSceneTriangles;
-      this.lastUpdateMs = tRenderStart - tFrameStart;
-      this.lastRenderMs = tRenderEnd - tRenderStart;
-      this.avgUpdateMs = this.avgUpdateMs * 0.9 + this.lastUpdateMs * 0.1;
-      this.avgRenderMs = this.avgRenderMs * 0.9 + this.lastRenderMs * 0.1;
-      return;
-    }
-
-    // In online multiplayer, keep simulation ticking even while paused in Esc menu so friends don't freeze!
-    if (this.state === 'playing' || (this.state === 'paused' && this.net.isOnline)) {
+    } else if (this.state === 'playing' || (this.state === 'paused' && this.net.isOnline)) {
+      // Online hosts keep the simulation running in the pause menu.
       this.stepGameplay(dt);
+    } else {
+      this.sound.updateVehicleEngine(false, false, 0);
     }
 
     this.updateSunShadowFrustum();
+    this.map.prepareView(this.camera, this.settings.quality);
     const tRenderStart = performance.now();
     this.postProcess.render();
     const tRenderEnd = performance.now();
@@ -4123,9 +4846,10 @@ export class TuxGunEngine {
     this.avgUpdateMs = this.avgUpdateMs * 0.9 + this.lastUpdateMs * 0.1;
     this.avgRenderMs = this.avgRenderMs * 0.9 + this.lastRenderMs * 0.1;
 
+    if (this.state === 'menu') return;
     this.hudEmitAccum += dt;
     if (this.hudEmitAccum >= 0.042 && (this.state === 'playing' || this.state === 'paused')) {
-      this.hudEmitAccum = 0;
+      this.hudEmitAccum %= 0.042;
       this.emitHudSnapshot();
     }
   };
@@ -4133,15 +4857,40 @@ export class TuxGunEngine {
   private stepGameplay(dt: number): void {
     this.localFireVisualTimer = Math.max(0, this.localFireVisualTimer - dt);
 
-    // 1. Barrel respawn timers (Host / Solo)
+    // 1. Barrel respawn timers (Host / Solo — defer while any actor or vehicle occupies the spot!)
     if (!this.net.isClient) {
       for (const b of this.map.barrels) {
         if (!b.alive) {
           b.respawnTimer -= dt;
           if (b.respawnTimer <= 0) {
-            b.alive = true;
-            b.mesh.visible = true;
-            b.collider.enabled = true;
+            let blocked =
+              this.player.alive &&
+              Math.hypot(this.player.pos.x - b.position.x, this.player.pos.z - b.position.z) < 1.65;
+            if (!blocked) {
+              for (let bi = 0; bi < this.activeBots.length; bi++) {
+                const bot = this.activeBots[bi];
+                if (bot.alive && Math.hypot(bot.pos.x - b.position.x, bot.pos.z - b.position.z) < 1.65) {
+                  blocked = true;
+                  break;
+                }
+              }
+            }
+            if (!blocked) {
+              for (let vi = 0; vi < this.vehicles.length; vi++) {
+                const v = this.vehicles[vi];
+                if (v.alive && Math.hypot(v.pos.x - b.position.x, v.pos.z - b.position.z) < v.spec.radius + 1.1) {
+                  blocked = true;
+                  break;
+                }
+              }
+            }
+            if (blocked) {
+              b.respawnTimer = 1.5;
+            } else {
+              b.alive = true;
+              b.mesh.visible = true;
+              b.collider.enabled = true;
+            }
           }
         }
       }
@@ -4219,13 +4968,8 @@ export class TuxGunEngine {
       this.player.vel.copy(v.vel);
       horizSpeed = Math.hypot(v.speed, v.latSpeed);
 
-      // Diesel/turbine engine rumble pulse driven by live multi-gear RPM ratio!
-      v.engineSoundAccum += dt;
-      const pulseStep = Math.max(0.095, 0.22 - v.rpmRatio * 0.115);
-      if (this.state === 'playing' && v.engineSoundAccum >= pulseStep) {
-        v.engineSoundAccum = 0;
-        this.sound.playVehicleEnginePulse(v.type !== 'buggy', v.rpmRatio);
-      }
+      // Smooth continuous diesel/turbine engine loop driven by live multi-gear RPM ratio!
+      this.sound.updateVehicleEngine(this.state === 'playing', v.type !== 'buggy', v.rpmRatio);
 
       // Vehicle weapons: LMB fires active slot (primary/secondary); Space quick-fires secondary on Tank/IFV (or Handbrake on Buggy)!
       if (this.state === 'playing') {
@@ -4237,26 +4981,11 @@ export class TuxGunEngine {
           this.fireVehicleWeapon(v, true, this.net.localPeerId, this.player.name, this.player.team);
         }
       }
-
-      // Sync driven vehicle pose to host when playing as P2P Client
-      if (this.net.isClient) {
-        this.net.sendToHost({
-          type: 'vehicle_pose',
-          vehicleId: v.id,
-          x: v.pos.x,
-          y: v.pos.y,
-          z: v.pos.z,
-          yaw: v.yaw,
-          hullPitch: v.hullPitch,
-          hullRoll: v.hullRoll,
-          turretYaw: v.turretYaw,
-          turretPitch: v.turretPitch,
-        });
-      }
     } else if (this.player.alive) {
       if (this.playerVehicle && !this.playerVehicle.alive) {
         this.playerVehicle = null;
       }
+      this.sound.updateVehicleEngine(false, false, 0);
       const pStep = this.player.update(
         dt,
         this.elapsed,
@@ -4278,6 +5007,7 @@ export class TuxGunEngine {
       wantsGadgetSecondary = pStep.wantsGadgetSecondary && this.state === 'playing';
     } else {
       this.playerVehicle = null;
+      this.sound.updateVehicleEngine(false, false, 0);
       this.respawnCountdown = Math.max(0, this.respawnCountdown - dt);
     }
 
@@ -4383,8 +5113,9 @@ export class TuxGunEngine {
       const eye = this.player.getEyePosition(this.tmpVecA);
       this.camera.position.copy(eye);
       this.hitstopShake = Math.max(0, this.hitstopShake - dt * 0.9);
-      const shakeX = (Math.random() - 0.5) * this.hitstopShake * 0.16;
-      const shakeY = (Math.random() - 0.5) * this.hitstopShake * 0.16;
+      const shakeScale = vmRes.hideForScope ? 0.015 : 0.16;
+      const shakeX = (Math.random() - 0.5) * this.hitstopShake * shakeScale;
+      const shakeY = (Math.random() - 0.5) * this.hitstopShake * shakeScale;
 
       const targetRoll = this.player.sliding ? -0.095 : -strafeInput * 0.022 * (1 - vmRes.adsAlpha * 0.92);
       this.camStrafeRoll += (targetRoll - this.camStrafeRoll) * Math.min(1, dt * 12);
@@ -4404,9 +5135,19 @@ export class TuxGunEngine {
       this.camera.lookAt(this.player.pos.x, this.player.pos.y + 0.6, this.player.pos.z);
     }
 
+    if (!inVehicle && this.player.alive) {
+      // Smoothly retract long barrels when pressed close against walls/containers
+      const eyeW = this.player.getEyePosition(this.tmpVecA);
+      const fwdW = this.player.getLookDirection(this.tmpVecB);
+      const nearWall = this.map.collision.raycast(eyeW, fwdW, 1.05);
+      this.viewModel.setWallProximity(nearWall ? Math.max(0, (1.05 - nearWall.distance) / 0.65) : 0);
+    } else {
+      this.viewModel.setWallProximity(0);
+    }
+
     if (!inVehicle && wantsFire && this.player.alive) {
       this.camera.updateMatrixWorld();
-      this.firePlayerWeapon(vmRes.adsAlpha);
+      this.firePlayerWeapon(vmRes.adsAlpha, vmRes.hideForScope);
     } else if (!inVehicle && this.player.alive && this.player.activeSlot === 'gadget') {
       this.viewModel.setSlot3AmmoVisual(this.player.slot3Ammo, this.effects.countOwnerC4(this.net.localPeerId));
       if (wantsGadgetPrimary) {
@@ -4421,13 +5162,16 @@ export class TuxGunEngine {
     // 4b. Step all military vehicles (AI crews, respawns, repairs, ramming, damage smoke)
     this.updateVehicles(dt);
 
+    // Zoom keeps distant silhouettes detailed through the scope.
+    const detailDistance = 68 * Math.max(1, this.camera.projectionMatrix.elements[5] * 0.8);
     // 5. Update interpolated Remote Soldiers (friends + host-synced bots on Client)
     for (const c of this.hostClients.values()) {
       c.firingTimer = Math.max(0, c.firingTimer - dt);
       c.spottedTimer = Math.max(0, c.spottedTimer - dt);
     }
     for (const remote of this.remoteSoldiers.values()) {
-      remote.update(dt, this.camera.position);
+      remote.vehicleId = this.vehicles.find(v => v.alive && v.driverId === remote.id)?.id ?? null;
+      remote.update(dt, this.camera.position, detailDistance);
     }
 
     // 6. Host / Solo AI Bots & Authoritative Conquest Simulation
@@ -4467,20 +5211,23 @@ export class TuxGunEngine {
         targetIdx++;
       };
 
-      const pEye = this.player.getEyePosition(this.tmpVecA);
-      pushCombatTarget(
-        this.net.localPeerId,
-        this.player.team,
-        this.player.pos.x,
-        this.player.pos.y,
-        this.player.pos.z,
-        pEye.x,
-        pEye.y,
-        pEye.z,
-        this.player.alive,
-        this.player.crouching
-      );
+      if (!this.playerVehicle) {
+        const pEye = this.player.getEyePosition(this.tmpVecA);
+        pushCombatTarget(
+          this.net.localPeerId,
+          this.player.team,
+          this.player.pos.x,
+          this.player.pos.y,
+          this.player.pos.z,
+          pEye.x,
+          pEye.y,
+          pEye.z,
+          this.player.alive,
+          this.player.crouching || this.player.sliding
+        );
+      }
       for (const c of this.hostClients.values()) {
+        if (this.remoteSoldiers.get(c.id)?.vehicleId) continue;
         pushCombatTarget(
           c.id,
           c.team,
@@ -4494,8 +5241,9 @@ export class TuxGunEngine {
           c.crouching
         );
       }
-      for (let i = 0; i < this.bots.length; i++) {
-        const b = this.bots[i];
+      for (let i = 0; i < this.activeBots.length; i++) {
+        const b = this.activeBots[i];
+        if (b.vehicleId !== null) continue;
         const bEye = b.getEyePosition(this.tmpVecA);
         pushCombatTarget(
           b.id,
@@ -4542,7 +5290,8 @@ export class TuxGunEngine {
                 });
               }
             },
-            (bot) => this.spawnBot(bot)
+            (bot) => this.spawnBot(bot),
+            detailDistance
           );
         }
       }
@@ -4615,6 +5364,15 @@ export class TuxGunEngine {
       }
     }
 
+    if (this.player.alive && !this.playerVehicle && this.settings.volume > 0) {
+      for (const bot of this.activeBots) {
+        this.nearbySteps.update(bot, this.player, this.map.collision, this.sound, this.elapsed);
+      }
+      for (const remote of this.remoteSoldiers.values()) {
+        this.nearbySteps.update(remote, this.player, this.map.collision, this.sound, this.elapsed);
+      }
+    }
+
     // 7. Pooled VFX, Tracers, Grenades, RPG Rockets, C4, Throwing Knives, Deployed Gadgets & Snow
     this.effects.update(
       dt,
@@ -4623,13 +5381,16 @@ export class TuxGunEngine {
       (g) => this.handleGrenadeDetonate(g),
       (g, nextPos) => this.handleDirectProjectileStep(g, nextPos),
       (kind, pos, surface) => {
-        if (pos.distanceTo(this.player.pos) < 38) {
-          if (kind === 'c4') this.sound.playC4Stick();
-          else this.sound.playKnifeImpact(surface === 'metal');
+        const dist = pos.distanceTo(this.player.pos);
+        if (dist < 38) {
+          const pan = computeStereoPan(pos, this.player.pos, this.player.yaw);
+          if (kind === 'c4') this.sound.playC4Stick(dist, pan);
+          else this.sound.playKnifeImpact(surface === 'metal', dist, pan);
         }
       },
       this.camera.quaternion
     );
+    this.updateBallisticBullets(dt);
     this.updateDeployables(dt);
     if (!this.net.isClient && (this.settings.mode !== 'freeroam' || this.freeRoamBotsEnabled)) {
       this.botAbilityAccum += dt;
@@ -4640,10 +5401,11 @@ export class TuxGunEngine {
     }
 
     // 8. 20Hz WebRTC P2P State Synchronization!
-    if (this.net.isOnline) {
+    if (this.net.isOnline && this.state !== 'gameover') {
       this.netSyncAccum += dt;
-      if (this.netSyncAccum >= 0.05) {
-        this.netSyncAccum = 0;
+      if (this.netSyncAccum + 1e-9 >= 0.05) {
+        // Keep fractional time at 75/144 Hz and share the 20 Hz clock with vehicle poses.
+        this.netSyncAccum = Math.max(0, this.netSyncAccum - 0.05);
         if (this.net.isHost) {
           this.broadcastWorldState();
         } else {
@@ -4662,6 +5424,22 @@ export class TuxGunEngine {
             classId: this.player.classId,
             weaponId: this.player.currentAmmo.id,
           });
+          const v = this.playerVehicle;
+          if (v?.alive) {
+            this.net.sendToHost({
+              type: 'vehicle_pose',
+              vehicleId: v.id,
+              x: v.pos.x,
+              y: v.pos.y,
+              z: v.pos.z,
+              yaw: v.yaw,
+              hullPitch: v.hullPitch,
+              hullRoll: v.hullRoll,
+              turretYaw: v.turretYaw,
+              turretPitch: v.turretPitch,
+              speed: v.speed,
+            });
+          }
         }
       }
     }
@@ -4688,6 +5466,8 @@ export class TuxGunEngine {
     this.viewModel.root.visible = false;
     this.releasePointerLock();
     if (this.net.isHost) {
+      // Deliver personal stats from the deciding tick before the end screen is drawn.
+      this.broadcastWorldState();
       this.net.broadcast({
         type: 'match_end',
         winner,
@@ -4721,8 +5501,37 @@ export class TuxGunEngine {
     if (this.cachedIsScoped && this.player.alive) {
       const eye = this.player.getEyePosition(this.tmpVecA);
       const dir = this.camera.getWorldDirection(this.tmpVecB);
-      const hit = this.map.collision.raycast(eye, dir, 260);
-      scopeRange = hit ? Math.round(hit.distance) : 260;
+      const maxRange = Number.isFinite(this.player.currentWeapon.range) ? this.player.currentWeapon.range : 1500;
+      const hit = this.map.collision.raycast(eye, dir, maxRange);
+      let bestDist = hit ? hit.distance : maxRange;
+      for (let vi = 0; vi < this.vehicles.length; vi++) {
+        const veh = this.vehicles[vi];
+        if (!veh.alive || veh === this.playerVehicle) continue;
+        const vh = veh.raycastHitbox(eye, dir, bestDist);
+        if (vh && vh.distance < bestDist) bestDist = vh.distance;
+      }
+      if (!this.net.isClient && (this.freeRoamBotsEnabled || this.settings.mode !== 'freeroam')) {
+        for (let i = 0; i < this.bots.length; i++) {
+          const bot = this.bots[i];
+          if (!bot.alive || bot.team === this.player.team || bot.vehicleId !== null) continue;
+          const res = raycastTuxHitbox(eye, dir, bot.pos, bot.crouching, bestDist, bot.yaw, bot.rig.bodyPivot.rotation.x);
+          if (res && res.distance < bestDist) bestDist = res.distance;
+        }
+      }
+      for (const remote of this.remoteSoldiers.values()) {
+        if (!remote.alive || remote.vehicleId || remote.team === this.player.team) continue;
+        const res = raycastTuxHitbox(
+          eye,
+          dir,
+          remote.pos,
+          remote.crouching,
+          bestDist,
+          remote.rig.root.rotation.y,
+          remote.rig.bodyPivot.rotation.x
+        );
+        if (res && res.distance < bestDist) bestDist = res.distance;
+      }
+      scopeRange = bestDist < maxRange ? Math.round(bestDist) : null;
     }
 
     const markers: WorldMarkerData[] = [];
@@ -4810,7 +5619,9 @@ export class TuxGunEngine {
     if (this.settings.mode !== 'freeroam' || this.freeRoamBotsEnabled) {
       for (const b of this.bots) {
         if (b.alive) {
-          pushActorMarker(b.id, b.name, b.team, b.pos, b.spottedTimer > 0, false);
+          if (b.vehicleId === null) {
+            pushActorMarker(b.id, b.name, b.team, b.pos, b.spottedTimer > 0, false);
+          }
         } else if (
           this.player.alive &&
           this.player.classId === 'medic' &&
@@ -4834,8 +5645,25 @@ export class TuxGunEngine {
       }
     }
     for (const r of this.remoteSoldiers.values()) {
-      if (!r.alive) continue;
+      if (!r.alive || r.vehicleId) continue;
       pushActorMarker(r.id, r.name, r.team, r.pos, r.spotted || r.spottedTimer > 0, !r.isBot);
+    }
+    for (let vi = 0; vi < this.vehicles.length; vi++) {
+      const v = this.vehicles[vi];
+      if (!v.alive || !v.team || v.team === this.player.team || v.spottedTimer <= 0) continue;
+      const p = projectWorld(v.pos.x, v.pos.y + v.spec.height + 1.0, v.pos.z);
+      if (p.visible && p.dist < 220) {
+        markers.push({
+          id: `veh:${v.id}`,
+          screenX: p.x,
+          screenY: p.y,
+          visible: true,
+          kind: 'spotted',
+          label: `${getVehicleText(v.type).shortName} (${Math.round(p.dist)}${unitM})`,
+          team: v.team,
+          distance: p.dist,
+        });
+      }
     }
     // Show live 3D markers on your own planted C4 charges so you can time ambushes cleanly!
     for (const dep of this.effects.deployables) {
@@ -4933,7 +5761,8 @@ export class TuxGunEngine {
       redScore: this.redScore,
       maxScore: this.maxScore,
       mode: this.settings.mode,
-      fps: this.currentFps,
+      fps: this.timing.fps,
+      frameP95Ms: this.timing.p95,
       drawCalls: this.lastSceneCalls || this.renderer.info.render.calls,
       triangles: this.lastSceneTriangles || this.renderer.info.render.triangles,
       showTelemetry: this.settings.showTelemetry,
@@ -4976,7 +5805,7 @@ export class TuxGunEngine {
     const q = QUALITY_PRESETS[this.settings.quality];
     this.camera.aspect = window.innerWidth / window.innerHeight;
     this.camera.updateProjectionMatrix();
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, q.dprCap));
+    this.renderer.setPixelRatio(renderPixelRatio(window.devicePixelRatio, q.dprCap, this.settings.renderScale));
     this.renderer.setSize(window.innerWidth, window.innerHeight, false);
     this.postProcess.resize(window.innerWidth, window.innerHeight);
   };
@@ -4994,6 +5823,8 @@ export class TuxGunEngine {
     }
 
     if (this.state !== 'playing' || !this.player.alive) return;
+    if (e.code === 'Space') e.preventDefault();
+    if (e.repeat) return;
     switch (e.code) {
       case 'KeyW':
         this.player.input.forward = true;
@@ -5023,8 +5854,8 @@ export class TuxGunEngine {
         this.player.input.crouch = true;
         break;
       case 'Space':
-        e.preventDefault();
-        this.player.input.jump = true;
+        if (!this.playerVehicle) this.player.setJumpHeld(true);
+        else this.player.input.jump = true;
         break;
       case 'KeyR':
         if (this.playerVehicle) {
@@ -5114,7 +5945,7 @@ export class TuxGunEngine {
         this.player.input.crouch = false;
         break;
       case 'Space':
-        this.player.input.jump = false;
+        this.player.setJumpHeld(false);
         break;
     }
   };
@@ -5170,7 +6001,7 @@ export class TuxGunEngine {
     this.player.input.right = false;
     this.player.input.sprint = false;
     this.player.input.crouch = false;
-    this.player.input.jump = false;
+    this.player.cancelJumpInput();
     this.player.input.fire = false;
     this.player.input.aim = false;
   }
@@ -5215,6 +6046,19 @@ export class TuxGunEngine {
       const vh = veh.raycastHitbox(origin, dir, bestDist);
       if (vh && vh.distance < bestDist) bestDist = vh.distance;
     }
+    // Include enemy infantry hitboxes so 3rd-person vehicle crosshairs converge cleanly on foot soldiers!
+    const shooterTeam = ignoreVeh.team ?? this.player.team;
+    for (let bi = 0; bi < this.activeBots.length; bi++) {
+      const b = this.activeBots[bi];
+      if (!b.alive || b.vehicleId !== null || b.team === shooterTeam) continue;
+      const bh = raycastTuxHitbox(origin, dir, b.pos, b.crouching, bestDist, b.yaw, b.rig.bodyPivot.rotation.x);
+      if (bh && bh.distance < bestDist) bestDist = bh.distance;
+    }
+    for (const r of this.remoteSoldiers.values()) {
+      if (!r.alive || r.vehicleId || r.team === shooterTeam) continue;
+      const rh = raycastTuxHitbox(origin, dir, r.pos, r.crouching, bestDist, r.rig.root.rotation.y, r.rig.bodyPivot.rotation.x);
+      if (rh && rh.distance < bestDist) bestDist = rh.distance;
+    }
 
     const clampedDist = Math.max(minDist, bestDist);
     return out.copy(origin).addScaledVector(dir, clampedDist);
@@ -5229,7 +6073,7 @@ export class TuxGunEngine {
     if (!this.player.alive) return false;
     if (this.playerVehicle) {
       const v = this.playerVehicle;
-      const exitPos = v.getSafeExitPosition(this.map.collision);
+      const exitPos = v.getSafeExitPosition(this.map.collision, this.tmpVecA, this.vehicles, this.vehicleWrecks);
       // Inherit gentle fraction of vehicle momentum when bailing out on the move!
       const exitVelX = v.vel.x * 0.25;
       const exitVelZ = v.vel.z * 0.25;
@@ -5282,6 +6126,7 @@ export class TuxGunEngine {
     const muzzle = v.getMuzzleWorldPos(this.tmpVecA);
     const dir = v.getGunForwardDir(this.tmpVecB);
     const distToPlayer = muzzle.distanceTo(this.player.pos);
+    const panToPlayer = computeStereoPan(muzzle, this.player.pos, this.player.yaw);
 
     if (useSecondary) {
       if (!v.canFireSecondary()) return;
@@ -5291,7 +6136,7 @@ export class TuxGunEngine {
         // IFV Secondary: High-velocity ATGM SUDO-TOW Anti-Armor Missile!
         const vel = dir.clone().multiplyScalar(84);
         this.effects.throwGrenade(muzzle, vel, attackerId, attackerName, attackerTeam, 4.5, false, true, 'atgm');
-        this.sound.playRocketLaunch();
+        this.sound.playRocketLaunch(distToPlayer, panToPlayer);
         if (isLocalPlayer) this.hitstopShake = Math.min(0.24, this.hitstopShake + 0.14);
         if (this.net.isOnline) {
           const pkt: NetPacket = {
@@ -5315,7 +6160,7 @@ export class TuxGunEngine {
       } else {
         // Tank Secondary: Coaxial 7.62mm Machine Gun (fast hitscan tracer!)
         this.fireVehicleBallisticBurst(v, muzzle, dir, 24, 0.012, 220, false, t('wepCoaxMg'), attackerId, attackerName, attackerTeam);
-        this.sound.playWeaponFire('m249_krnl', distToPlayer);
+        this.sound.playWeaponFire('m249_krnl', distToPlayer, panToPlayer);
       }
       return;
     }
@@ -5327,7 +6172,7 @@ export class TuxGunEngine {
       const vel = dir.clone().multiplyScalar(v.spec.primaryShellSpeed);
       this.effects.throwGrenade(muzzle, vel, attackerId, attackerName, attackerTeam, 4.8, false, true, 'tank_shell');
       this.effects.spawnCannonBlast(muzzle, dir, 1.15);
-      this.sound.playTankCannon(distToPlayer);
+      this.sound.playTankCannon(distToPlayer, panToPlayer);
       if (isLocalPlayer) this.hitstopShake = Math.min(0.32, this.hitstopShake + 0.24);
       if (this.net.isOnline) {
         const pkt: NetPacket = {
@@ -5352,7 +6197,7 @@ export class TuxGunEngine {
       const vel = dir.clone().multiplyScalar(v.spec.primaryShellSpeed);
       this.effects.throwGrenade(muzzle, vel, attackerId, attackerName, attackerTeam, 3.6, false, true, 'ifv_shell');
       this.effects.spawnCannonBlast(muzzle, dir, 0.5);
-      this.sound.playAutocannon(distToPlayer);
+      this.sound.playAutocannon(distToPlayer, panToPlayer);
       if (isLocalPlayer) this.hitstopShake = Math.min(0.18, this.hitstopShake + 0.085);
       if (this.net.isOnline) {
         const pkt: NetPacket = {
@@ -5376,7 +6221,7 @@ export class TuxGunEngine {
     } else {
       // Buggy .50cal Heavy Machine Gun (heavy AP rapid fire!)
       this.fireVehicleBallisticBurst(v, muzzle, dir, 30, 0.015, 240, true, t('wepBuggyHmg'), attackerId, attackerName, attackerTeam);
-      this.sound.playHeavyMg(distToPlayer);
+      this.sound.playHeavyMg(distToPlayer, panToPlayer);
       if (isLocalPlayer) this.hitstopShake = Math.min(0.14, this.hitstopShake + 0.04);
     }
   }
@@ -5406,100 +6251,188 @@ export class TuxGunEngine {
 
     let hitVeh: MilitaryVehicle | null = null;
     let hitVehRear = false;
+    let hitWreckNormal: THREE.Vector3 | null = null;
     let hitBot: TuxBot | null = null;
+    let hitRemote: RemoteSoldier | null = null;
     let hitPlayer = false;
+    let hitHead = false;
+
+    for (let wi = 0; wi < this.vehicleWrecks.length; wi++) {
+      const wh = this.vehicleWrecks[wi].raycastHitbox(origin, dir, bestDist);
+      if (wh && wh.distance < bestDist) {
+        bestDist = wh.distance;
+        hitPoint = wh.point;
+        hitWreckNormal = wh.normal;
+      }
+    }
 
     for (let vi = 0; vi < this.vehicles.length; vi++) {
       const veh = this.vehicles[vi];
-      if (!veh.alive || veh === shooterVeh || veh.team === attackerTeam) continue;
+      if (!veh.alive || veh === shooterVeh) continue;
       const vh = veh.raycastHitbox(origin, dir, bestDist);
       if (vh && vh.distance < bestDist) {
         bestDist = vh.distance;
         hitVeh = veh;
         hitVehRear = vh.rearHit;
+        hitWreckNormal = null;
         hitPoint = vh.point;
       }
     }
 
     if (attackerTeam !== this.player.team && this.player.alive && !this.playerVehicle) {
-      const pr = raycastTuxHitbox(origin, dir, this.player.pos, this.player.crouching, bestDist, this.player.yaw + Math.PI);
+      const pr = raycastTuxHitbox(origin, dir, this.player.pos, this.player.crouching || this.player.sliding, bestDist, this.player.yaw + Math.PI);
       if (pr && pr.distance < bestDist) {
         bestDist = pr.distance;
         hitPlayer = true;
+        hitHead = pr.headshot;
         hitVeh = null;
+        hitWreckNormal = null;
         hitPoint = pr.point;
       }
     }
 
     if (!this.net.isClient) {
-      for (let i = 0; i < this.bots.length; i++) {
-        const b = this.bots[i];
+      for (let i = 0; i < this.activeBots.length; i++) {
+        const b = this.activeBots[i];
         if (!b.alive || b.team === attackerTeam || b.vehicleId !== null) continue;
-        const br = raycastTuxHitbox(origin, dir, b.pos, b.crouching, bestDist, b.yaw);
+        const br = raycastTuxHitbox(origin, dir, b.pos, b.crouching, bestDist, b.yaw, b.rig.bodyPivot.rotation.x);
         if (br && br.distance < bestDist) {
           bestDist = br.distance;
           hitBot = b;
+          hitHead = br.headshot;
           hitVeh = null;
+          hitWreckNormal = null;
           hitPlayer = false;
           hitPoint = br.point;
         }
       }
     }
 
+    for (const r of this.remoteSoldiers.values()) {
+      if (!r.alive || r.vehicleId || r.team === attackerTeam) continue;
+      const rr = raycastTuxHitbox(origin, dir, r.pos, r.crouching, bestDist, r.rig.root.rotation.y, r.rig.bodyPivot.rotation.x);
+      if (rr && rr.distance < bestDist) {
+        bestDist = rr.distance;
+        hitRemote = r;
+        hitHead = rr.headshot;
+        hitBot = null;
+        hitVeh = null;
+        hitWreckNormal = null;
+        hitPlayer = false;
+        hitPoint = rr.point;
+      }
+    }
+
     this.effects.spawnTracer(origin, hitPoint, 260, attackerTeam === 'blue' ? 0x7dd3fc : 0xff9f43);
     const isLocal = attackerId === this.net.localPeerId;
+    const armorPen = heavyAp ? 0.45 : 0.2;
+    let sentTargetId: string | undefined;
+    let sentDamage: number | undefined;
+    let sentBarrelTag: string | undefined;
 
     if (hitVeh) {
-      if (this.net.isClient && isLocal) {
-        this.net.sendToHost({
-          type: 'vehicle_hit',
-          vehicleId: hitVeh.id,
-          amount: dmg,
-          isSmallArms: !heavyAp,
-          isHeavyAp: heavyAp,
-          isExplosive: false,
-          rearHit: hitVehRear,
-          attackerId,
-          attackerName,
-          attackerTeam,
-          weaponName: weaponLabel,
-        });
-      } else if (!this.net.isClient) {
-        const res = this.applyDamageToVehicle(
-          hitVeh,
-          dmg,
-          !heavyAp,
-          heavyAp,
-          false,
-          hitVehRear,
-          hitPoint,
-          attackerId,
-          attackerName,
-          attackerTeam,
-          weaponLabel
-        );
-        if (isLocal && !res.ricochet) {
-          this.sound.playHitmarker(res.rearCrit, res.destroyed);
-          this.callbacks.onHitmarker(res.rearCrit, res.destroyed);
+      if (hitVeh.team !== attackerTeam) {
+        if (this.net.isClient && isLocal) {
+          this.net.sendToHost({
+            type: 'vehicle_hit',
+            vehicleId: hitVeh.id,
+            amount: dmg,
+            isSmallArms: !heavyAp,
+            isHeavyAp: heavyAp,
+            isExplosive: false,
+            rearHit: hitVehRear,
+            attackerId,
+            attackerName,
+            attackerTeam,
+            weaponName: weaponLabel,
+          });
+        } else if (!this.net.isClient) {
+          const res = this.applyDamageToVehicle(
+            hitVeh,
+            dmg,
+            !heavyAp,
+            heavyAp,
+            false,
+            hitVehRear,
+            hitPoint,
+            attackerId,
+            attackerName,
+            attackerTeam,
+            weaponLabel
+          );
+          if (isLocal && !res.ricochet) {
+            this.sound.playHitmarker(res.rearCrit, res.destroyed);
+            this.callbacks.onHitmarker(res.rearCrit, res.destroyed);
+          }
         }
       }
     } else if (hitPlayer) {
-      this.applyDamageToPlayer(Math.round(dmg * 0.65), origin, attackerName, weaponLabel, undefined, attackerId, attackerTeam, false, heavyAp ? 0.45 : 0.2);
+      this.applyDamageToPlayer(Math.round(dmg * 0.65), origin, attackerName, weaponLabel, undefined, attackerId, attackerTeam, hitHead, armorPen);
     } else if (hitBot) {
-      this.effects.spawnTuxHitFeathers(hitPoint, false);
-      const died = hitBot.takeDamage(dmg);
+      this.effects.spawnTuxHitFeathers(hitPoint, hitHead);
+      const died = hitBot.takeDamage(dmg, armorPen);
       if (isLocal) {
-        this.sound.playHitmarker(false, died);
-        this.callbacks.onHitmarker(false, died);
+        this.sound.playHitmarker(hitHead, died);
+        this.callbacks.onHitmarker(hitHead, died);
       }
       if (died) {
-        this.awardAuthoritativeKill(attackerId, attackerName, attackerTeam, hitBot.name, hitBot.team, weaponLabel, false);
+        this.awardAuthoritativeKill(attackerId, attackerName, attackerTeam, hitBot.name, hitBot.team, weaponLabel, hitHead);
       }
+    } else if (hitRemote) {
+      this.effects.spawnTuxHitFeathers(hitPoint, hitHead);
+      sentTargetId = hitRemote.id;
+      sentDamage = dmg;
+      if (this.net.isHost) {
+        this.applyHostAuthoritativeHit(
+          attackerId,
+          attackerName,
+          attackerTeam,
+          weaponLabel,
+          hitRemote.id,
+          dmg,
+          hitHead,
+          origin,
+          hitPoint,
+          armorPen
+        );
+      }
+      if (isLocal) {
+        const likelyKill = hitRemote.hp - dmg <= 0;
+        this.sound.playHitmarker(hitHead, likelyKill);
+        this.callbacks.onHitmarker(hitHead, likelyKill);
+      }
+    } else if (hitWreckNormal) {
+      this.effects.spawnImpact(hitPoint, hitWreckNormal, 'metal');
     } else if (worldHit) {
       this.effects.spawnImpact(worldHit.point, worldHit.normal, worldHit.surface);
-      if (worldHit.tag && worldHit.tag.startsWith('barrel:') && !this.net.isClient) {
-        this.detonateBarrelByTag(worldHit.tag, attackerId, attackerName, attackerTeam);
+      if (worldHit.tag && worldHit.tag.startsWith('barrel:')) {
+        sentBarrelTag = worldHit.tag;
+        if (!this.net.isClient) {
+          this.detonateBarrelByTag(worldHit.tag, attackerId, attackerName, attackerTeam);
+        }
       }
+    }
+
+    if (this.net.isOnline && (isLocal || this.net.isHost)) {
+      const pkt: NetPacket = {
+        type: 'shot',
+        shooterId: attackerId,
+        shooterName: attackerName,
+        team: attackerTeam,
+        weaponId: heavyAp ? 'pkm_sys' : 'm249_krnl',
+        mx: origin.x,
+        my: origin.y,
+        mz: origin.z,
+        ex: hitPoint.x,
+        ey: hitPoint.y,
+        ez: hitPoint.z,
+        hitTargetId: sentTargetId,
+        headshot: hitHead,
+        damage: sentDamage,
+        barrelTag: sentBarrelTag,
+      };
+      if (this.net.isClient) this.net.sendToHost(pkt);
+      else this.net.broadcast(pkt);
     }
   }
 
@@ -5725,17 +6658,19 @@ export class TuxGunEngine {
         }
       }
 
-      // 5. Roadkill / Ramming enemy infantry at speed (including ghost-rolling driverless vehicles!)
+      // 5. Roadkill / Ramming enemy infantry at speed (excl. roof-riders, incl. drift & remote clients!)
       const ramOwnerId = v.driverId ?? (v.ghostCoastTimer > 0 ? v.lastDriverId : null);
       const ramOwnerName = v.driverId ? v.driverName : v.lastDriverName;
       const ramTeam = v.driverId ? v.team : v.lastDriverTeam ?? v.team;
-      if (!this.net.isClient && ramOwnerId && Math.abs(v.speed) > v.spec.ramKillSpeed && ramTeam) {
+      const ramSpeed = Math.hypot(v.speed, v.latSpeed);
+      const maxRamY = v.pos.y + v.getHullDeckHeight() - 0.35;
+      if (!this.net.isClient && ramOwnerId && ramSpeed > v.spec.ramKillSpeed && ramTeam) {
         const hitR = v.spec.radius + 0.55;
-        for (let bi = 0; bi < this.bots.length; bi++) {
-          const b = this.bots[bi];
+        for (let bi = 0; bi < this.activeBots.length; bi++) {
+          const b = this.activeBots[bi];
           if (!b.alive || b.team === ramTeam || b.vehicleId !== null) continue;
-          if (Math.hypot(b.pos.x - v.pos.x, b.pos.z - v.pos.z) < hitR && Math.abs(b.pos.y - v.pos.y) < 2.2) {
-            const died = b.takeDamage(160);
+          if (Math.hypot(b.pos.x - v.pos.x, b.pos.z - v.pos.z) < hitR && b.pos.y > v.pos.y - 1.2 && b.pos.y < maxRamY) {
+            const died = b.takeDamage(160, 0.8);
             if (died) {
               this.awardAuthoritativeKill(ramOwnerId, ramOwnerName, ramTeam, b.name, b.team, t('wepVehicleRam'), false);
               if (ramOwnerId === this.net.localPeerId) {
@@ -5749,20 +6684,41 @@ export class TuxGunEngine {
           !this.playerVehicle &&
           this.player.team !== ramTeam &&
           Math.hypot(this.player.pos.x - v.pos.x, this.player.pos.z - v.pos.z) < hitR &&
-          Math.abs(this.player.pos.y - v.pos.y) < 2.2
+          this.player.pos.y > v.pos.y - 1.2 &&
+          this.player.pos.y < maxRamY
         ) {
           this.applyDamageToPlayer(140, v.pos, ramOwnerName, t('wepVehicleRam'), undefined, ramOwnerId, ramTeam, false, 0.8, 'ram');
         }
+        if (this.net.isHost) {
+          for (const c of this.hostClients.values()) {
+            if (!c.alive || c.team === ramTeam || this.remoteSoldiers.get(c.id)?.vehicleId) continue;
+            if (Math.hypot(c.x - v.pos.x, c.z - v.pos.z) < hitR && c.y > v.pos.y - 1.2 && c.y < maxRamY) {
+              this.net.sendToPeer(c.id, {
+                type: 'damage',
+                targetId: c.id,
+                amount: 140,
+                armorPen: 0.8,
+                fromX: v.pos.x,
+                fromZ: v.pos.z,
+                attackerId: ramOwnerId,
+                attackerName: ramOwnerName,
+                attackerTeam: ramTeam,
+                weaponName: t('wepVehicleRam'),
+                headshot: false,
+              });
+            }
+          }
+        }
       }
 
-      // 6. Bot AI Vehicle Crew (Host / Solo — capped per team & with spawn grace so HQ vehicles stay available!)
+      // 6. Bot AI Vehicle Crew (Host / Solo — capped per team, never board critically burning <35% HP vehicles!)
       if (!this.net.isClient && (this.settings.mode !== 'freeroam' || this.freeRoamBotsEnabled)) {
         const grace = Math.max(0, (this.vehicleSpawnGrace.get(v.id) ?? 0) - dt);
         this.vehicleSpawnGrace.set(v.id, grace);
 
         if (v.driverId && v.driverIsBot) {
           this.updateBotVehicleAi(v, dt);
-        } else if (v.driverId === null && grace <= 0 && Math.abs(v.speed) < 3.0) {
+        } else if (v.driverId === null && grace <= 0 && Math.abs(v.speed) < 3.0 && v.hp >= v.maxHp * 0.35) {
           const tune = BOT_VEHICLE_TUNING[this.settings.difficulty];
           // Don't let friendly bots hijack an open vehicle right next to the player on foot!
           const playerWantsIt =
@@ -5772,8 +6728,8 @@ export class TuxGunEngine {
             this.player.pos.distanceTo(v.pos) < 13.5;
 
           if (!playerWantsIt) {
-            for (let bi = 0; bi < this.bots.length; bi++) {
-              const b = this.bots[bi];
+            for (let bi = 0; bi < this.activeBots.length; bi++) {
+              const b = this.activeBots[bi];
               if (!b.alive || b.vehicleId !== null || b.vehicleExitCooldown > 0) continue;
               if (v.team !== null && v.team !== b.team) continue;
               if (Math.hypot(b.pos.x - v.pos.x, b.pos.z - v.pos.z) >= 12.5) continue;
@@ -5796,7 +6752,7 @@ export class TuxGunEngine {
           }
         }
       }
-      // 6b. Solid OBB collision between live vehicle hulls and on-foot soldiers/bots!
+      // 6b. Solid OBB collision between live vehicle hulls and on-foot soldiers/bots (+ world wall re-resolve!)
       if (this.player.alive && !this.playerVehicle) {
         const pH = this.player.crouching || this.player.sliding ? CROUCH_HEIGHT : STAND_HEIGHT;
         const pCol = v.resolveActorCollision(this.player.pos, this.player.vel, PLAYER_RADIUS, pH, 0);
@@ -5804,14 +6760,19 @@ export class TuxGunEngine {
           this.player.grounded = true;
         }
         if (pCol.collided) {
+          this.tmpVecB.set(0, 0, 0);
+          this.map.collision.resolveCharacterMove(this.player.pos, this.tmpVecB, PLAYER_RADIUS, pH, 0.001, this.player.grounded);
           this.camera.position.copy(this.player.getEyePosition(this.tmpVecA));
         }
       }
-      for (let bi = 0; bi < this.bots.length; bi++) {
-        const b = this.bots[bi];
+      for (let bi = 0; bi < this.activeBots.length; bi++) {
+        const b = this.activeBots[bi];
         if (!b.alive || b.vehicleId !== null) continue;
-        const bCol = v.resolveActorCollision(b.pos, b.vel, 0.44, b.crouching ? 1.24 : 1.78, dt);
+        const bH = b.crouching ? 1.24 : 1.78;
+        const bCol = v.resolveActorCollision(b.pos, b.vel, 0.44, bH, dt);
         if (bCol.collided) {
+          this.tmpVecB.set(0, 0, 0);
+          this.map.collision.resolveCharacterMove(b.pos, this.tmpVecB, 0.44, bH, 0.001);
           b.rig.root.position.copy(b.pos);
         }
       }
@@ -5833,7 +6794,7 @@ export class TuxGunEngine {
         },
         (cookPos) => {
           this.effects.spawnExplosion(cookPos, 1.15);
-          this.sound.playExplosion(cookPos.distanceTo(this.player.pos));
+          this.sound.playExplosion(cookPos.distanceTo(this.player.pos), computeStereoPan(cookPos, this.player.pos, this.player.yaw));
         }
       );
       if (!keep) {
@@ -5844,18 +6805,22 @@ export class TuxGunEngine {
       }
 
       // Gently prevent players, bots, and live vehicles from walking straight through a burning hull wreck!
-      if (this.player.alive && !this.playerVehicle) {
-        w.pushOutCircle(this.player.pos, 0.44);
+      if (this.player.alive && !this.playerVehicle && w.pushOutCircle(this.player.pos, 0.44)) {
+        this.tmpVecB.set(0, 0, 0);
+        const pH = this.player.crouching || this.player.sliding ? CROUCH_HEIGHT : STAND_HEIGHT;
+        this.map.collision.resolveCharacterMove(this.player.pos, this.tmpVecB, PLAYER_RADIUS, pH, 0.001, this.player.grounded);
       }
       for (let vi = 0; vi < this.vehicles.length; vi++) {
         const v = this.vehicles[vi];
         if (v.alive && w.pushOutCircle(v.pos, v.spec.radius)) {
           v.speed *= 0.85;
+          this.tmpVecB.set(0, 0, 0);
+          this.map.collision.resolveCharacterMove(v.pos, this.tmpVecB, v.spec.radius, v.spec.height, 0.001, true);
           v.syncTransforms();
         }
       }
-      for (let bi = 0; bi < this.bots.length; bi++) {
-        const b = this.bots[bi];
+      for (let bi = 0; bi < this.activeBots.length; bi++) {
+        const b = this.activeBots[bi];
         if (b.alive && b.vehicleId === null) {
           w.pushOutCircle(b.pos, 0.44);
         }
@@ -5873,7 +6838,7 @@ export class TuxGunEngine {
 
     // Bail out if critically burning (< 22% HP)!
     if (v.hp < v.maxHp * 0.22) {
-      const exitPos = v.getSafeExitPosition(this.map.collision);
+      const exitPos = v.getSafeExitPosition(this.map.collision, this.tmpVecA, this.vehicles, this.vehicleWrecks);
       v.disembark();
       this.botVehicleAi.delete(v.id);
       bot.vehicleId = null;
@@ -5982,7 +6947,7 @@ export class TuxGunEngine {
     // 2. Navigate along armored NavGraph at a calm tactical cruise pace!
     let path = this.botVehiclePaths.get(v.id);
     if (!path || path.length === 0) {
-      const startNode = findNearestNavNode(this.map.navNodes, v.pos.x, v.pos.z);
+      const startNode = findNearestNavNode(this.map.navNodes, v.pos.x, v.pos.z, v.pos.y);
       let goalFlag = this.flags[0];
       let bestFScore = -Infinity;
       for (let fi = 0; fi < this.flags.length; fi++) {
@@ -6042,39 +7007,55 @@ export class TuxGunEngine {
       stuck.reverseTimer -= dt;
       throttle = -0.68;
       steer = bot.seed % 2 === 0 ? 1 : -1;
-    } else if (throttle > 0.2) {
+    } else if (path && path.length > 0) {
+      // Advance stuck timer regardless of throttle sign (catches pivot & reverse wedges!)
       stuck.timer += dt;
       if (stuck.timer >= 2.2) {
         const moved = Math.hypot(v.pos.x - stuck.lastX, v.pos.z - stuck.lastZ);
         stuck.lastX = v.pos.x;
         stuck.lastZ = v.pos.z;
         stuck.timer = 0;
-        if (moved < 1.6) {
-          stuck.reverseTimer = 1.1;
+        if (moved < 1.5) {
+          stuck.reverseTimer = 1.15;
           this.botVehiclePaths.delete(v.id);
         }
       }
     }
 
-    // 3. Measured Turret Tracking, Human-Like Aim Dispersion, Reaction Delay & Short Bursts!
+    // 3. Measured Turret Tracking, Ballistic Velocity Lead & Exact Gravity Drop Compensation!
     let desiredTurretYaw = v.yaw;
     let desiredTurretPitch = 0;
     if (targetPos) {
       if (ai.aimShiftTimer <= 0) {
         ai.aimShiftTimer = 0.85 + Math.random() * 0.7;
-        // Larger dispersion against small infantry targets so tanks don't laser-snipe foot soldiers!
         const infScale = targetIsVehicle ? 0.75 : 1.3;
         ai.aimOffsetYaw = (Math.random() - 0.5) * 2 * tune.aimJitterRad * infScale;
         ai.aimOffsetPitch = (Math.random() - 0.5) * 1.3 * tune.aimJitterRad * infScale;
       }
 
-      const tdx = targetPos.x - eye.x;
-      const tdy = targetPos.y - eye.y;
-      const tdz = targetPos.z - eye.z;
+      // Compute velocity lead for moving vehicles / infantry
+      let leadX = targetPos.x;
+      let leadY = targetPos.y;
+      let leadZ = targetPos.z;
+      const projSpeed = v.type === 'tank' ? 112 : v.type === 'ifv' ? 145 : 220;
+      const flightTime = Math.min(2.0, eye.distanceTo(targetPos) / projSpeed);
+      if (targetIsVehicle && ai.targetId) {
+        const tv = this.vehicles.find((ov) => ov.id === ai.targetId && ov.alive);
+        if (tv) {
+          leadX = tv.pos.x + tv.vel.x * flightTime * 0.75;
+          leadY = tv.pos.y + tv.spec.height * 0.52;
+          leadZ = tv.pos.z + tv.vel.z * flightTime * 0.75;
+        }
+      }
+      const tdx = leadX - eye.x;
+      const tdy = leadY - eye.y;
+      const tdz = leadZ - eye.z;
       const horiz = Math.max(0.5, Math.hypot(tdx, tdz));
       desiredTurretYaw = Math.atan2(-tdx, -tdz) + ai.aimOffsetYaw;
-      const dropComp = v.type === 'tank' ? Math.min(0.11, horiz * 0.00048) : 0;
-      desiredTurretPitch = Math.atan2(tdy, horiz) + dropComp + ai.aimOffsetPitch;
+      // Exact ballistic drop: 0.5 * g * t^2 (tank g=8.8 @ 112 m/s, ifv g=4.2 @ 145 m/s)
+      const grav = v.type === 'tank' ? 8.8 : v.type === 'ifv' ? 4.2 : 0;
+      const dropY = grav > 0 ? 0.5 * grav * flightTime * flightTime : 0;
+      desiredTurretPitch = Math.atan2(tdy + dropY, horiz) + ai.aimOffsetPitch;
 
       ai.reactionTimer = Math.max(0, ai.reactionTimer - dt);
 
@@ -6175,6 +7156,9 @@ export class TuxGunEngine {
     window.removeEventListener('wheel', this.onWheel);
     window.removeEventListener('contextmenu', this.onContextMenu);
     document.removeEventListener('pointerlockchange', this.onPointerLockChange);
+    this.clearBallisticBullets();
+    this.ballisticBulletGeo.dispose();
+    this.ballisticBulletMat.dispose();
     this.clearVehicles();
     this.vehicleCache.dispose();
     this.map.dispose();

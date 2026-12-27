@@ -118,12 +118,21 @@ export function computeBallisticDamage(
   zoneMult = 1.0
 ): number {
   let falloff = 1.0;
-  // Shotguns retain full lethal punch through CQB rooms (~14-16m) then drop sharply past 25m to keep mid/long range balanced
-  const optimalEnd = spec.range * (spec.category === 'shotgun' ? 0.27 : 0.42);
-  if (distance > optimalEnd) {
-    const t = Math.min(1, (distance - optimalEnd) / Math.max(1, spec.range - optimalEnd));
-    const minFactor = spec.category === 'shotgun' ? 0.2 : spec.category === 'smg' ? 0.48 : 0.65;
-    falloff = 1 - t * (1 - minFactor);
+  if (!Number.isFinite(spec.range)) {
+    // Unlimited-range heavy sniper caliber (.338 Lapua): full lethality through 250m, gentle aerodynamic energy decay beyond
+    const optimalEnd = 250;
+    if (distance > optimalEnd) {
+      const t = Math.min(1, (distance - optimalEnd) / 600);
+      falloff = 1 - t * 0.2;
+    }
+  } else {
+    // Shotguns retain full lethal punch through CQB rooms (~14-16m) then drop sharply past 25m to keep mid/long range balanced
+    const optimalEnd = spec.range * (spec.category === 'shotgun' ? 0.27 : 0.42);
+    if (distance > optimalEnd) {
+      const t = Math.min(1, (distance - optimalEnd) / Math.max(1, spec.range - optimalEnd));
+      const minFactor = spec.category === 'shotgun' ? 0.2 : spec.category === 'smg' ? 0.48 : 0.65;
+      falloff = 1 - t * (1 - minFactor);
+    }
   }
   const mult = headshot ? spec.headshotMult : zoneMult;
   return Math.round(spec.damage * falloff * mult);

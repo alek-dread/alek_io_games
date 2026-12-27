@@ -99,6 +99,7 @@ export interface NetVehicleState {
   alive: boolean;
   team: Team | null;
   driverId: string | null;
+  spotted?: boolean;
 }
 
 export type NetPacket =
@@ -161,6 +162,7 @@ export type NetPacket =
     }
   | {
       type: 'world_state';
+      final?: boolean;
       blueScore: number;
       redScore: number;
       maxScore: number;
@@ -185,6 +187,7 @@ export type NetPacket =
       headshot?: boolean;
       damage?: number;
       barrelTag?: string;
+      silent?: boolean;
     }
   | {
       type: 'damage';
@@ -246,6 +249,7 @@ export type NetPacket =
       hullRoll: number;
       turretYaw: number;
       turretPitch: number;
+      speed?: number;
     }
   | {
       type: 'vehicle_hit';
@@ -316,9 +320,7 @@ export type NetPacket =
       message: string;
     };
 
-export function isNetPacket(data: unknown): data is NetPacket {
-  return typeof data === 'object' && data !== null && typeof (data as { type?: unknown }).type === 'string';
-}
+export { isNetPacket } from './packetValidation';
 
 export interface InterpolatedTransform {
   x: number;
@@ -356,9 +358,9 @@ export function stepInterpolatedTransform(
   current.y += dy * alpha;
   current.z += dz * alpha;
 
-  let dYaw = target.yaw - current.yaw;
-  while (dYaw > Math.PI) dYaw -= Math.PI * 2;
-  while (dYaw < -Math.PI) dYaw += Math.PI * 2;
+  let dYaw = (target.yaw - current.yaw) % (2 * Math.PI);
+  if (dYaw > Math.PI) dYaw -= Math.PI * 2;
+  if (dYaw < -Math.PI) dYaw += Math.PI * 2;
   current.yaw += dYaw * alpha;
   current.pitch += (target.pitch - current.pitch) * alpha;
 }

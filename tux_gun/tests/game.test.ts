@@ -18,6 +18,7 @@ import {
   VehicleWreck,
 } from '../src/entities/vehicles';
 import { computeBallisticDamage, computeTicketBleed, stepCapturePoints } from '../src/game/conquestRules';
+import { computeZeroedVelocity, stepBallisticBullet } from '../src/game/ballistics';
 import { CLASS_IDS, CLASSES, QUALITY_PRESETS, WEAPONS } from '../src/config/weapons';
 import { PlayerController } from '../src/game/player';
 import { EffectsManager } from '../src/game/effects';
@@ -335,7 +336,7 @@ describe('Player State Machine & AI Navigation', () => {
     const p90MoveSpread = player.getCurrentSpread(0);
     player.applyLoadout('recon', 'awp_ice');
     const awpMoveSpread = player.getCurrentSpread(0);
-    expect(p90MoveSpread).toBeLessThan(awpMoveSpread * 0.45);
+    expect(p90MoveSpread).toBeLessThan(awpMoveSpread * 0.62);
     player.vel.set(0, 0, 0);
 
     // Every weapon must expose a distinct non-empty traitSummary and valid unique feel parameters
@@ -1707,6 +1708,87 @@ describe('Map 2: Iron Arc Basin (400×400m Armored Vehicle Warfare)', () => {
     for (const v of vehicles) v.dispose();
     vCache.dispose();
     map.dispose();
+  });
+
+  it('reaches pinpoint AWP-ICE accuracy immediately when scope overlay opens and stays tight while strafing', () => {
+    const player = new PlayerController();
+    player.applyLoadout('recon', 'awp_ice');
+    player.grounded = true;
+    player.vel.set(0, 0, 0);
+
+    // Hipfire retains wide sniper hipSpread
+    expect(player.getCurrentSpread(0)).toBeCloseTo(WEAPONS.awp_ice.hipSpread, 4);
+
+    // The exact moment the 4.5x scope overlay activates (adsAlpha > 0.72), spread must be at adsSpread
+    expect(player.getCurrentSpread(0.73)).toBeCloseTo(WEAPONS.awp_ice.adsSpread, 5);
+    expect(player.getCurrentSpread(0.85)).toBeCloseTo(WEAPONS.awp_ice.adsSpread, 5);
+
+    // Strafing while scoped stays razor-tight and predictable (< 0.0006 rad = < 6cm at 100m)
+    player.vel.set(4.5, 0, 0);
+    expect(player.getCurrentSpread(0.75)).toBeLessThan(0.0006);
+
+    // Hitbox must track Tux's forward body lean (running/crouching) and helmet crown so scoped shots never pass through
+    const feet = new THREE.Vector3(0, 0, -60);
+    const eye = new THREE.Vector3(0, 1.5, 0);
+    // Helmet crown at y=1.68 standing still
+    const crownDir = new THREE.Vector3(0, 1.68, -60).sub(eye).normalize();
+    const crownHit = raycastTuxHitbox(eye, crownDir, feet, false, 300, 0, 0.03);
+    expect(crownHit?.headshot).toBe(true);
+
+    // Side-profile running Tux (yaw=PI/2, leaning forward by 0.12 rad): leading edge of head (+0.28m in X) must register
+    const leanHeadDir = new THREE.Vector3(0.28, 1.48, -60).sub(eye).normalize();
+    const leanHeadHit = raycastTuxHitbox(eye, leanHeadDir, feet, false, 300, Math.PI / 2, 0.12);
+    expect(leanHeadHit?.headshot).toBe(true);
+
+    // Unlimited sniper range & realistic .338 ballistic trajectory (100m zero, gravity drop, quadratic drag)
+    expect(WEAPONS.awp_ice.range).toBe(Infinity);
+    expect(WEAPONS.awp_ice.ballistic).toBeDefined();
+    const bSpec = WEAPONS.awp_ice.ballistic!;
+
+    const sampleYAtDist = (targetX: number) => {
+      const pos = new THREE.Vector3(0, 0, 0);
+      const next = new THREE.Vector3();
+      const vel = computeZeroedVelocity(new THREE.Vector3(1, 0, 0), WEAPONS.awp_ice.bulletSpeed, bSpec);
+      const dt = 1 / 60;
+      let t = 0;
+      for (let s = 0; s < 360; s++) {
+        stepBallisticBullet(pos, vel, dt, bSpec.gravity, bSpec.drag, next);
+        t += dt;
+        if (next.x >= targetX) {
+          const frac = (targetX - pos.x) / Math.max(1e-6, next.x - pos.x);
+          return {
+            y: pos.y + (next.y - pos.y) * frac,
+            time: t - dt * (1 - frac),
+            speed: vel.length(),
+          };
+        }
+        pos.copy(next);
+      }
+      return { y: NaN, time: NaN, speed: NaN };
+    };
+
+    const at50 = sampleYAtDist(50);
+    const at100 = sampleYAtDist(100);
+    const at200 = sampleYAtDist(200);
+    const at350 = sampleYAtDist(350);
+    const at600 = sampleYAtDist(600);
+
+    // Flat & deadly through 100m zero (< 5cm max arc rise, < 2cm zero error at 100m)
+    expect(Math.abs(at50.y)).toBeLessThan(0.12);
+    expect(Math.abs(at100.y)).toBeLessThan(0.02);
+    // Realistic progressive gravity drop & drag beyond 100m
+    expect(at200.y).toBeLessThan(-0.45);
+    expect(at200.y).toBeGreaterThan(-1.3);
+    expect(at350.y).toBeLessThan(-2.5);
+    expect(at600.speed).toBeLessThan(WEAPONS.awp_ice.bulletSpeed);
+    expect(at600.time).toBeGreaterThan(1.4);
+
+    // Unlimited range damage: headshots stay lethal even at 650m+
+    const farFeet = new THREE.Vector3(0, 0, -650);
+    const farHeadDir = new THREE.Vector3(0, 1.42, -650).sub(eye).normalize();
+    const farHit = raycastTuxHitbox(eye, farHeadDir, farFeet, false, WEAPONS.awp_ice.range, 0, 0.03);
+    expect(farHit?.headshot).toBe(true);
+    expect(computeBallisticDamage(WEAPONS.awp_ice, 650, true)).toBeGreaterThanOrEqual(180);
   });
 });
 

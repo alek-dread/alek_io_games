@@ -427,9 +427,16 @@ export class SoundEngine {
   private weaponBuffers = new Map<WeaponId, AudioBuffer>();
   private windSource: AudioBufferSourceNode | null = null;
   private windLfo: OscillatorNode | null = null;
+  private engineOscA: OscillatorNode | null = null;
+  private engineOscB: OscillatorNode | null = null;
+  private engineFilter: BiquadFilterNode | null = null;
+  private engineGain: GainNode | null = null;
 
   private volume = 0.7;
   private lastRemoteShotTime = 0;
+  private lastExplosionTime = 0;
+  private lastVehicleGunTime = 0;
+  private lastRicochetTime = 0;
   private lastWhizTime = 0;
   private primed = false;
   private gestureListenersBound = false;
@@ -439,7 +446,12 @@ export class SoundEngine {
   };
 
   private readonly onVisibilityChange = (): void => {
-    if (typeof document !== 'undefined' && document.visibilityState === 'visible' && this.ctx && this.ctx.state !== 'running') {
+    if (typeof document === 'undefined' || !this.ctx || this.ctx.state === 'closed') return;
+    if (document.visibilityState === 'hidden') {
+      if (this.ctx.state === 'running') {
+        void this.ctx.suspend().catch(() => {});
+      }
+    } else if (document.visibilityState === 'visible' && this.ctx.state !== 'running') {
       void this.ctx.resume().catch(() => {});
     }
   };
@@ -469,6 +481,22 @@ export class SoundEngine {
       }
     }
     this.stopAmbience();
+    if (this.engineOscA) {
+      try { this.engineOscA.stop(); this.engineOscA.disconnect(); } catch { /* ignore */ }
+      this.engineOscA = null;
+    }
+    if (this.engineOscB) {
+      try { this.engineOscB.stop(); this.engineOscB.disconnect(); } catch { /* ignore */ }
+      this.engineOscB = null;
+    }
+    if (this.engineFilter) {
+      try { this.engineFilter.disconnect(); } catch { /* ignore */ }
+      this.engineFilter = null;
+    }
+    if (this.engineGain) {
+      try { this.engineGain.disconnect(); } catch { /* ignore */ }
+      this.engineGain = null;
+    }
     if (this.ctx && this.ctx.state !== 'closed') {
       void this.ctx.close().catch(() => {});
     }
@@ -502,14 +530,14 @@ export class SoundEngine {
         this.masterGain = this.ctx.createGain();
         this.masterGain.gain.value = this.volume;
 
-        // Clean safety ceiling so real-world transient bangs stay crisp without pumping
+        // Tight peak-limiting ceiling prevents clipping under stacked explosions & full-auto firefights
         if (typeof this.ctx.createDynamicsCompressor === 'function') {
           this.compressor = this.ctx.createDynamicsCompressor();
-          this.compressor.threshold.value = -3;
+          this.compressor.threshold.value = -6;
           this.compressor.knee.value = 6;
-          this.compressor.ratio.value = 4;
-          this.compressor.attack.value = 0.004;
-          this.compressor.release.value = 0.09;
+          this.compressor.ratio.value = 12;
+          this.compressor.attack.value = 0.002;
+          this.compressor.release.value = 0.085;
           this.masterGain.connect(this.compressor);
           this.compressor.connect(this.ctx.destination);
         } else {
@@ -551,7 +579,9 @@ export class SoundEngine {
     }
 
     if (this.ctx.state !== 'running') {
-      void this.ctx.resume().catch(() => {});
+      void this.ctx.resume().then(() => {
+        if (this.ctx && this.ctx.state === 'running') this.primed = true;
+      }).catch(() => {});
     }
 
     // 1-sample silent wake buffer ensures Chromium/WebKit/PipeWire start rendering immediately
@@ -1278,9 +1308,14 @@ export class SoundEngine {
   /**
    * Shoulder-fired RPG-7X rocket ignition backblast + launch tube pop + propellant whoosh!
    */
-  playRocketLaunch(): void {
+  playRocketLaunch(distance = 0, pan = 0): void {
     if (!this.ensureReady() || !this.ctx || !this.masterGain || !this.noiseBuffer) return;
+    if (distance > 220) return;
     const now = this.ctx.currentTime;
+    const atten = distance <= 1.5 ? 1.0 : Math.max(0.06, 1 / (1 + distance * 0.025));
+    const bus = this.ctx.createGain();
+    bus.gain.value = 1.0;
+    this.connectWithPan(bus, distance < 2 ? 0 : pan);
 
     // 1. Pressurized launch tube backblast sub-thump
     const thump = this.ctx.createOscillator();
@@ -1288,33 +1323,35 @@ export class SoundEngine {
     thump.type = 'sine';
     thump.frequency.setValueAtTime(132, now);
     thump.frequency.exponentialRampToValueAtTime(28, now + 0.28);
-    tg.gain.setValueAtTime(1.0, now);
+    tg.gain.setValueAtTime(Math.max(0.004, 1.0 * atten), now);
     tg.gain.exponentialRampToValueAtTime(0.001, now + 0.3);
     thump.connect(tg);
-    tg.connect(this.masterGain);
+    tg.connect(bus);
     thump.start(now);
     thump.stop(now + 0.32);
 
     // 2. Metallic tube ignition bark
-    this.scheduleMechanicalAction(0, 420, 1180, 0.42, 0.065, 1.8);
+    if (distance < 40) {
+      this.scheduleMechanicalAction(0, 420, 1180, 0.42 * atten, 0.065, 1.8);
+    }
 
     // 3. Sustained rocket propellant ignition whoosh into alpine valley reverb
     const whoosh = this.ctx.createBufferSource();
     whoosh.buffer = this.noiseBuffer;
     const bp = this.ctx.createBiquadFilter();
     bp.type = 'bandpass';
-    bp.frequency.setValueAtTime(780, now);
+    bp.frequency.setValueAtTime(Math.max(320, 780 - distance * 2.5), now);
     bp.frequency.exponentialRampToValueAtTime(185, now + 0.68);
     bp.Q.value = 1.05;
     const wg = this.ctx.createGain();
-    wg.gain.setValueAtTime(0.84, now);
+    wg.gain.setValueAtTime(Math.max(0.004, 0.84 * atten), now);
     wg.gain.exponentialRampToValueAtTime(0.001, now + 0.72);
     whoosh.connect(bp);
     bp.connect(wg);
-    wg.connect(this.masterGain);
+    wg.connect(bus);
     if (this.reverbNode) {
       const wet = this.ctx.createGain();
-      wet.gain.value = 0.62;
+      wet.gain.value = Math.min(0.85, 0.62 * atten + 0.1);
       wg.connect(wet);
       wet.connect(this.reverbNode);
     }
@@ -1410,9 +1447,25 @@ export class SoundEngine {
   /**
    * Crisp knife-embed impact thud/tink when Recon's throwing knife sticks into a wall, crate, or metal!
    */
-  playKnifeImpact(metallic: boolean): void {
+  playKnifeImpact(metallic: boolean | string, distance = 0, pan = 0): void {
     if (!this.ensureReady() || !this.ctx || !this.masterGain || !this.noiseBuffer) return;
-    this.scheduleMechanicalAction(0, metallic ? 2800 : 720, metallic ? 4900 : 1550, metallic ? 0.24 : 0.28, 0.045, metallic ? 6.4 : 2.2);
+    if (distance > 45) return;
+    const isMetal = typeof metallic === 'boolean' ? metallic : metallic === 'metal';
+    const atten = distance <= 1.5 ? 1.0 : Math.max(0.08, 1 / (1 + distance * 0.08));
+    const now = this.ctx.currentTime;
+    const src = this.ctx.createBufferSource();
+    src.buffer = this.noiseBuffer;
+    const bp = this.ctx.createBiquadFilter();
+    bp.type = 'bandpass';
+    bp.frequency.setValueAtTime(isMetal ? 3200 : 880, now);
+    bp.Q.value = isMetal ? 5.6 : 2.1;
+    const g = this.ctx.createGain();
+    g.gain.setValueAtTime(Math.max(0.004, (isMetal ? 0.24 : 0.28) * atten), now);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 0.05);
+    src.connect(bp);
+    bp.connect(g);
+    this.connectWithPan(g, distance < 1.5 ? 0 : pan);
+    src.start(now, Math.random() * 0.4, 0.06);
   }
 
   /**
@@ -1427,24 +1480,26 @@ export class SoundEngine {
   /**
    * Adhesive Velcro-thump + short electronic arming beep when a sticky C4 charge attaches to a surface!
    */
-  playC4Stick(): void {
+  playC4Stick(distance = 0, pan = 0): void {
     if (!this.ensureReady() || !this.ctx || !this.masterGain || !this.noiseBuffer) return;
+    if (distance > 45) return;
     const now = this.ctx.currentTime;
-    this.scheduleMechanicalAction(0, 360, 920, 0.26, 0.04, 1.8);
+    const atten = distance <= 1.5 ? 1.0 : Math.max(0.08, 1 / (1 + distance * 0.07));
+    this.scheduleMechanicalAction(0, 360, 920, 0.26 * atten, 0.04, 1.8);
     const beep = this.ctx.createOscillator();
     const bg = this.ctx.createGain();
     beep.type = 'sine';
     beep.frequency.setValueAtTime(2250, now + 0.04);
     bg.gain.setValueAtTime(0.0001, now);
-    bg.gain.setValueAtTime(0.11, now + 0.04);
+    bg.gain.setValueAtTime(Math.max(0.004, 0.11 * atten), now + 0.04);
     bg.gain.exponentialRampToValueAtTime(0.001, now + 0.105);
     beep.connect(bg);
-    bg.connect(this.masterGain);
+    this.connectWithPan(bg, distance < 1.5 ? 0 : pan);
     beep.start(now + 0.04);
     beep.stop(now + 0.115);
   }
 
-  playFootstep(onSnow: boolean): void {
+  playFootstep(onSnow: boolean, gain = 1, pan = 0, muffled = false): void {
     if (!this.ensureReady() || !this.ctx || !this.masterGain || !this.noiseBuffer) return;
     const now = this.ctx.currentTime;
 
@@ -1455,7 +1510,7 @@ export class SoundEngine {
     const lp = this.ctx.createBiquadFilter();
     lp.type = 'lowpass';
     lp.frequency.setValueAtTime(
-      onSnow ? 880 + Math.random() * 240 : 520 + Math.random() * 140,
+      muffled ? 380 : onSnow ? 880 + Math.random() * 240 : 520 + Math.random() * 140,
       now
     );
     lp.Q.value = 0.55;
@@ -1466,7 +1521,7 @@ export class SoundEngine {
 
     const g = this.ctx.createGain();
     const dur = onSnow ? 0.082 : 0.055;
-    const peak = onSnow ? 0.042 : 0.052;
+    const peak = gain * (onSnow ? 0.042 : 0.052);
     g.gain.setValueAtTime(0.001, now);
     g.gain.linearRampToValueAtTime(peak, now + (onSnow ? 0.016 : 0.006));
     g.gain.exponentialRampToValueAtTime(0.001, now + dur);
@@ -1474,14 +1529,17 @@ export class SoundEngine {
     src.connect(lp);
     lp.connect(hp);
     hp.connect(g);
-    g.connect(this.masterGain);
+    this.connectWithPan(g, pan);
     src.start(now, Math.random() * 0.8, dur + 0.015);
   }
 
   playExplosion(distance = 0, pan = 0): void {
     if (!this.ensureReady() || !this.ctx || !this.masterGain || !this.noiseBuffer) return;
+    if (distance > 260) return;
     const now = this.ctx.currentTime;
-    const atten = Math.max(0.07, 1 / (1 + distance * 0.028));
+    if (distance > 18 && now - this.lastExplosionTime < 0.045) return;
+    this.lastExplosionTime = now;
+    const atten = Math.max(0.06, 1 / (1 + distance * 0.028));
 
     const expOut = this.ctx.createGain();
     expOut.gain.value = 1.0;
@@ -1682,14 +1740,17 @@ export class SoundEngine {
   /**
    * 125mm Main Battle Tank smoothbore cannon blast: concussive chest boom + steel breech recoil clang!
    */
-  playTankCannon(distance = 0): void {
+  playTankCannon(distance = 0, pan = 0): void {
     if (!this.ensureReady() || !this.ctx || !this.masterGain || !this.noiseBuffer) return;
+    if (distance > 260) return;
     const now = this.ctx.currentTime;
-    const atten = Math.max(0.08, 1 / (1 + distance * 0.018));
+    if (distance > 20 && now - this.lastVehicleGunTime < 0.03) return;
+    this.lastVehicleGunTime = now;
+    const atten = Math.max(0.06, 1 / (1 + distance * 0.018));
 
     const out = this.ctx.createGain();
     out.gain.value = 1.0;
-    out.connect(this.masterGain);
+    this.connectWithPan(out, distance < 2 ? 0 : pan);
     if (this.reverbNode) {
       const wet = this.ctx.createGain();
       wet.gain.value = Math.min(1.0, 0.68 * atten + 0.14);
@@ -1737,8 +1798,11 @@ export class SoundEngine {
    */
   playAutocannon(distance = 0, pan = 0): void {
     if (!this.ensureReady() || !this.ctx || !this.masterGain || !this.noiseBuffer) return;
+    if (distance > 220) return;
     const now = this.ctx.currentTime;
-    const atten = Math.max(0.07, 1 / (1 + distance * 0.024));
+    if (distance > 20 && now - this.lastVehicleGunTime < 0.025) return;
+    this.lastVehicleGunTime = now;
+    const atten = Math.max(0.06, 1 / (1 + distance * 0.024));
     const bus = this.ctx.createGain();
     bus.gain.value = 1.0;
     this.connectWithPan(bus, distance < 2 ? 0 : pan);
@@ -1775,8 +1839,11 @@ export class SoundEngine {
    */
   playHeavyMg(distance = 0, pan = 0): void {
     if (!this.ensureReady() || !this.ctx || !this.masterGain || !this.noiseBuffer) return;
+    if (distance > 200) return;
     const now = this.ctx.currentTime;
-    const atten = Math.max(0.06, 1 / (1 + distance * 0.026));
+    if (distance > 20 && now - this.lastVehicleGunTime < 0.025) return;
+    this.lastVehicleGunTime = now;
+    const atten = Math.max(0.05, 1 / (1 + distance * 0.026));
     const bus = this.ctx.createGain();
     bus.gain.value = 1.0;
     this.connectWithPan(bus, distance < 2 ? 0 : pan);
@@ -1811,9 +1878,12 @@ export class SoundEngine {
   /**
    * Metallic ricochet ping when small-arms rounds glance off heavy tank armor!
    */
-  playArmorRicochet(distance = 0): void {
+  playArmorRicochet(distance = 0, pan = 0): void {
     if (!this.ensureReady() || !this.ctx || !this.masterGain) return;
+    if (distance > 120) return;
     const now = this.ctx.currentTime;
+    if (now - this.lastRicochetTime < 0.035) return;
+    this.lastRicochetTime = now;
     const atten = Math.max(0.08, 1 / (1 + distance * 0.04));
     const osc = this.ctx.createOscillator();
     const g = this.ctx.createGain();
@@ -1824,33 +1894,61 @@ export class SoundEngine {
     g.gain.setValueAtTime(Math.max(0.004, 0.28 * atten), now);
     g.gain.exponentialRampToValueAtTime(0.001, now + 0.18);
     osc.connect(g);
-    g.connect(this.masterGain);
+    this.connectWithPan(g, distance < 2 ? 0 : pan);
     osc.start(now);
     osc.stop(now + 0.19);
   }
 
   /**
-   * Short pulsed diesel/turbine engine rumble tick while driving a vehicle (zero stuck oscillators!).
+   * Smooth continuous dual-oscillator diesel/turbine engine loop for driven vehicles
+   * (eliminates choppy oscillator pulsing and cleanly ramps off when disembarking).
+   */
+  updateVehicleEngine(active: boolean, isHeavy: boolean, rpmRatio: number): void {
+    if (!active || !this.ctx || !this.masterGain || this.ctx.state !== 'running') {
+      if (this.engineGain && this.ctx && this.ctx.state === 'running') {
+        const now = this.ctx.currentTime;
+        this.engineGain.gain.setTargetAtTime(0.0001, now, 0.04);
+      }
+      return;
+    }
+    const now = this.ctx.currentTime;
+    if (!this.engineOscA || !this.engineOscB || !this.engineFilter || !this.engineGain) {
+      try {
+        const oscA = this.ctx.createOscillator();
+        const oscB = this.ctx.createOscillator();
+        const filter = this.ctx.createBiquadFilter();
+        const gain = this.ctx.createGain();
+        oscA.type = 'sawtooth';
+        oscB.type = 'triangle';
+        filter.type = 'lowpass';
+        filter.Q.value = 1.4;
+        gain.gain.value = 0.0001;
+        oscA.connect(filter);
+        oscB.connect(filter);
+        filter.connect(gain);
+        gain.connect(this.masterGain);
+        oscA.start(now);
+        oscB.start(now);
+        this.engineOscA = oscA;
+        this.engineOscB = oscB;
+        this.engineFilter = filter;
+        this.engineGain = gain;
+      } catch {
+        return;
+      }
+    }
+    const r = Math.max(0, Math.min(1, rpmRatio));
+    const baseFreq = isHeavy ? 32 + r * 30 : 48 + r * 58;
+    this.engineOscA.frequency.setTargetAtTime(baseFreq, now, 0.06);
+    this.engineOscB.frequency.setTargetAtTime(baseFreq * (isHeavy ? 1.5 : 2.0), now, 0.06);
+    this.engineFilter.frequency.setTargetAtTime(isHeavy ? 125 + r * 120 : 195 + r * 210, now, 0.07);
+    this.engineGain.gain.setTargetAtTime(0.055 + r * 0.065, now, 0.06);
+  }
+
+  /**
+   * Short pulsed diesel/turbine engine rumble tick while driving a vehicle (legacy fallback).
    */
   playVehicleEnginePulse(isHeavy: boolean, speedRatio: number): void {
-    if (!this.ensureReady() || !this.ctx || !this.masterGain) return;
-    const now = this.ctx.currentTime;
-    const osc = this.ctx.createOscillator();
-    const lp = this.ctx.createBiquadFilter();
-    const g = this.ctx.createGain();
-    osc.type = 'sawtooth';
-    const baseFreq = isHeavy ? 34 + speedRatio * 26 : 52 + speedRatio * 55;
-    osc.frequency.setValueAtTime(baseFreq, now);
-    osc.frequency.linearRampToValueAtTime(baseFreq * 1.06, now + 0.14);
-    lp.type = 'lowpass';
-    lp.frequency.setValueAtTime(isHeavy ? 145 + speedRatio * 90 : 220 + speedRatio * 180, now);
-    g.gain.setValueAtTime(0.002, now);
-    g.gain.linearRampToValueAtTime(0.11 + speedRatio * 0.06, now + 0.04);
-    g.gain.exponentialRampToValueAtTime(0.002, now + 0.17);
-    osc.connect(lp);
-    lp.connect(g);
-    g.connect(this.masterGain);
-    osc.start(now);
-    osc.stop(now + 0.18);
+    this.updateVehicleEngine(true, isHeavy, speedRatio);
   }
 }

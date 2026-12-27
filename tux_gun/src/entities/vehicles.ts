@@ -362,8 +362,15 @@ function makeVehicleDataTexture(
   }
 
   const tex = new THREE.DataTexture(data, size, size, THREE.RGBAFormat);
+  if (!kind.endsWith('_bump')) {
+    tex.colorSpace = THREE.SRGBColorSpace;
+  }
   tex.wrapS = THREE.RepeatWrapping;
   tex.wrapT = THREE.RepeatWrapping;
+  tex.generateMipmaps = true;
+  tex.minFilter = THREE.LinearMipmapLinearFilter;
+  tex.magFilter = THREE.LinearFilter;
+  tex.anisotropy = 4;
   const isTrack = kind === 'track_tread' || kind === 'track_bump';
   tex.repeat.set(isTrack ? 1 : 2, isTrack ? 6 : 2);
   tex.needsUpdate = true;
@@ -1410,6 +1417,7 @@ export class MilitaryVehicle {
   private antennaRollVel = 0;
   private idlePhase = 0;
   private brakingActive = false;
+  private wasGrounded = false;
 
   hp: number;
   readonly maxHp: number;
@@ -1516,9 +1524,12 @@ export class MilitaryVehicle {
     });
     if (!fitted) return false;
     fitted.position.set(x, y, z);
-    // Keep external stowage out of camera self-occlusion raycasts
+    // Keep external stowage out of camera self-occlusion raycasts and shadow passes
     fitted.traverse((obj) => {
-      if ((obj as THREE.Mesh).isMesh) obj.raycast = () => {};
+      if ((obj as THREE.Mesh).isMesh) {
+        obj.raycast = () => {};
+        if (!castShadow) obj.userData.noShadow = true;
+      }
     });
     parent.add(fitted);
     return true;
@@ -2400,7 +2411,7 @@ export class MilitaryVehicle {
   setCastShadow(enabled: boolean): void {
     this.root.traverse((obj) => {
       const mesh = obj as THREE.Mesh;
-      if (mesh.isMesh && mesh.parent !== this.muzzleFlashGroup) {
+      if (mesh.isMesh && mesh.parent !== this.muzzleFlashGroup && !mesh.userData.noShadow) {
         const mat = mesh.material as THREE.Material;
         mesh.castShadow = enabled && !mat.transparent;
       }
@@ -2819,7 +2830,15 @@ export class MilitaryVehicle {
 
     const preX = this.pos.x;
     const preZ = this.pos.z;
-    const moveRes = collision.resolveCharacterMove(this.pos, this.vel, this.spec.radius, this.spec.height, clampedDt);
+    const moveRes = collision.resolveCharacterMove(
+      this.pos,
+      this.vel,
+      this.spec.radius,
+      this.spec.height,
+      clampedDt,
+      this.wasGrounded
+    );
+    this.wasGrounded = moveRes.grounded;
     if (moveRes.hitWall) {
       const actualVx = (this.pos.x - preX) / clampedDt;
       const actualVz = (this.pos.z - preZ) / clampedDt;
@@ -3348,30 +3367,75 @@ export class MilitaryVehicle {
     return res;
   }
 
-  getSafeExitPosition(collision: CollisionWorld, out = new THREE.Vector3()): THREE.Vector3 {
+  getSafeExitPosition(
+    collision: CollisionWorld,
+    out = new THREE.Vector3(),
+    otherVehicles?: readonly MilitaryVehicle[],
+    wrecks?: readonly VehicleWreck[]
+  ): THREE.Vector3 {
     const rightX = Math.cos(this.yaw);
     const rightZ = -Math.sin(this.yaw);
     const fwdX = -Math.sin(this.yaw);
     const fwdZ = -Math.cos(this.yaw);
-    const dist = this.spec.halfW + 1.45;
+    const sideD = this.spec.halfW + 1.45;
+    const endD = this.spec.halfL + 1.5;
+    const diagW = this.spec.halfW + 1.2;
+    const diagL = this.spec.halfL * 0.72;
     const candidates: Array<[number, number]> = [
-      [this.pos.x - rightX * dist, this.pos.z - rightZ * dist],
-      [this.pos.x + rightX * dist, this.pos.z + rightZ * dist],
-      [this.pos.x - fwdX * (this.spec.halfL + 1.5), this.pos.z - fwdZ * (this.spec.halfL + 1.5)],
-      [this.pos.x + fwdX * (this.spec.halfL + 1.5), this.pos.z + fwdZ * (this.spec.halfL + 1.5)],
+      [this.pos.x - rightX * sideD, this.pos.z - rightZ * sideD],
+      [this.pos.x + rightX * sideD, this.pos.z + rightZ * sideD],
+      [this.pos.x - fwdX * endD, this.pos.z - fwdZ * endD],
+      [this.pos.x + fwdX * endD, this.pos.z + fwdZ * endD],
+      [this.pos.x - rightX * diagW - fwdX * diagL, this.pos.z - rightZ * diagW - fwdZ * diagL],
+      [this.pos.x + rightX * diagW - fwdX * diagL, this.pos.z + rightZ * diagW - fwdZ * diagL],
     ];
+    const centerOrigin = new THREE.Vector3(this.pos.x, this.pos.y + 1.25, this.pos.z);
+    const probeEye = new THREE.Vector3();
+    const probe = new THREE.Vector3();
+    const vel = new THREE.Vector3();
     for (const [cx, cz] of candidates) {
       const clampedX = Math.max(-collision.playableBound + 2, Math.min(collision.playableBound - 2, cx));
       const clampedZ = Math.max(-collision.playableBound + 2, Math.min(collision.playableBound - 2, cz));
       const cy = collision.sampleFloorHeight(clampedX, this.pos.y + 1.0, clampedZ, 0.45).y;
-      const probe = new THREE.Vector3(clampedX, cy + 0.05, clampedZ);
-      const vel = new THREE.Vector3();
+      if (Math.abs(cy - this.pos.y) > 2.4) continue;
+      if (!collision.hasHeadroom(clampedX, cy, clampedZ, 0.44, 1.78)) continue;
+      probeEye.set(clampedX, cy + 1.25, clampedZ);
+      if (!collision.hasLineOfSight(centerOrigin, probeEye)) continue;
+      // Avoid ejecting inside another live vehicle or burning wreck
+      let blockedByVeh = false;
+      if (otherVehicles) {
+        for (let i = 0; i < otherVehicles.length; i++) {
+          const ov = otherVehicles[i];
+          if (!ov.alive || ov === this) continue;
+          if (Math.hypot(clampedX - ov.pos.x, clampedZ - ov.pos.z) < ov.spec.radius + 0.6) {
+            blockedByVeh = true;
+            break;
+          }
+        }
+      }
+      if (!blockedByVeh && wrecks) {
+        for (let i = 0; i < wrecks.length; i++) {
+          const w = wrecks[i];
+          if (Math.hypot(clampedX - w.pos.x, clampedZ - w.pos.z) < w.spec.radius + 0.6) {
+            blockedByVeh = true;
+            break;
+          }
+        }
+      }
+      if (blockedByVeh) continue;
+      probe.set(clampedX, cy + 0.05, clampedZ);
+      vel.set(0, 0, 0);
       const res = collision.resolveCharacterMove(probe, vel, 0.44, 1.78, 0.016);
       if (!res.hitWall) {
         return out.copy(probe);
       }
     }
-    return out.set(this.pos.x, this.pos.y + this.spec.height + 0.25, this.pos.z);
+    // Roof fallback: ensure we don't clip into low hangar/bridge ceilings
+    const roofY = this.pos.y + this.getHullDeckHeight() + 0.15;
+    if (collision.hasHeadroom(this.pos.x, roofY, this.pos.z, 0.44, 1.78)) {
+      return out.set(this.pos.x, roofY, this.pos.z);
+    }
+    return out.set(this.pos.x, this.pos.y + 0.25, this.pos.z);
   }
 
   getHudState(
@@ -3433,6 +3497,10 @@ export class MilitaryVehicle {
   }
 
   dispose(): void {
+    for (let i = 0; i < this.instancedWheelGroups.length; i++) {
+      this.instancedWheelGroups[i].mesh.dispose();
+    }
+    this.instancedWheelGroups.length = 0;
     for (let i = 0; i < this.ownedGeos.length; i++) {
       this.ownedGeos[i].dispose();
     }
@@ -3475,6 +3543,7 @@ export class VehicleWreck {
   private smokeAccum = 0;
   private turretSmokeAccum = 0;
   private secondaryCookoffDone = false;
+  private tmpSmokePos = new THREE.Vector3();
 
   constructor(source: MilitaryVehicle, cache: VehicleAssetCache, castShadow: boolean) {
     this.type = source.type;
@@ -3736,7 +3805,8 @@ export class VehicleWreck {
     const smokeInterval = burning ? 0.11 : this.age < 19.5 ? 0.26 : 99;
     if (this.smokeAccum >= smokeInterval) {
       this.smokeAccum = 0;
-      onSmoke(new THREE.Vector3(this.pos.x, this.pos.y + 1.45, this.pos.z), burning, true);
+      this.tmpSmokePos.set(this.pos.x, this.pos.y + 1.45, this.pos.z);
+      onSmoke(this.tmpSmokePos, burning, true);
     }
 
     // Smoothly sink wreck into desert floor during final 3 seconds before cleanup
@@ -3783,6 +3853,15 @@ export class VehicleWreck {
       return true;
     }
     return false;
+  }
+
+  setCastShadow(enabled: boolean): void {
+    this.root.traverse((obj) => {
+      const mesh = obj as THREE.Mesh;
+      if (mesh.isMesh && mesh !== this.emberCore) {
+        mesh.castShadow = enabled;
+      }
+    });
   }
 
   dispose(): void {

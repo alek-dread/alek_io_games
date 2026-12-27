@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { dressGround } from './groundDetail';
 import type { CapturePointDef, Team } from '../types';
 import { CollisionWorld, type ColliderSurface, type RampDir } from '../engine/collision';
 import {
@@ -198,17 +199,20 @@ export function buildIronBasinMap(
   };
   const addFloodlightMast = (x: number, z: number, facingRad = 0) => {
     const y = getIronTerrainHeight(x, z);
-    collision.addBox(x, y + 0.375, z, 0.9, 0.75, 0.9, 'concrete');
-    collision.addCylinder(x, y + 0.75, y + 8.8, z, 0.2, 'metal');
     const isHqPad = Math.abs(z) > 118;
-    if (isHqPad && props.has('light_tower')) {
+    const useLightTower = isHqPad && props.has('light_tower');
+    const mastH = useLightTower ? getUniformHeight('light_tower', 1.85, 5.2, 2.35) : 8.8;
+    collision.addBox(x, y + 0.375, z, 0.9, 0.75, 0.9, 'concrete');
+    collision.addCylinder(x, y + 0.75, y + mastH, z, 0.2, 'metal');
+    if (useLightTower) {
       props.addFitted('light_tower', x, y, z, 1.85, 5.2, 2.35, facingRad, undefined, true);
-      const h = getUniformHeight('light_tower', 1.85, 5.2, 2.35);
-      batcher.addBox('lampGlow', x + Math.sin(facingRad) * 0.16, y + h * 0.88, z + Math.cos(facingRad) * 0.16, 0.68, 0.18, 0.24, facingRad);
+      batcher.addBox('lampGlow', x + Math.sin(facingRad) * 0.16, y + mastH * 0.88, z + Math.cos(facingRad) * 0.16, 0.68, 0.18, 0.24, facingRad);
     } else if (props.has('street_lamp')) {
       props.addFitted('street_lamp', x, y, z, 4.4, 8.6, 1.1, facingRad + Math.PI * 0.5, 0x9aa4ac, true);
       const h = getUniformHeight('street_lamp', 4.4, 8.6, 1.1);
-      batcher.addBox('lampGlow', x + Math.sin(facingRad) * 1.35, y + h * 0.96, z + Math.cos(facingRad) * 1.35, 0.68, 0.14, 0.32, facingRad);
+      for (const s of [-1, 1]) {
+        batcher.addBox('lampGlow', x + s * Math.sin(facingRad) * 1.35, y + h * 0.96, z + s * Math.cos(facingRad) * 1.35, 0.68, 0.14, 0.32, facingRad);
+      }
     } else {
       batcher.addCylinder('steelDark', x, y + 4.4, z, 0.15, 0.24, 8.8, 7);
       batcher.addBox('concreteDark', x, y + 0.375, z, 0.9, 0.75, 0.9);
@@ -243,7 +247,7 @@ export function buildIronBasinMap(
   ) => {
     const y = getIronTerrainHeight(x, z);
     const padMesh = new THREE.Mesh(repairPadGeo, repairPadMat);
-    padMesh.position.set(x, y + 0.14, z);
+    padMesh.position.set(x, y + 0.032, z);
     padMesh.receiveShadow = true;
     root.add(padMesh);
     minimapRects.push({ x, z, w: 11, d: 11, color: '#22c55e' });
@@ -300,7 +304,7 @@ export function buildIronBasinMap(
   // ZONE 1: HQ BLUE — «БРОНЕБАЗА ЯДРО» (South: x=0, z=+154)
   // =========================================================================
   const hqBlueY = getIronTerrainHeight(0, 154);
-  batcher.addBox('asphalt', 0, hqBlueY + 0.03, 154, 66, 0.14, 38);
+  batcher.addBox('asphalt', 0, hqBlueY - 0.055, 154, 62, 0.14, 38);
 
   // Protective revetments leaving 3 wide 16m+ tank exits (West, Center, East)
   addSolid('concrete', -24, hqBlueY, 134, 14, 3.2, 1.5, 'concrete', '#7c766b');
@@ -328,12 +332,14 @@ export function buildIronBasinMap(
   // ZONE 2: HQ RED — «ТАНКОВЫЙ ПЛАЦДАРМ РУТ» (North: x=0, z=-154)
   // =========================================================================
   const hqRedY = getIronTerrainHeight(0, -154);
-  batcher.addBox('asphalt', 0, hqRedY + 0.03, -154, 66, 0.14, 38);
+  batcher.addBox('asphalt', 0, hqRedY - 0.055, -154, 62, 0.14, 38);
 
   addSolid('concrete', -24, hqRedY, -134, 14, 3.2, 1.5, 'concrete', '#7c766b');
   addSolid('concrete', 24, hqRedY, -134, 14, 3.2, 1.5, 'concrete', '#7c766b');
   addSolid('accentRed', -24, hqRedY + 2.85, -133.9, 13.8, 0.38, 1.6, 'concrete');
   addSolid('accentRed', 24, hqRedY + 2.85, -133.9, 13.8, 0.38, 1.6, 'concrete');
+  batcher.addGateTrim(134, hqBlueY, 17, 1.5, 3.2);
+  batcher.addGateTrim(-134, hqRedY, 17, 1.5, 3.2);
   addSolid('containerRed', -28, hqRedY, -168, 9.0, 3.2, 3.2, 'metal', '#8c2d2d');
   addSolid('containerHazard', 28, hqRedY, -168, 9.0, 3.2, 3.2, 'metal', '#b4741c');
   addSolid('steelDark', -7.2, hqRedY, -168, 0.7, 5.8, 0.7, 'metal');
@@ -355,9 +361,9 @@ export function buildIronBasinMap(
   // Upper deck at y = 4.6m (wide 20m roadway for twin tanks!) over dry wadi floor at y = -3.3m (7.5m clearance!)
   const bridgeDeckY = 4.6;
   const approachY = 1.2; // matches FLAT_PADS at (0, ±36)
-  // Main Armored Viaduct Span (z = -17..+17, x = -10.4..+10.4)
+  // Main Armored Viaduct Span (z = -17..+17, x = -10.4..+10.4) — asphalt flush with deck collider
   addSolid('concreteDark', 0, bridgeDeckY - 0.7, 0, 20.8, 0.7, 34.0, 'concrete', '#6c727a');
-  batcher.addBox('asphalt', 0, bridgeDeckY + 0.04, 0, 18.8, 0.08, 33.8);
+  batcher.addBox('asphalt', 0, bridgeDeckY + 0.008, 0, 18.8, 0.016, 33.8);
   // Low armored Jersey guardrails along East & West bridge edges (leave clean 18.8m lane inside!)
   addSolid('concrete', -10.1, bridgeDeckY, 0, 0.8, 1.15, 34.0, 'concrete');
   addSolid('concrete', 10.1, bridgeDeckY, 0, 0.8, 1.15, 34.0, 'concrete');
@@ -425,7 +431,7 @@ export function buildIronBasinMap(
   const aBaseX = -124;
   const aBaseZ = 10;
   const aY = getIronTerrainHeight(-112, 10);
-  batcher.addBox('asphalt', -112, aY + 0.03, 10, 46, 0.14, 48);
+  batcher.addBox('asphalt', -112, aY - 0.055, 10, 46, 0.14, 48);
 
   // Giant Drive-Through Tank Assembly Hall (x: -135..-113, z: -8..+28, h: 9.2m)
   // Tanks can roll straight through North/South 14m gates OR exit East toward Courtyard Flag A!
@@ -458,6 +464,7 @@ export function buildIronBasinMap(
   }
   for (const bzOff of [-12, -4, 4, 12]) {
     batcher.addBox('steelDark', aBaseX - 11.7, aY + fH * 0.5, aBaseZ + bzOff, 0.65, fH, 0.75); // exterior wall buttresses
+    collision.addBox(aBaseX - 11.7, aY + fH * 0.5, aBaseZ + bzOff, 0.65, fH, 0.75, 'metal');
   }
 
   // Interior West Infantry Catwalk (+4.2m elevation, safe from tanks, ideal for RPG/C4 ambush!)
@@ -482,7 +489,7 @@ export function buildIronBasinMap(
   // ZONE 5: SECTOR B — «НЕФТЕБАЗА» (East: x=+112, z=-10)
   // =========================================================================
   const bY = getIronTerrainHeight(112, -10);
-  batcher.addBox('asphalt', 112, bY + 0.03, -10, 48, 0.14, 46);
+  batcher.addBox('asphalt', 112, bY - 0.055, -10, 48, 0.14, 46);
 
   // Three Massive Cylindrical Fuel Silos + Interconnecting Overhead Transfer Pipelines & Dome Vents!
   for (const [sx, sz, colMat] of [
@@ -541,7 +548,7 @@ export function buildIronBasinMap(
   const dX = -64;
   const dZ = 84;
   const dY = getIronTerrainHeight(dX, dZ);
-  batcher.addBox('asphalt', dX, dY + 0.03, dZ, 38, 0.14, 34);
+  batcher.addBox('asphalt', dX, dY - 0.055, dZ, 38, 0.14, 34);
 
   // Hull-Down Tank Berms facing North & East across the Wadi & Central Highway!
   addHullDownBerm(dX - 10, dZ - 16, 9.5, 1.5);
@@ -566,7 +573,7 @@ export function buildIronBasinMap(
   const eX = 64;
   const eZ = -84;
   const eY = getIronTerrainHeight(eX, eZ);
-  batcher.addBox('asphalt', eX, eY + 0.03, eZ, 38, 0.14, 34);
+  batcher.addBox('asphalt', eX, eY - 0.055, eZ, 38, 0.14, 34);
 
   // Hull-Down Tank Berms facing South & West across the Wadi & Central Highway!
   addHullDownBerm(eX - 10, eZ + 16, 9.5, 1.5);
@@ -607,6 +614,7 @@ export function buildIronBasinMap(
   const pedMesh = new THREE.Mesh(pedGeo, mastMat);
   pedMesh.position.y = -0.55;
   const ironRadarGlb = assets?.createFittedGroup('radar_dish', 4.8, 4.8, 3.6, {
+    ownedMaterials: disposableMats,
     castShadow: shadowsEnabled,
     receiveShadow: true,
     uniformScale: true,
@@ -629,6 +637,7 @@ export function buildIronBasinMap(
   }
   root.add(radarDish);
   collision.addCylinder(eX + 14, eY + 4.2, eY + 6.2, eZ - 7, 0.65, 'metal');
+  collision.addEllipsoid(eX + 14, eY + 6.8, eZ - 7, 2.35, 1.95, 2.35, 'metal');
 
   // Tall Radio Tower + Blinking Aviation Beacon near Sector E (HDR emissive bloom!)
   const towerX = eX + 20;
@@ -761,7 +770,7 @@ export function buildIronBasinMap(
     const sy = 1.4 + rand() * 2.2;
     const sz = 2.0 + rand() * 3.0;
     rockPositions.push({ x, y, z, sx, sy, sz, rot: rand() * Math.PI * 2 });
-    collision.addEllipsoid(x, y + sy * 0.32, z, sx * 0.88, sy * 0.88, sz * 0.88, 'rock');
+    collision.addEllipsoid(x, y + sy * 0.6, z, sx * 0.9, sy * 0.92, sz * 0.9, 'rock');
   }
 
   const dummy = new THREE.Object3D();
@@ -902,6 +911,7 @@ export function buildIronBasinMap(
 
   // Flush all batched GPU-instanced CC0 polygonal props!
   props.flush(root, shadowsEnabled, extraShadowCasters, extraDisposers);
+  extraDisposers.push(dressGround(collision, terrainMesh.material as THREE.Material, mats.asphalt));
 
   // =========================================================================
   // CAPTURE POINT FLAGPOLES (A - E)
@@ -942,10 +952,11 @@ export function buildIronBasinMap(
       color: cp.initialOwner === 'blue' ? 0x38bdf8 : cp.initialOwner === 'red' ? 0xf87171 : 0xf8fafc,
       transparent: true,
       opacity: 0.55,
+      depthWrite: false,
       side: THREE.DoubleSide,
     });
     const ringMesh = new THREE.Mesh(ringGeo, ringMat);
-    ringMesh.position.set(cp.x, y + 0.18, cp.z);
+    ringMesh.position.set(cp.x, y + 0.06, cp.z);
     root.add(ringMesh);
     disposableMats.push(flagMat, ringMat);
 
@@ -1266,6 +1277,7 @@ export function buildIronBasinMap(
     beaconLight,
     heliRotor,
     update,
+    prepareView: props.visibility.prepareView,
     updateFlagVisual,
     setShadowsEnabled,
     dispose,
