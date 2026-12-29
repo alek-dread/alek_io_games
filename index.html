@@ -3,9 +3,9 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <meta name="description" content="Alek IO Games — коллекция браузерных игр: Tank Trouble Classic и TUX GUN. Играйте прямо в браузере без установки." />
+  <meta name="description" content="Alek IO Games — коллекция браузерных игр и интерактивных симуляций: Tank Trouble Classic, TUX GUN и 3D-лаборатория опыта Юнга." />
   <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; base-uri 'self'; form-action 'none';" />
-  <title>Alek IO Games — Коллекция браузерных игр</title>
+  <title>Alek IO Games — Игры и интерактивные симуляции</title>
   <link
     rel="icon"
     type="image/svg+xml"
@@ -29,13 +29,13 @@
           </svg>
         </div>
         <div>
-          <span class="brand-kicker" data-i18n="kicker">КОЛЛЕКЦИЯ БРАУЗЕРНЫХ ИГР</span>
+          <span class="brand-kicker" data-i18n="kicker">ИГРЫ И ИНТЕРАКТИВНЫЕ СИМУЛЯЦИИ</span>
           <h1 class="brand-title">ALEK <span>IO</span> GAMES</h1>
         </div>
       </div>
 
       <div class="header-actions">
-        <span class="games-count" id="games-count" data-i18n="gamesCount">2 игры</span>
+        <span class="games-count" id="games-count" data-i18n="gamesCount">3 проекта</span>
         <div class="lang-switch" role="group" aria-label="Language">
           <button type="button" class="lang-btn active" data-lang="ru">RU</button>
           <button type="button" class="lang-btn" data-lang="en">EN</button>
@@ -46,7 +46,7 @@
     <main class="main-content">
       <section class="hero">
         <p class="hero-lead" data-i18n="heroLead">
-          Запускайте игры мгновенно прямо в браузере — без скачивания, регистрации и лишних зависимостей.
+          Запускайте браузерные игры и интерактивные физические симуляции мгновенно — без скачивания, регистрации и лишних зависимостей.
         </p>
       </section>
 
@@ -240,11 +240,138 @@
             </div>
           </a>
         </article>
+
+        <!-- Project 3: Young's Double-Slit 3D Lab -->
+        <article class="game-card card-slit">
+          <a class="card-link-wrap" href="./double_slit/">
+            <div class="card-art art-slit" aria-hidden="true">
+              <svg viewBox="0 0 480 240" width="100%" height="100%" preserveAspectRatio="xMidYMid slice">
+                <defs>
+                  <linearGradient id="lab-bg" x1="0" y1="0" x2="1" y2="1">
+                    <stop offset="0%" stop-color="#050b18" />
+                    <stop offset="55%" stop-color="#0a1628" />
+                    <stop offset="100%" stop-color="#081f2a" />
+                  </linearGradient>
+                  <linearGradient id="laser-beam" x1="0" y1="0" x2="1" y2="0">
+                    <stop offset="0%" stop-color="#34d399" stop-opacity="0.95" />
+                    <stop offset="100%" stop-color="#22d3ee" stop-opacity="0.55" />
+                  </linearGradient>
+                  <radialGradient id="slit-glow" cx="50%" cy="50%" r="50%">
+                    <stop offset="0%" stop-color="#34d399" stop-opacity="0.4" />
+                    <stop offset="100%" stop-color="#34d399" stop-opacity="0" />
+                  </radialGradient>
+                </defs>
+                <rect width="480" height="240" fill="url(#lab-bg)" />
+
+                <!-- Optical Bench Subtle Grid -->
+                <g stroke="#38bdf8" stroke-opacity="0.08" stroke-width="1">
+                  <line x1="0" y1="48" x2="480" y2="48" />
+                  <line x1="0" y1="96" x2="480" y2="96" />
+                  <line x1="0" y1="144" x2="480" y2="144" />
+                  <line x1="0" y1="192" x2="480" y2="192" />
+                  <line x1="80" y1="0" x2="80" y2="240" />
+                  <line x1="160" y1="0" x2="160" y2="240" />
+                  <line x1="240" y1="0" x2="240" y2="240" />
+                  <line x1="320" y1="0" x2="320" y2="240" />
+                  <line x1="400" y1="0" x2="400" y2="240" />
+                </g>
+
+                <!-- Laser Source Chassis -->
+                <rect x="24" y="96" width="66" height="48" rx="6" fill="#1e293b" stroke="#475569" stroke-width="2" />
+                <rect x="90" y="110" width="16" height="20" rx="2" fill="#d4a44a" />
+                <circle cx="106" cy="120" r="5" fill="#34d399" />
+
+                <!-- Incident Coherent Beam -->
+                <rect x="106" y="113" width="84" height="14" fill="url(#laser-beam)" opacity="0.35" />
+                <line x1="106" y1="120" x2="190" y2="120" stroke="#6ee7b7" stroke-width="3" />
+
+                <!-- Huygens-Fresnel Cylindrical Wavefronts from Slit 1 & Slit 2 -->
+                <g fill="none" stroke="#34d399" stroke-width="1.6">
+                  <path d="M202 82 A34 34 0 0 1 202 118" opacity="0.65" />
+                  <path d="M202 62 A60 60 0 0 1 202 138" opacity="0.52" />
+                  <path d="M202 38 A92 92 0 0 1 202 162" opacity="0.4" />
+                  <path d="M202 12 A126 126 0 0 1 202 188" opacity="0.3" />
+                  <path d="M202 -12 A162 162 0 0 1 202 212" opacity="0.22" />
+                </g>
+                <g fill="none" stroke="#22d3ee" stroke-width="1.6">
+                  <path d="M202 122 A34 34 0 0 1 202 158" opacity="0.65" />
+                  <path d="M202 102 A60 60 0 0 1 202 178" opacity="0.52" />
+                  <path d="M202 78 A92 92 0 0 1 202 202" opacity="0.4" />
+                  <path d="M202 52 A126 126 0 0 1 202 228" opacity="0.3" />
+                  <path d="M202 28 A162 162 0 0 1 202 252" opacity="0.22" />
+                </g>
+
+                <!-- Double-Slit Aperture Barrier -->
+                <g fill="#334155" stroke="#94a3b8" stroke-width="1.5">
+                  <rect x="190" y="24" width="12" height="64" rx="2" />
+                  <rect x="190" y="108" width="12" height="24" rx="2" />
+                  <rect x="190" y="152" width="12" height="64" rx="2" />
+                </g>
+                <!-- Glowing Slits & Path-Detector Rings -->
+                <circle cx="196" cy="98" r="14" fill="url(#slit-glow)" />
+                <circle cx="196" cy="142" r="14" fill="url(#slit-glow)" />
+                <rect x="210" y="88" width="6" height="20" rx="2" fill="#22d3ee" opacity="0.85" />
+                <rect x="210" y="132" width="6" height="20" rx="2" fill="#f59e0b" opacity="0.85" />
+
+                <!-- Observation Screen & Live Interference Fringes -->
+                <rect x="376" y="24" width="16" height="192" rx="3" fill="#0f172a" stroke="#475569" stroke-width="2" />
+                <g fill="#34d399">
+                  <rect x="378" y="108" width="12" height="24" rx="2" opacity="0.96" />
+                  <rect x="378" y="74" width="12" height="18" rx="2" opacity="0.78" />
+                  <rect x="378" y="148" width="12" height="18" rx="2" opacity="0.78" />
+                  <rect x="378" y="44" width="12" height="12" rx="2" opacity="0.46" />
+                  <rect x="378" y="184" width="12" height="12" rx="2" opacity="0.46" />
+                </g>
+
+                <!-- Intensity Distribution Curve P(x) -->
+                <path
+                  d="M398 28 C406 38 418 46 418 50 C418 54 401 60 401 66 C401 72 436 78 436 83 C436 89 400 95 400 102 C400 109 456 114 456 120 C456 126 400 131 400 138 C400 145 436 151 436 157 C436 162 401 168 401 174 C401 180 418 186 418 190 C418 194 406 202 398 212"
+                  fill="none"
+                  stroke="#38bdf8"
+                  stroke-width="2.4"
+                  stroke-linecap="round"
+                />
+                <!-- Single-Quantum Scintillation Dots -->
+                <g fill="#a7f3d0">
+                  <circle cx="384" cy="116" r="2.2" />
+                  <circle cx="382" cy="123" r="2" />
+                  <circle cx="386" cy="82" r="2" />
+                  <circle cx="383" cy="156" r="2" />
+                  <circle cx="385" cy="50" r="1.6" />
+                  <circle cx="383" cy="190" r="1.6" />
+                </g>
+              </svg>
+              <span class="art-badge badge-slit">3D PHYSICS</span>
+            </div>
+
+            <div class="card-body">
+              <div class="card-top">
+                <h2 class="card-title" data-i18n="slitTitle">Опыт Юнга 3D</h2>
+                <span class="card-arrow" aria-hidden="true">→</span>
+              </div>
+
+              <p class="card-desc" data-i18n="slitDesc">
+                Интерактивная 3D-лаборатория двухщелевого эксперимента: фотоны, электроны и классические частицы, физические детекторы пути, квантовый ластик, статистика попаданий и экспорт данных.
+              </p>
+
+              <ul class="tag-list">
+                <li data-i18n="slitTag1">3 физ. установки</li>
+                <li data-i18n="slitTag2">Детекторы пути</li>
+                <li data-i18n="slitTag3">Сравнение и CSV/JSON</li>
+              </ul>
+
+              <div class="card-cta">
+                <span class="play-btn play-slit" data-i18n="launchBtn">Запустить</span>
+                <span class="card-path">/double_slit/</span>
+              </div>
+            </div>
+          </a>
+        </article>
       </section>
     </main>
 
     <footer class="site-footer">
-      <span data-i18n="footerNote">Все игры работают локально в браузере (GitHub Pages).</span>
+      <span data-i18n="footerNote">Все игры и симуляции работают локально в браузере (GitHub Pages).</span>
       <a
         href="https://github.com/alek-dread/alek_io_games"
         target="_blank"

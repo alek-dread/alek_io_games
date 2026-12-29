@@ -3,11 +3,11 @@
 
   const COPY = {
     ru: {
-      pageTitle: 'Alek IO Games — Коллекция браузерных игр',
-      kicker: 'КОЛЛЕКЦИЯ БРАУЗЕРНЫХ ИГР',
-      gamesCount: '2 игры',
+      pageTitle: 'Alek IO Games — Игры и интерактивные симуляции',
+      kicker: 'ИГРЫ И ИНТЕРАКТИВНЫЕ СИМУЛЯЦИИ',
+      gamesCount: '3 проекта',
       heroLead:
-        'Запускайте игры мгновенно прямо в браузере — без скачивания, регистрации и лишних зависимостей.',
+        'Запускайте браузерные игры и интерактивные физические симуляции мгновенно — без скачивания, регистрации и лишних зависимостей.',
       tanksDesc:
         'Классические танковые дуэли в процедурных лабиринтах с рикошетами снарядов. Играйте против ИИ Laika или на одном экране до 3 игроков.',
       tanksTag1: '1–3 игрока',
@@ -18,15 +18,22 @@
       tuxTag1: '3 режима игры',
       tuxTag2: 'P2P мультиплеер',
       tuxTag3: '6 видов оружия',
+      slitTitle: 'Опыт Юнга 3D',
+      slitDesc:
+        'Интерактивная 3D-лаборатория двухщелевого эксперимента: фотоны, электроны и классические частицы, физические детекторы пути, квантовый ластик, статистика попаданий и экспорт данных.',
+      slitTag1: '3 физ. установки',
+      slitTag2: 'Детекторы пути',
+      slitTag3: 'Сравнение и CSV/JSON',
       playBtn: 'Играть',
-      footerNote: 'Все игры работают локально в браузере (GitHub Pages).',
+      launchBtn: 'Запустить',
+      footerNote: 'Все игры и симуляции работают локально в браузере (GitHub Pages).',
     },
     en: {
-      pageTitle: 'Alek IO Games — Browser Games Collection',
-      kicker: 'BROWSER GAMES COLLECTION',
-      gamesCount: '2 games',
+      pageTitle: 'Alek IO Games — Games & Interactive Simulations',
+      kicker: 'BROWSER GAMES & INTERACTIVE SIMULATIONS',
+      gamesCount: '3 projects',
       heroLead:
-        'Play instantly right in your browser — no downloads, no accounts, zero backend required.',
+        'Launch browser games and interactive physics simulations instantly — no downloads, no accounts, zero backend required.',
       tanksDesc:
         'Classic top-down ricochet tank duels in procedural mazes. Play solo against Laika AI or locally with up to 3 players on one screen.',
       tanksTag1: '1–3 Players',
@@ -37,8 +44,15 @@
       tuxTag1: '3 Game Modes',
       tuxTag2: 'P2P Multiplayer',
       tuxTag3: '6 Weapons',
+      slitTitle: "Young's Double-Slit 3D",
+      slitDesc:
+        'Interactive 3D double-slit physics laboratory: photons, electrons, and classical corpuscles, physically modeled which-way detectors, quantum eraser, live hit statistics, and CSV/JSON export.',
+      slitTag1: '3 Lab Apparatuses',
+      slitTag2: 'Which-Way Physics',
+      slitTag3: 'Compare & CSV/JSON',
       playBtn: 'Play Now',
-      footerNote: 'All games run client-side in your browser on GitHub Pages.',
+      launchBtn: 'Launch Lab',
+      footerNote: 'All games and simulations run client-side in your browser on GitHub Pages.',
     },
   };
 

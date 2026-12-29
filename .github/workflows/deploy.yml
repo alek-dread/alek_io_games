@@ -28,6 +28,7 @@ jobs:
           cache-dependency-path: |
             tanks/package-lock.json
             tux_gun/package-lock.json
+            double_slit/package-lock.json
 
       - name: Install, test, and build Tank Trouble Classic
         working-directory: tanks
@@ -44,10 +45,18 @@ jobs:
           npm test
           npm run build
 
+      - name: Install, test, and build Young's Double-Slit 3D Lab
+        working-directory: double_slit
+        run: |
+          npm ci
+          npm run typecheck
+          npm test
+          npm run build
+
       - name: Assemble GitHub Pages site
         run: |
           rm -rf _site
-          mkdir -p _site/tanks/dist _site/tux_gun
+          mkdir -p _site/tanks/dist _site/tux_gun _site/double_slit
 
           # Portal hub
           cp index.html styles.css portal.js _site/
@@ -60,6 +69,9 @@ jobs:
 
           # Tux Gun
           cp -r tux_gun/dist/. _site/tux_gun/
+
+          # Young's Double-Slit 3D Lab
+          cp -r double_slit/dist/. _site/double_slit/
 
       - uses: actions/configure-pages@v5
 

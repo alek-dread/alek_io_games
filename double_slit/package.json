@@ -1,0 +1,23 @@
+{
+  "name": "double-slit-lab",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Interactive 3D Young's double-slit experiment simulation with classical, wave, and quantum models, physical which-way detectors, and real-time hit statistics.",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "preview": "vite preview",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "three": "^0.172.0"
+  },
+  "devDependencies": {
+    "@types/three": "^0.172.0",
+    "typescript": "^5.7.3",
+    "vite": "^6.1.0",
+    "vitest": "^3.0.5"
+  }
+}

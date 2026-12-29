@@ -1,0 +1,187 @@
+<!doctype html>
+<html lang="ru">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta
+      name="description"
+      content="Interactive 3D Young's double-slit physics simulation with optical laser bench, UHV electron chamber, macroscopic ballistic bench, physically modeled which-way detectors, and real-time hit statistics."
+    />
+    <title>Двухщелевой опыт Юнга — 3D физическая лаборатория</title>
+    <link
+      rel="icon"
+      type="image/svg+xml"
+      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%23080d18'/%3E%3Crect x='28' y='8' width='6' height='16' rx='1.5' fill='%2394a3b8'/%3E%3Crect x='28' y='29' width='6' height='6' rx='1.5' fill='%2394a3b8'/%3E%3Crect x='28' y='40' width='6' height='16' rx='1.5' fill='%2394a3b8'/%3E%3Cpath d='M8 32 H26' stroke='%2322d3ee' stroke-width='3.5' stroke-linecap='round'/%3E%3Cpath d='M36 26 Q46 22 56 14 M36 26 Q46 28 56 32 M36 38 Q46 36 56 32 M36 38 Q46 42 56 50' fill='none' stroke='%2334d399' stroke-width='2.4' stroke-linecap='round'/%3E%3Ccircle cx='56' cy='32' r='3.5' fill='%2334d399'/%3E%3Ccircle cx='56' cy='15' r='2.5' fill='%2334d399'/%3E%3Ccircle cx='56' cy='49' r='2.5' fill='%2334d399'/%3E%3C/svg%3E"
+    />
+  </head>
+  <body>
+    <div id="app-shell">
+      <!-- Full-Bleed 3D WebGL Laboratory Viewport -->
+      <div id="viewport" aria-label="3D Laboratory Viewport"></div>
+
+      <!-- 3D-Projected Interactive Hardware Callout Pins -->
+      <div id="scene-pins" class="scene-pins" aria-label="3D Equipment Labels">
+        <button type="button" class="scene-pin" data-pin="source" id="pin-source"></button>
+        <button type="button" class="scene-pin" data-pin="slits" id="pin-slits"></button>
+        <button type="button" class="scene-pin" data-pin="detector" id="pin-detector"></button>
+        <button type="button" class="scene-pin" data-pin="screen" id="pin-screen"></button>
+      </div>
+
+      <!-- Contextual Equipment Popover (opens beside clicked 3D hardware) -->
+      <div id="equipment-popover" class="equipment-popover hidden" role="dialog"></div>
+
+      <!-- Hover Tooltip & Live Drag Distance Pill & Toast -->
+      <div id="hover-tooltip" class="hover-tooltip hidden" role="status"></div>
+      <div id="drag-badge" class="drag-badge hidden" role="status"></div>
+      <div id="toast-banner" class="toast-banner hidden" role="status"></div>
+
+      <!-- Minimal Floating Top-Left Brand Pill -->
+      <div class="hud-top-left">
+        <a href="../" class="glass-pill back-pill" id="btn-portal" title="Portal">
+          <span aria-hidden="true">←</span>
+          <span data-i18n="backPortal">Портал</span>
+        </a>
+        <div class="glass-pill brand-pill">
+          <span class="brand-dot" id="brand-spectral-dot"></span>
+          <span class="brand-name" data-i18n="appTitle">Опыт Юнга 3D</span>
+        </div>
+        <button type="button" class="glass-pill toggle-pill active" id="btn-toggle-guide">
+          <span aria-hidden="true">✦</span>
+          <span data-i18n="guideBtn">Гид</span>
+        </button>
+      </div>
+
+      <!-- Minimal Floating Top-Right Progressive-Disclosure Utility Pills -->
+      <div class="hud-top-right">
+        <button type="button" class="glass-pill toggle-pill" id="btn-toggle-analytics">
+          <span data-i18n="analyticsBtn">Аналитика</span>
+        </button>
+        <button type="button" class="glass-pill toggle-pill" id="btn-toggle-controls">
+          <span data-i18n="settingsBtn">Параметры</span>
+        </button>
+        <button type="button" class="glass-pill" id="btn-open-physics" data-i18n="physicsBtn">Физика</button>
+        <div class="lang-switch" role="group" aria-label="Language">
+          <button type="button" class="lang-btn active" data-lang="ru">RU</button>
+          <button type="button" class="lang-btn" data-lang="en">EN</button>
+        </div>
+      </div>
+
+      <!-- Compact 5-Step Guided Discovery Card (top-left, dismissible) -->
+      <aside id="guided-tour-card" class="guided-tour-card"></aside>
+
+      <!-- Minimal Bottom-Left Camera & Pin Switcher -->
+      <div class="hud-bottom-left">
+        <div class="glass-strip" role="group" aria-label="Camera Presets">
+          <button type="button" class="strip-btn cam-btn active" data-cam="overview" data-i18n="camOverview">Обзор</button>
+          <button type="button" class="strip-btn cam-btn" data-cam="slits" data-i18n="camSlits">Щели</button>
+          <button type="button" class="strip-btn cam-btn" data-cam="screen" data-i18n="camScreen">Экран</button>
+          <button type="button" class="strip-btn cam-btn" data-cam="top" data-i18n="camTop">Сверху</button>
+          <span class="strip-sep"></span>
+          <button type="button" class="strip-btn active" id="btn-toggle-pins" data-i18n="labelsToggle">Подписи</button>
+        </div>
+      </div>
+
+      <!-- Centered Floating Studio Capsule (THE primary minimal control dock) -->
+      <div class="studio-dock-wrap">
+        <div class="insight-ribbon" id="insight-ribbon"></div>
+        <div class="studio-capsule" role="toolbar" aria-label="Experiment Controls">
+          <div class="cap-group" id="cap-source-group">
+            <button type="button" class="cap-btn active" data-source="photons" data-i18n="srcPhotons">Фотоны</button>
+            <button type="button" class="cap-btn" data-source="electrons" data-i18n="srcElectrons">Электроны</button>
+            <button type="button" class="cap-btn" data-source="macro" data-i18n="srcMacro">Частицы</button>
+          </div>
+          <span class="cap-divider"></span>
+          <div class="cap-group" id="cap-model-group">
+            <button type="button" class="cap-btn" data-model="classical" data-i18n="modClassical">Классика</button>
+            <button type="button" class="cap-btn" data-model="wave" data-i18n="modWave">Волна</button>
+            <button type="button" class="cap-btn active" data-model="quantum" data-i18n="modQuantum">Кванты</button>
+          </div>
+          <span class="cap-divider"></span>
+          <div class="cap-actions">
+            <button type="button" class="cap-btn cap-accent" id="btn-play-pause" title="Space">
+              <span id="play-pause-label">Пауза</span>
+            </button>
+            <button type="button" class="cap-btn cap-mono discrete-only" id="btn-shot-1" title="S">+1</button>
+            <button type="button" class="cap-btn cap-mono discrete-only" id="btn-shot-1k">+1k</button>
+            <button type="button" class="cap-btn cap-mono discrete-only" id="btn-shot-10k">+10k</button>
+            <button type="button" class="cap-btn cap-danger" id="btn-clear" title="C" data-i18n="clear">Сброс</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- On-Demand Slide-Over Lab Inspector Drawer (hidden by default) -->
+      <aside class="slide-drawer hidden" id="controls-drawer" aria-label="Apparatus Parameters">
+        <div class="drawer-header">
+          <h2 class="drawer-title" data-i18n="controlsTitle">Параметры установки</h2>
+          <button type="button" class="drawer-close" id="btn-close-controls" aria-label="Close">×</button>
+        </div>
+        <div class="drawer-body" id="controls-body"></div>
+      </aside>
+
+      <!-- On-Demand Floating Live Analytics & Scientific Tools Panel (hidden by default) -->
+      <section class="analytics-card hidden" id="analytics-card" aria-label="Live Analytics">
+        <div class="analytics-card-header">
+          <div class="analytics-head-left">
+            <h2 class="drawer-title" data-i18n="analyticsTitle">График и статистика</h2>
+            <span class="regime-pill" id="header-regime-pill">Фраунгофер</span>
+          </div>
+          <div class="analytics-head-actions">
+            <button type="button" class="mini-btn" id="btn-save-run" data-i18n="saveRun">Снимок</button>
+            <button type="button" class="mini-btn" id="btn-open-compare">
+              <span data-i18n="compare">Сравнить</span>
+              <span class="count-badge" id="saved-count-badge">0</span>
+            </button>
+            <button type="button" class="mini-btn" id="btn-open-export" data-i18n="exportBtn">Экспорт</button>
+            <button type="button" class="drawer-close" id="btn-close-analytics" aria-label="Close">×</button>
+          </div>
+        </div>
+        <div id="resolution-warning" class="hidden" role="status"></div>
+        <div class="analytics-legend-bar">
+          <span class="chart-legend" id="chart-legend"></span>
+          <span class="chart-hover-readout" id="chart-hover-readout"></span>
+        </div>
+        <div class="analytics-card-body">
+          <div class="chart-wrap">
+            <canvas id="distribution-chart"></canvas>
+          </div>
+          <div class="telemetry-grid" id="telemetry-grid"></div>
+        </div>
+      </section>
+
+      <!-- Modal: Compare Experiments -->
+      <div class="modal-backdrop hidden" id="compare-modal" role="dialog" aria-modal="true">
+        <div class="modal-card modal-wide">
+          <div class="modal-header">
+            <h2 data-i18n="compareTitle">Сравнение экспериментов</h2>
+            <button type="button" class="modal-close" data-close-modal="compare-modal" aria-label="Close">×</button>
+          </div>
+          <div class="modal-body" id="compare-modal-body"></div>
+        </div>
+      </div>
+
+      <!-- Modal: Export Raw Data -->
+      <div class="modal-backdrop hidden" id="export-modal" role="dialog" aria-modal="true">
+        <div class="modal-card">
+          <div class="modal-header">
+            <h2 data-i18n="exportTitle">Экспорт исходных данных</h2>
+            <button type="button" class="modal-close" data-close-modal="export-modal" aria-label="Close">×</button>
+          </div>
+          <div class="modal-body" id="export-modal-body"></div>
+        </div>
+      </div>
+
+      <!-- Modal: Physics & Approximations Reference -->
+      <div class="modal-backdrop hidden" id="physics-modal" role="dialog" aria-modal="true">
+        <div class="modal-card modal-wide">
+          <div class="modal-header">
+            <h2 data-i18n="physicsTitle">Физические уравнения и принятые приближения</h2>
+            <button type="button" class="modal-close" data-close-modal="physics-modal" aria-label="Close">×</button>
+          </div>
+          <div class="modal-body" id="physics-modal-body"></div>
+        </div>
+      </div>
+    </div>
+
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>
